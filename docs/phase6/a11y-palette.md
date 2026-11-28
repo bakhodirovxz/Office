@@ -52,7 +52,7 @@ command search (Ctrl+Shift+P, `a11y-baseline.md` A7) whose list the bridge would
 
 Playwright, `ci/web-smoke/a11y-palette.spec.ts` (shell) and the docserver spec case "command palette" (wrapper): Tab reaches the
 button, the palette opens, `ariaSnapshot` lists named options, Bold run on a selection makes the saved docx bold, F6 leaves the
-editor. TalkBack on a phone or emulator was **not** run (the emulator is busy with WP8): the DOM uses standard roles
+editor. TalkBack was **not** run when this was written (the emulator was busy with WP8); it was run on 2026-11-29 (`checklist.md`, "Re-run 2026-11-29", WP11 row and F7): the palette is announced and works, but on the phone layout the shell bar that holds the Commands button is `display: none`, so a touch user cannot open it and F6 has no target: the DOM uses standard roles
 (dialog, combobox, listbox, option) that TalkBack and NVDA read, but speech output is unverified.
 
 ## Numbers (2026-11-03, after merging phase-6 e26ff8e)
