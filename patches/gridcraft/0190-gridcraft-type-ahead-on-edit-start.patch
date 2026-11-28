@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 28 Nov 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: keys typed in the frame that starts a cell edit reach the new editor
+
+Type-to-edit (a Text event on a selected cell) called begin_edit and returned, so every other event of that frame was
+dropped: on a slow frame or a fast burst `z373410` stored `z73410`. Now the events handled so far are removed from the
+frame's input and the new editor is focused at once, so its TextEdit reads the rest (text, Backspace, Enter, arrows) in order.
+---
+
+diff --git a/crates/ui-egui/src/grid.rs b/crates/ui-egui/src/grid.rs
+index d9dcb9bd..6e5ec344 100644
+--- a/crates/ui-egui/src/grid.rs
++++ b/crates/ui-egui/src/grid.rs
+@@ -2624,7 +2624,7 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
+             if !m.alt && (m.ctrl || m.command || (m.shift && *key == egui::Key::Space)))
+     });
+     let page = ((geo.cells.height() / geo.z) / sh.default_row_height).floor().max(1.0) as i64;
+-    for ev in events {
++    for (n, ev) in events.into_iter().enumerate() {
+         match ev {
+             egui::Event::Copy => {
+                 app.copy_to_clipboard(ctx, "edit.copy");
+@@ -2639,6 +2639,10 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
+                 if let Some(ed) = app.editor.as_mut() {
+                     ed.caret = ed.text.chars().count();
+                 }
++                // The rest of this frame's events (typed ahead) belong to the new editor, in order: drop the ones
++                // handled here and focus it now so its TextEdit reads the others this frame, not never.
++                ctx.input_mut(|i| i.events.drain(..=n).for_each(drop));
++                ctx.memory_mut(|m| m.request_focus(egui::Id::new("gridcraft.cell_editor")));
+                 return;
+             }
+             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
+diff --git a/crates/ui-egui/tests/type_ahead.rs b/crates/ui-egui/tests/type_ahead.rs
+new file mode 100644
+index 00000000..5dd18e7b
+--- /dev/null
++++ b/crates/ui-egui/tests/type_ahead.rs
+@@ -0,0 +1,61 @@
++//! Keys that arrive in the same frame as the one that starts a cell edit (a slow frame, IME commit, fast typing) must
++//! reach the new editor, in order, not be dropped.
++
++use egui::{Event, Key, Modifiers};
++use gridcraft_engine::Session;
++use gridcraft_engine::core::{CellRef, Value};
++use gridcraft_ui_egui::SheetApp;
++
++type Harness = egui_kittest::Harness<'static, SheetApp>;
++
++fn harness() -> Harness {
++    let mut s = Session::new();
++    s.new_workbook();
++    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
++        |ui, app: &mut SheetApp| {
++            let ctx = ui.ctx().clone();
++            app.logic(&ctx);
++            app.ui(ui);
++        },
++        SheetApp::new(s, Default::default()),
++    );
++    h.run_steps(4);
++    h
++}
++
++fn key(k: Key) -> [Event; 2] {
++    [
++        Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
++        Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
++    ]
++}
++
++fn a1(h: &Harness) -> Value {
++    h.state().session.active().and_then(|d| d.wb.active().map(|s| s.value(CellRef::new(0, 0)))).unwrap_or_default()
++}
++
++#[test]
++fn several_text_events_in_one_frame_all_land_in_the_cell() {
++    let mut h = harness();
++    for c in "z373410".chars() {
++        h.input_mut().events.push(Event::Text(c.to_string()));
++    }
++    h.run_steps(3);
++    h.input_mut().events.extend(key(Key::Enter));
++    h.run_steps(3);
++    assert_eq!(a1(&h), Value::Text("z373410".into()));
++}
++
++#[test]
++fn backspace_in_the_same_burst_applies_in_order() {
++    let mut h = harness();
++    for ev in [Event::Text("a".into()), Event::Text("b".into())] {
++        h.input_mut().events.push(ev);
++    }
++    h.input_mut().events.extend(key(Key::Backspace));
++    h.input_mut().events.push(Event::Text("c".into()));
++    h.run_steps(3);
++    h.input_mut().events.extend(key(Key::Enter));
++    h.run_steps(3);
++    assert_eq!(a1(&h), Value::Text("ac".into()));
++}
