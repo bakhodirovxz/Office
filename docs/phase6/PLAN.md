@@ -8,7 +8,7 @@
 >   Both are done (Phase 2 / Phase 4 gates). Priority stays **fidelity → mobile → co-editing**.
 > - **Accounts are optional** (owner, 2026-10-21): the Android app works in local mode with no login. Mobile sign-in
 >   (SIZING 6.8) waits for SSO, which moved after the Phase 5 pilot gate (`docs/phase5/PLAN.md:749`).
-> - **Phase discipline:** Phase 4's gate is open (WP23), Phase 5 runs in parallel (`CLAUDE.md:3-6`). Branch `phase-6`
+> - **Phase discipline:** (header updated 2026-11-29: Phase 4's gate passed 2026-11-23 and Phase 5's gate closed 2026-11-27, owner "Go"; the text below is as written 2026-11-01.) Phase 4's gate was open (WP23), Phase 5 ran in parallel (`CLAUDE.md:3-6`). Branch `phase-6`
 >   was cut from `phase-5` at `b5ff50c`. Fixes flow **phase-4 → phase-5 → phase-6** by merge-forward, never back.
 >   **Implementation starts only on the owner's go for Phase 6.** "Starts now" in §12 means: needs no further owner input
 >   or phone once that go is given.
@@ -19,7 +19,7 @@
 
 | | |
 |---|---|
-| **Status** | Plan only, written 2026-11-01 on branch `phase-6` (from `phase-5` `b5ff50c`). No product code, no builds, no spikes run for it. |
+| **Status** | Written 2026-11-01 on branch `phase-6` (from `phase-5` `b5ff50c`) as plan only. **Since then (2026-11-02 to 2026-11-28) product code has landed on `phase-6`** (WP5-WP13: touch select, phone layout, keyboard, Android app, wordcraft/0139-0188); progress and measurements are in `docs/STATUS.md` and `docs/phase6/checklist.md`. |
 | **Inputs** | `docs/BRIEF.md` Phase 6 (:417-443); `docs/phase0/mobile-a0.md`, `mobile-a-kill.md`, `mobile-b.md`; ADR §2.2.1 (:190-262); `docs/phase1/SIZING.md` §2.5 (:283-315); `docs/phase4/PLAN.md` §9 (:467-491), R12 (:990); `docs/phase4/mobile-evidence.md`; `docs/phase4/gate-review.md:464`, §10 item 5; `docs/phase4/a11y-baseline.md` A1/A2/A10 (:36-45); `docs/phase5/PLAN.md` (template, H11 :486); `docs/phase0/hrm-current-state.md` §4.4 (:302-319); `patches/REGISTER.md`; code under `upstream/` (see note). |
 | **Exit gate (brief)** | (1) The touch checklist passes on Android, **with recordings** (device **or emulator**, `BRIEF.md:424-430`). (2) iOS passes the same checklist **or is explicitly deferred by the owner**. |
 | **Estimate** | **Docs-scope gate path 33.5 stream-days likely (22.5–53.5)**, plus 9 (5.5–15) beside it; Sheets/Slides/PDF phone work another 22 (15–37) if the owner puts them in Phase 6 (§13.1). |
