@@ -849,8 +849,8 @@ profile_jobs() { # prints "job args" lines
       echo "test-ours"; echo notices
       for a in $APPS; do echo "test $a"; done
       for d in $DOMAINS; do echo "check $d"; done
+      for d in $DOMAINS; do echo "build $d all"; done   # before shell/docserver/web-smoke/sizes: they read $OFFICE_TARGET/dist
       echo bind; echo convert; echo convert-e2e; echo shell; echo docserver; echo plugins
-      for d in $DOMAINS; do echo "build $d all"; done
       echo translit-npm; echo translit-preserve; echo sizes; echo brand; echo web-smoke; echo actionlint   # brand again: scan the binaries this run built
       if [ "$p" = nightly ]; then echo translit-perf; echo release-tests; echo sidecars; echo fidelity-directions; echo fidelity; echo xlsx-bench; fi;;
   esac
