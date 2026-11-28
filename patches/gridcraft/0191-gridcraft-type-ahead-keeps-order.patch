@@ -9,10 +9,10 @@ the caret back at the end of the initial text (1), so every later char landed be
 ---
 
 diff --git a/crates/ui-egui/src/formula_bar.rs b/crates/ui-egui/src/formula_bar.rs
-index c7ec7b02..33966275 100644
+index c7ec7b02..305fff61 100644
 --- a/crates/ui-egui/src/formula_bar.rs
 +++ b/crates/ui-egui/src/formula_bar.rs
-@@ -297,16 +297,19 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+@@ -297,16 +297,21 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
          }
          ed.request_focus = false;
          ed.sync_caret = false;
@@ -32,7 +32,9 @@ index c7ec7b02..33966275 100644
          app.session.mode = gridcraft_engine::Mode::Edit;
      }
 -    if !synced && let Some(r) = output.cursor_range {
-+    if (!synced || resp.changed()) && let Some(r) = output.cursor_range {
++    if (!synced || resp.changed())
++        && let Some(r) = output.cursor_range
++    {
          ed.caret = r.primary.index.into();
      }
      if resp.changed() {

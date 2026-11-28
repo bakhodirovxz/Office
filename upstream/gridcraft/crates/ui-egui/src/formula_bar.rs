@@ -309,7 +309,9 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         ed.enter_mode = false;
         app.session.mode = gridcraft_engine::Mode::Edit;
     }
-    if (!synced || resp.changed()) && let Some(r) = output.cursor_range {
+    if (!synced || resp.changed())
+        && let Some(r) = output.cursor_range
+    {
         ed.caret = r.primary.index.into();
     }
     if resp.changed() {
