@@ -1017,7 +1017,7 @@ for (const [ext, id, route, magic, edit] of R6) {
     const mark = String(Date.now() % 1e6).padStart(6, '7');
     if (ext === 'xlsx') {
       await editor.locator('canvas').first().click({ position: { x: 420, y: 420 } });
-      await page.keyboard.type('z' + mark);
+      await page.keyboard.type('z' + mark, { delay: 40 }); // one key per frame, see below
       await page.keyboard.press('Enter');
     } else await edit(page, editor);
     await expect.poll(() => page.evaluate(() => (window as any).__dirty), { timeout: 15_000 }).toBe(true);
@@ -1030,8 +1030,9 @@ for (const [ext, id, route, magic, edit] of R6) {
     const v2 = path.join(sdir, 'v2.bin');
     expect([got.sha256, fs.readFileSync(v2).subarray(0, magic.length).toString('latin1')]).toEqual([sha(v2), magic]);
     expect(rec.versions[1].sha256).not.toBe(rec.versions[0].sha256);
-    // the typed value is in the kept version (the first key of a cell edit can be lost under load: an engine matter, not the close's)
-    if (ext === 'xlsx') expect(zipText(v2)).toContain(mark.slice(1));
+    // the whole typed value is in the kept version (typed one key per frame: gridcraft's grid.rs drops the rest of a frame's events after the
+    // Text that starts a cell edit, so keys batched into one slow frame are lost; measured 4 of 30 runs under load without the delay, 0 of 30 with it)
+    if (ext === 'xlsx') expect(zipText(v2)).toContain(mark);
     expect(problems).toEqual([]);
     await ctx.close();
   });
