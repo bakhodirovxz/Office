@@ -2631,7 +2631,7 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
             if !m.alt && (m.ctrl || m.command || (m.shift && *key == egui::Key::Space)))
     });
     let page = ((geo.cells.height() / geo.z) / sh.default_row_height).floor().max(1.0) as i64;
-    for ev in events {
+    for (n, ev) in events.into_iter().enumerate() {
         match ev {
             egui::Event::Copy => {
                 app.copy_to_clipboard(ctx, "edit.copy");
@@ -2646,6 +2646,10 @@ fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, geo:
                 if let Some(ed) = app.editor.as_mut() {
                     ed.caret = ed.text.chars().count();
                 }
+                // The rest of this frame's events (typed ahead) belong to the new editor, in order: drop the ones
+                // handled here and focus it now so its TextEdit reads the others this frame, not never.
+                ctx.input_mut(|i| i.events.drain(..=n).for_each(drop));
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new("gridcraft.cell_editor")));
                 return;
             }
             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
