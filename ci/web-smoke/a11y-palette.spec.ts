@@ -104,3 +104,33 @@ for (const lang of ['uz-Latn', 'uz-Cyrl', 'ru']) {
     await expect(dlg.getByRole('option').first()).toBeVisible({ timeout: 30_000 });
   });
 }
+
+// F7 (docs/phase6/a11y-palette.md): on the phone layout the shell bar is visually hidden but stays in the accessibility tree, so a touch or
+// screen-reader user reaches "Home" and "Commands" by swipe (Tab here), opens the palette, and F6 has a target.
+test.describe('phone layout 360x800, touch', () => {
+  test.use({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+  test('shell: the palette is reachable by name, opens, and F6 lands on Home', async ({ page }) => {
+    await openDocs(page);
+    await expect(page.locator('#editor')).toHaveClass(/phone/, { timeout: 60_000 });
+    const button = page.getByRole('button', { name: I18N.en['pal.open'] });
+    const back = page.getByRole('button', { name: I18N.en['ed.back'] });
+    await expect(button).toHaveCount(1); // in the accessibility tree (a display:none bar would not be found by role)
+    await back.focus();
+    await page.keyboard.press('Tab');
+    await expect(button).toBeFocused();
+    expect((await button.boundingBox())!.width).toBeGreaterThan(20); // shown while it has focus
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: path.join(ROOT, 'docs/phase6/evidence/f7-360-palette-focus.png') });
+    await button.press('Enter');
+    const dlg = page.getByRole('dialog', { name: I18N.en['pal.title'] });
+    await expect(dlg).toBeVisible();
+    await expect(dlg.getByRole('option').first()).toBeVisible({ timeout: 30_000 });
+    await page.screenshot({ path: path.join(ROOT, 'docs/phase6/evidence/f7-360-palette-open.png') });
+    await page.keyboard.press('Escape');
+    await expect(dlg).toBeHidden();
+    const canvas = page.frameLocator('iframe[src^="/docs/"]').locator('canvas');
+    await canvas.tap({ position: { x: 150, y: 300 } });
+    await page.keyboard.press('F6');
+    await expect(back).toBeFocused();
+  });
+});
