@@ -25,44 +25,47 @@ Surfaces: **C412 / C360** Chrome at 412 / 360 dp; **A412 / A360** the Android ap
 | 1 | same | C360 | PASS (empty area: bar with Cut greyed, no word select, PLAN 4.4) | `c360-longpress.png`, `chrome-360-handles.mp4` | 2026-11-11 |
 | 1 | same | A412 | PASS | `a412-longpress.png`, `app-412-handles.mp4` | 2026-11-11 |
 | 1 | same | A360 | PASS | `a360-longpress.png`, `app-360-session.mp4` | 2026-11-11 |
-| 2 | Drag a handle across a line / a page break | C412 | **FAIL**: a press on a handle clears the selection, nothing is dragged | `c412-handle-press-sequence-6up.png`, `c412-handle-press-midhold-4up.png`, `c412-a-2-after-drag.png` | 2026-11-11 |
-| 2 | same | C360 | **FAIL** (same) | `c360-handle-drag.png`, `chrome-360-handles.mp4` | 2026-11-11 |
-| 2 | same | A412 | **FAIL** (same) | `a412-handle-drag.png`, `app-412-handles.mp4` | 2026-11-11 |
-| 2 | same | A360 | **FAIL** (same) | `a360-handle-drag.png` | 2026-11-11 |
+| 2 | Drag a handle across a line / a page break | C412 | ~~FAIL: a press on a handle clears the selection, nothing is dragged~~ **SUPERSEDED** by [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 2 (PASS on all four surfaces) | `c412-handle-press-sequence-6up.png`, `c412-handle-press-midhold-4up.png`, `c412-a-2-after-drag.png` | 2026-11-11 |
+| 2 | same | C360 | ~~FAIL (same)~~ **SUPERSEDED** by [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 2 (PASS on all four surfaces) | `c360-handle-drag.png`, `chrome-360-handles.mp4` | 2026-11-11 |
+| 2 | same | A412 | ~~FAIL (same)~~ **SUPERSEDED** by [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 2 (PASS on all four surfaces) | `a412-handle-drag.png`, `app-412-handles.mp4` | 2026-11-11 |
+| 2 | same | A360 | ~~FAIL (same)~~ **SUPERSEDED** by [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 2 (PASS on all four surfaces) | `a360-handle-drag.png` | 2026-11-11 |
 | 2b | ... across a page break | all | BLOCKED: Web Layout has no pages (phone mode); a page break needs "Desktop layout" and the handle drag fails first | | |
-| 3 | Cut / Copy / Paste from the bar | A412 | **FAIL**: Cut on a selected word: the text stays, the selection is gone | `a412-bar-0.png`, `a412-bar-1-after-cut.png`, `app-412-bar.mp4` | 2026-11-11 |
-| 3 | same (Select All tapped) | C540 DPR 1 (diagnostic, DPR 1.0 to rule out the scale) | **FAIL** (same) | `c540-dpr1-longpress.png`, `c540-dpr1-bar-selectall-tap.png` | 2026-11-11 |
-| 3 | same | C412, C360, A360 | BLOCKED: not run; the bar and the handles fail the same way | | |
-| 4 | Gboard autocorrect | C412 | INCONCLUSIVE: `wolrd ` was not corrected in this run (a document that had just taken `world`); WP7 row passes in a clean document | `c412-autocorrect.png`, `chrome-412-autocorrect.mp4`; ref `evidence/kbd/kbd-autocorrect-360.mp4` (2026-11-02) | 2026-11-11 |
+| 3 | Cut / Copy / Paste from the bar | A412 | ~~FAIL: Cut on a selected word: the text stays, the selection is gone~~ **SUPERSEDED** by [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 3 (PASS; the C540 DPR 1 row was a diagnostic only) | `a412-bar-0.png`, `a412-bar-1-after-cut.png`, `app-412-bar.mp4` | 2026-11-11 |
+| 3 | same (Select All tapped) | C540 DPR 1 (diagnostic, DPR 1.0 to rule out the scale) | ~~FAIL (same)~~ **SUPERSEDED** by [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 3 (PASS; the C540 DPR 1 row was a diagnostic only) | `c540-dpr1-longpress.png`, `c540-dpr1-bar-selectall-tap.png` | 2026-11-11 |
+| 3 | same | C412, C360, A360 | BLOCKED on 2026-11-11 (superseded: covered by the [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 3, Cut on C412/C360, Select All on A360) | | |
+| 4 | Gboard autocorrect | C412 | INCONCLUSIVE (still stands for `wolrd`, see the 2026-11-21 note and the [2026-11-29 re-run](#re-run-2026-11-29-p6-recheck) row 4): `wolrd ` was not corrected in this run (a document that had just taken `world`); WP7 row passes in a clean document | `c412-autocorrect.png`, `chrome-412-autocorrect.mp4`; ref `evidence/kbd/kbd-autocorrect-360.mp4` (2026-11-02) | 2026-11-11 |
 | 4 | same | C360 | PASS (ref, WP7 on HEAD of 2026-11-02) | `evidence/kbd/kbd-autocorrect-360.mp4` | 2026-11-02 |
-| 4 | same | A412, A360 | not run | | |
-| 4b | Autocorrect right after a handle move | all | BLOCKED by row 2 | | |
+| 4 | same | A412, A360 | not run on 2026-11-11 (see the later re-runs) | | |
+| 4b | Autocorrect right after a handle move | all | BLOCKED by row 2 (superseded: PASS 2026-11-21, see the rows 4b / 6b below) | | |
 | 5 | Swipe typing (glide) | C412 | PASS (`world`, suggestions strip shows) | `c412-glide.png`, `chrome-412-glide.mp4` | 2026-11-11 |
 | 5 | same | A360 | PASS | `a360-glide.png`, `app-360-session.mp4` | 2026-11-11 |
 | 5 | same | C360 | PASS (ref, WP7) | `evidence/kbd/kbd-glide-360.mp4` | 2026-11-02 |
-| 5 | same | A412 | not run | | |
+| 5 | same | A412 | not run on 2026-11-11 (see the later re-runs) | | |
 | 6 | Cyrillic typing, also over a selection | C412 | PASS (a tapped word `dunyo` replaced by ` salom` + `привет`) | `c412-typed-over-selection.png`, `chrome-412-type-over-selection.mp4` | 2026-11-11 |
 | 6 | same | A360 | PASS (same) | `a360-typed-over-selection.png`, `app-360-session.mp4` | 2026-11-11 |
 | 6 | same | C360 | PASS (ref, WP7: Cyrillic with `ё`, Uzbek U+02BB/U+02BC) | `evidence/kbd/kbd-cyrillic-yo-360.mp4`, `kbd-uz-apostrophes-360.mp4` | 2026-11-02 |
 | 6 | same | A412 | PASS (ref, WP8: EN + RU, saved and reopened) | `evidence/android/picker-typed.png` | 2026-11-03 |
-| 6b | Cyrillic over a selection made with a **handle** | all | BLOCKED by row 2 (a tapped or long-pressed selection was used) | | |
-| 7 | Pinch zoom | C412 | **FAIL (partly)**: the zoom works (about 3x out, back in), but the same gesture drag-selects a large text range and raised the keyboard | `chrome-412-pinch.mp4`, `c412-p1.png`, `c412-p2.png`, `c412-q1.png` | 2026-11-11 |
-| 7 | same | A360 | **FAIL (partly)** (same; a selection and the keyboard) | `a360-pinch-out.png` | 2026-11-11 |
-| 7 | same | C360, A412 | not run | | |
+| 6b | Cyrillic over a selection made with a **handle** | all | BLOCKED by row 2 (superseded: PASS 2026-11-21, see the rows 4b / 6b below) (a tapped or long-pressed selection was used) | | |
+| 7 | Pinch zoom | C412 | ~~FAIL (partly): the zoom works (about 3x out, back in), but the same gesture drag-selects a large text range and raised the keyboard~~ **SUPERSEDED** by [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 7 (PASS on C412, C360, A412) and the [2026-11-29 re-run](#re-run-2026-11-29-p6-recheck) row 7 (A360 PASS) | `chrome-412-pinch.mp4`, `c412-p1.png`, `c412-p2.png`, `c412-q1.png` | 2026-11-11 |
+| 7 | same | A360 | ~~FAIL (partly) (same; a selection and the keyboard)~~ **SUPERSEDED** by [Re-run 2026-11-12](#re-run-2026-11-12-after-the-f1f2f6-fix-wordcraft0186-branch-p6-handles) row 7 (PASS on C412, C360, A412) and the [2026-11-29 re-run](#re-run-2026-11-29-p6-recheck) row 7 (A360 PASS) | `a360-pinch-out.png` | 2026-11-11 |
+| 7 | same | C360, A412 | not run on 2026-11-11 (see the later re-runs) | | |
 | 8 | Momentum scroll | C412 | PASS: a 600 px flick moved the page about 820 px in 0.4 s and on by about 210 px more | `chrome-412-momentum.mp4`, `c412-m1.png`, `c412-m2.png` | 2026-11-11 |
 | 8 | same | A360 | PASS (flick scrolls on) | `a360-momentum.png` | 2026-11-11 |
-| 8 | same | C360, A412 | not run | | |
+| 8 | same | C360, A412 | not run on 2026-11-11 (see the later re-runs) | | |
 | 9 | Rotation keeps the document | C412 | PASS: landscape shows the desktop ribbon (document area about one line), portrait again is the same state (zoom, selection) | `chrome-412-rotation.mp4`, `c412-rot-landscape.png` | 2026-11-11 |
 | 9 | same | A360 | PASS (state kept) with a **finding**: landscape with the keyboard up shows no document at all | `a360-landscape.png` | 2026-11-11 |
 | 9 | same | A412 | PASS (ref, WP8) | `evidence/android/view-landscape.png` | 2026-11-03 |
-| 10 | 360 dp width, no layout overflow | C360 | **FAIL**: no page overflow (`scrollWidth` 360 = `innerWidth`), top row and bottom bar fit, but a table wider than the page (the fixture's 5 columns, 6.25 in) is clipped (1D, 1E unreachable) and a horizontal swipe selects cells instead of scrolling | `c360-table.png`, `c360-table-hswipe.png`, `chrome-360-overflow.mp4` | 2026-11-11 |
-| 10 | same | A360 | **FAIL** (same clipping, `a360-pinch-out.png` / app recording) | `app-360-session.mp4` | 2026-11-11 |
-| 10 | same | C412 / A412 | **FAIL** (the same table clips 1D/1E at 412 dp) | `c412-m1.png` | 2026-11-11 |
+| 10 | 360 dp width, no layout overflow | C360 | ~~FAIL: no page overflow (`scrollWidth` 360 = `innerWidth`), top row and bottom bar fit, but a table wider than the page (the fixture's 5 columns, 6.25 in) is clipped (1D, 1E unreachable) and a horizontal swipe selects cells instead of scrolling~~ **SUPERSEDED** by F3 fix wordcraft/0188 (C412, C360 PASS 2026-11-24) and the [2026-11-29 re-run](#re-run-2026-11-29-p6-recheck) rows 10 (A412, A360 PASS) | `c360-table.png`, `c360-table-hswipe.png`, `chrome-360-overflow.mp4` | 2026-11-11 |
+| 10 | same | A360 | ~~FAIL (same clipping, `a360-pinch-out.png` / app recording)~~ **SUPERSEDED** by F3 fix wordcraft/0188 (C412, C360 PASS 2026-11-24) and the [2026-11-29 re-run](#re-run-2026-11-29-p6-recheck) rows 10 (A412, A360 PASS) | `app-360-session.mp4` | 2026-11-11 |
+| 10 | same | C412 / A412 | ~~FAIL (the same table clips 1D/1E at 412 dp)~~ **SUPERSEDED** by F3 fix wordcraft/0188 (C412, C360 PASS 2026-11-24) and the [2026-11-29 re-run](#re-run-2026-11-29-p6-recheck) rows 10 (A412, A360 PASS) | `c412-m1.png` | 2026-11-11 |
 | 10 | Phone layout without overlaps at 360 / 412 | both | PASS (ref, WP6 screenshot check) | `evidence/phone-layout/`, `phone-layout.md` | 2026-11-02 |
 | 11 | Contextual bottom toolbar (caret / text selected / table) | C360 | PASS: Format, List, Insert, Keyboard, More; Bold, Italic, Underline, Highlight, More; Row, Column, Delete, Format, Table | `c360-table-hswipe.png` | 2026-11-11 |
 | 11 | same | C412, A412, A360 | PASS (the same bars in the other screenshots) | `c412-typed-over-selection.png`, `a412-longpress.png`, `a360-longpress.png` | 2026-11-11 |
 
 Counts (40 table rows, one per item x surface or group): **PASS 20** (14 of them from today's runs, 6 `ref` rows from WP6/WP7/WP8), **FAIL 11**, INCONCLUSIVE 1, BLOCKED 4, not run 4.
+
+> **Status 2026-11-29.** Every FAIL row of this first table is **superseded** (struck through, with the row that replaced it): F1/F2/F6 by wordcraft/0186 (2026-11-12), F3 by wordcraft/0188 (2026-11-24), the BLOCKED rows 4b and 6b by the 2026-11-21 run, and the rest by the [2026-11-29 re-run](#re-run-2026-11-29-p6-recheck). The counts under the table are the 2026-11-11 counts, kept as written; the **current counts** are in the re-run section.
+
 
 ## Re-run 2026-11-12 after the F1/F2/F6 fix (wordcraft/0186, branch `p6-handles`)
 
@@ -114,6 +117,54 @@ Text read from screenshots; nothing was saved. Screenshots `docs/phase6/evidence
 
 New observation (low): when the bar has no room above the selection it is placed below and can cover the end knob (`fix-c360-4up.png` 2nd, `fix-c412-handles-4up.png` 3rd).
 `touch_select::show` puts it at `anchor.max.y + DROP + R + GAP`, i.e. below the knob of the *first* line; with a multi-line selection the end knob is lower and can sit under it.
+
+## Re-run 2026-11-29 (p6-recheck)
+
+Branch `p6-recheck` from `phase-6` `d1c1de7f` (includes wordcraft/0186-0188 and gridcraft/0190). Release web builds of all four editors from this HEAD (`scripts/build.sh <d> web --release`, target
+`E:/office-target/p6-recheck`), `shell-dist.sh`, `ci.sh sizes`, then the APK (`packaging/android/build.sh`). **APK 50,333,315 B, SHA-256 `324bdfff0365cfbb9d079c6a869513dd264c2788b3460c651898818253255cfc`**
+(`E:/office-target/p6-recheck/office.apk`, debug-signed). Sizes (brotli / budget / headroom, bytes): Docs 9,886,467 / 9,904,416 / 17,949; Sheets 4,968,316 / 5,032,307 / 63,991; Slides 7,067,602 / 9,589,753 / 2,522,151;
+PDF 9,576,647 / 9,599,462 / 22,815; shell 65,707 / 81,920 / 16,213; `ci.sh sizes` ok.
+Rig: `HRM_Pixel_8` (API 36, Chrome 133, Gboard 15.1) at `wm size 540x1200`, density 240 = 360 dp, 210 = 412 dp, `RIG_SCALE=0.5`; the AVD was **copied to E:** (C: had 1.6 GB free and the emulator refused to start:
+`hasSufficientDiskSpace`), `ANDROID_AVD_HOME=E:/office-target/p6-recheck/avd`. Chrome page: `hoshiya-serve` over the new dist; app: the APK above (VIEW intent with a write grant). Synthetic fixtures
+`wp13.docx`, `widepan.docx`, `survey.xlsx`. Evidence `docs/phase6/evidence/recheck/` (png composites and short mp4; the longer recordings stay on `E:/office-target/p6-recheck/rig/rec/`, SHA-256 in
+`evidence/SHA256SUMS`). Still an emulator: frame timing, Gboard's real swipe model and multi-touch are not those of a phone.
+
+| # | Item | Surface | Result | Evidence | Date |
+|---|---|---|---|---|---|
+| 4 | Gboard autocorrect | A360 | PASS: `teh ` became `The`, `recieve ` became `receive`; `wolrd ` stayed `Wolrd` (Gboard's own state, as 2026-11-21) | `recheck/a360-ac2.png`, `a360-ac3-crop.png`, `a360-autocorrect.mp4` | 2026-11-29 |
+| 4 | same | A412 | PASS: `teh ` -> `The`, `recieve ` -> `receive`; `wolrd ` stayed `wolrd` | `recheck/a412-ac1.png`, `a412-autocorrect-glide.mp4` | 2026-11-29 |
+| 5 | Swipe typing (glide, console injection) | A360 | PASS: `hello`, `world` typed in order, suggestion strip shows | `recheck/a360-gl2.png`, `a360-glide.mp4` | 2026-11-29 |
+| 5 | same | A412 | PASS (same) | `recheck/a412-gl.png`, `a412-autocorrect-glide.mp4` | 2026-11-29 |
+| 7 | Pinch zoom: no selection, no keyboard | A360 | PASS: out (zoomed in about 3x) and back, no selection, keyboard stays down | `recheck/a360-pinch.mp4` | 2026-11-29 |
+| 8 | Momentum scroll (a 700 px flick, 90 ms) | A360 | PASS: the page keeps moving after the finger lifts (table row 625 -> 370 px -> off screen in 2.4 s) | `recheck/a360-momentum-3up.png`, `a360-momentum.mp4` | 2026-11-29 |
+| 8 | same | A412 | PASS (table 440 -> 190 px -> off screen; "Second page" heading 720 -> 345) | `recheck/a412-momentum-3up.png`, `a412-momentum.mp4` | 2026-11-29 |
+| 10 / F3 | Wide table pans by finger (wordcraft/0188), the swipe selects no cells | A360 | PASS: two swipes left pan 1A-1B-1C to 1C-1D-1E, stop at the table edge, caret stays in 2A | `recheck/a360-widepan-3up.png`, `a360-widepan.mp4` | 2026-11-29 |
+| 10 / F3 | same | A412 | PASS (1D visible at rest, the pan reaches 1E) | `recheck/a412-widepan-3up.png`, `a412-widepan.mp4` | 2026-11-29 |
+| 10 / F3 | same | C360 (page, new dist) | PASS (as 2026-11-24) | `recheck/c360-table-3up.png`, `c360-table-bar-pan.mp4` | 2026-11-29 |
+| 11 | Contextual bottom bar after 0186-0188: caret = Format, List, Insert, Keyboard, More; selection = Bold, Italic, Underline, Highlight, More; table = Row, Column, Delete, Format, Table | C360 | PASS (all three states; the table bar stays above the keyboard) | `recheck/c360-sel.png`, `c360-table-3up.png`, `c360-bar-sel.mp4` | 2026-11-29 |
+| 11 | same | A360 | PASS (all three states) | `recheck/a360-sel2.png`, `a360-widepan-3up.png`, `a360-bar-sel.mp4` | 2026-11-29 |
+| 11 | same | A412 | PASS (caret and table bars) | `recheck/a412-widepan-3up.png` | 2026-11-29 |
+| WP11 | TalkBack on, Docs command palette opens (F1), is named and listed, runs a command, Esc closes | A360 (app, TalkBack 16.0, "Display speech output" on) | PARTIAL: the palette works and is announced ("Command palette", "200 commands", "1 commands", "No matching command"); **it opens only with a hardware F1 key, and F6 has nowhere to go on the phone layout** (F7) | `recheck/tbs-4up.png`, `tbr-6up.png`, `tbp-6up.png`, `tb-palette-tree.txt`, `tb-editor-tree.txt`, `tb-palette-selectall-f6.mp4` | 2026-11-29 |
+| S1 | Sheets type-ahead (gridcraft/0190): type fast into a selected cell, 12 trials of 20 characters each, desktop Chromium (Playwright `keyboard.type`) | with 0190, delay 0 / 5 / 15 ms | **no character lost** in 36 of 36; **order wrong in 8 of 12 / 2 of 12 / 0 of 12** (a run of characters after the first lands at the end: `acdefghijklmnopqrstb`) | `recheck/deskA-1.png`, `deskNew5-1.png`, `deskB-1.png` | 2026-11-29 |
+| S1 | same, baseline: sheets built from this HEAD with the 0190 hunk of `grid.rs` removed (throwaway build, reverted) | without 0190, delay 0 / 15 ms | delay 0: **characters lost in 11 of 12** (`ast`, `aijklmnopqrst`); delay 15: 12 of 12 correct | `recheck/deskBase-1.png`, `deskBase15-1.png` | 2026-11-29 |
+| S1 | same, on the phone: Chrome on the emulator (360 dp), `adb shell input text` burst of 20 characters on a selected cell | with 0190 | **no character lost** (20 of 20, twice) but the 2nd character moved to the end (`acdefghijklmnopqrstb`; `023456789ABCDEFGHIJ1` for `0123...`) | `recheck/sh3-zoom.png`, `sheets-typeahead-input-text.mp4` | 2026-11-29 |
+| S1 | same, via Gboard | Chrome 360 dp | **not reachable as type-ahead**: tapping a cell in Sheets does not raise the soft keyboard, so Gboard can only type into an edit that is already open. Glide with no keyboard up went nowhere (`sheets-typeahead-glide.mp4`); with the formula bar tapped first (edit mode) glide `hello` `world` and tapped keys arrived in order | `recheck/sh10.png`, `sheets-gboard-glide-type.mp4` | 2026-11-29 |
+
+**Current counts of the 40 rows of the first table** (after superseding): **PASS 36**, INCONCLUSIVE 1 (row 4, C412: `wolrd` is not corrected by Gboard in any run; `teh` and `recieve` are, on C412 2026-11-21 and on A412/A360 today),
+BLOCKED 1 (2b, a handle drag across a page break: no pages in phone mode, covered by a ui-egui test only), diagnostic superseded 1 (row 3, C540 DPR 1), partial 1 (row 8, C360 / A412: A412 PASS today, C360 not run), **FAIL 0**.
+
+**F7 (medium, new): the Docs command palette and the keyboard exit are unreachable by TalkBack on the phone layout.** `web/shell/shell.css:36` hides the shell's bar (Home, Commands) with `#editor.phone > .bar { display: none }`, so
+TalkBack's tree of the app has only the WebView, the editor frame, an unlabelled `Image` (the canvas, A1) and the unnamed `EditText` proxy (`tb-editor-tree.txt`). F1 opens the palette (hardware key sent by `adb shell input keyevent 131`;
+the dialog, combobox, listbox and options are in the tree with their text, `tb-palette-tree.txt`; the live region says "200 commands" / "1 commands"), and Enter runs the command (Select All selected the whole document), but a touch user
+cannot press F1. F6 (`keyevent 136`) moves focus to `$('back')` (`shell.js:171`), which is `display: none` there, so focus stays on the `EditText`. The `a11y-palette.md` table ("Tab to the Commands button") holds only for the desktop layout.
+A fix would keep the bar in the tree on the phone (visually hidden, not `display: none`) or give the phone's own top row a Commands item; not attempted here (no product change in this task). The sentence "TalkBack on a phone or
+emulator was **not** run" in `a11y-palette.md` is answered by this row. Speech was read from TalkBack's own "Display speech output" overlay (the emulator audio was not recorded).
+
+**F8 (medium, new): gridcraft/0190 stops the loss but not the reordering of a fast burst.** The baseline (0190 removed) loses characters in 11 of 12 zero-delay trials; with 0190 none is lost, but at 0 ms/char 8 of 12 trials and at 5 ms/char 2 of 12 end with a
+run of characters moved behind the others (the second to fourth character after the first comes last); at 15 ms/char 0 of 12. The Android `input text` burst shows the same shape. Not root-caused: the characters that come last probably reach the
+new editor by another path than the first ones (the 0190 test `several_text_events_in_one_frame_all_land_in_the_cell` feeds them as one frame and passes). A person types faster than 15 ms per character only in a paste-like burst, so the effect is
+small in use, but "no character lost" is true and "in order" is not. Not a regression of 0190 (the baseline is worse), so no revert is proposed; it needs a look at how `Event::Text` and `Event::Key` for the characters after the first are queued
+on the web while the editor takes focus.
 
 ## Findings
 
