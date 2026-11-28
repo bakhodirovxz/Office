@@ -157,7 +157,7 @@ BLOCKED 1 (2b, a handle drag across a page break: no pages in phone mode, covere
 TalkBack's tree of the app has only the WebView, the editor frame, an unlabelled `Image` (the canvas, A1) and the unnamed `EditText` proxy (`tb-editor-tree.txt`). F1 opens the palette (hardware key sent by `adb shell input keyevent 131`;
 the dialog, combobox, listbox and options are in the tree with their text, `tb-palette-tree.txt`; the live region says "200 commands" / "1 commands"), and Enter runs the command (Select All selected the whole document), but a touch user
 cannot press F1. F6 (`keyevent 136`) moves focus to `$('back')` (`shell.js:171`), which is `display: none` there, so focus stays on the `EditText`. The `a11y-palette.md` table ("Tab to the Commands button") holds only for the desktop layout.
-A fix would keep the bar in the tree on the phone (visually hidden, not `display: none`) or give the phone's own top row a Commands item; not attempted here (no product change in this task). The sentence "TalkBack on a phone or
+**Fixed 2026-11-29 (branch `p6-palette`):** the bar stays in the tree on the phone (visually hidden, revealed by `:focus-within`), see `a11y-palette.md`; Playwright 360x800 touch case passes; TalkBack on the emulator not re-run. The sentence "TalkBack on a phone or
 emulator was **not** run" in `a11y-palette.md` is answered by this row. Speech was read from TalkBack's own "Display speech output" overlay (the emulator audio was not recorded).
 
 **F8 (medium, new): gridcraft/0190 stops the loss but not the reordering of a fast burst.** The baseline (0190 removed) loses characters in 11 of 12 zero-delay trials; with 0190 none is lost, but at 0 ms/char 8 of 12 trials and at 5 ms/char 2 of 12 end with a
