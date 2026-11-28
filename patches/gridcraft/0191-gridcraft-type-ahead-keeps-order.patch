@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sun, 29 Nov 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: type-ahead keeps its order in the new cell editor
+
+Patch 0190 let the frame that starts an edit insert the 2nd typed char, but the editor's first-frame caret sync then put
+the caret back at the end of the initial text (1), so every later char landed before the 2nd one (`abc...t` stored
+`acd...tb`, in a browser burst spread over frames). The sync now yields to a caret the TextEdit moved by typing that frame.
+---
+
+diff --git a/crates/ui-egui/src/formula_bar.rs b/crates/ui-egui/src/formula_bar.rs
+index c7ec7b02..33966275 100644
+--- a/crates/ui-egui/src/formula_bar.rs
++++ b/crates/ui-egui/src/formula_bar.rs
+@@ -297,16 +297,19 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+         }
+         ed.request_focus = false;
+         ed.sync_caret = false;
+-        let cursor = egui::text::CCursor::new(ed.caret);
+-        output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+-        output.state.store(ui.ctx(), id);
++        // Keys typed into the widget this very frame (type-ahead) already moved its caret past `ed.caret`: keep it.
++        if !resp.changed() {
++            let cursor = egui::text::CCursor::new(ed.caret);
++            output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
++            output.state.store(ui.ctx(), id);
++        }
+     } else if resp.clicked() || resp.gained_focus() {
+         // Clicking into the other editor moves editing there.
+         ed.from_formula_bar = id == egui::Id::new("gridcraft.formula_bar");
+         ed.enter_mode = false;
+         app.session.mode = gridcraft_engine::Mode::Edit;
+     }
+-    if !synced && let Some(r) = output.cursor_range {
++    if (!synced || resp.changed()) && let Some(r) = output.cursor_range {
+         ed.caret = r.primary.index.into();
+     }
+     if resp.changed() {
+diff --git a/crates/ui-egui/tests/type_ahead.rs b/crates/ui-egui/tests/type_ahead.rs
+index 5dd18e7b..e7e58c25 100644
+--- a/crates/ui-egui/tests/type_ahead.rs
++++ b/crates/ui-egui/tests/type_ahead.rs
+@@ -59,3 +59,20 @@ fn backspace_in_the_same_burst_applies_in_order() {
+     h.run_steps(3);
+     assert_eq!(a1(&h), Value::Text("ac".into()));
+ }
++
++#[test]
++fn burst_spread_over_frames_keeps_order() {
++    let mut h = harness();
++    // The browser delivers the starting char + 1 more in the first frame, the rest in the next frames.
++    let abc: Vec<char> = "abcdefghijklmnopqrst".chars().collect();
++    for chunk in [&abc[..2], &abc[2..9], &abc[9..]] {
++        for c in chunk {
++            h.input_mut().events.push(Event::Text(c.to_string()));
++        }
++        h.run_steps(1);
++    }
++    h.run_steps(2);
++    h.input_mut().events.extend(key(Key::Enter));
++    h.run_steps(3);
++    assert_eq!(a1(&h), Value::Text("abcdefghijklmnopqrst".into()));
++}
