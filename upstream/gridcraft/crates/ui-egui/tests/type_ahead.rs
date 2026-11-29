@@ -59,3 +59,20 @@ fn backspace_in_the_same_burst_applies_in_order() {
     h.run_steps(3);
     assert_eq!(a1(&h), Value::Text("ac".into()));
 }
+
+#[test]
+fn burst_spread_over_frames_keeps_order() {
+    let mut h = harness();
+    // The browser delivers the starting char + 1 more in the first frame, the rest in the next frames.
+    let abc: Vec<char> = "abcdefghijklmnopqrst".chars().collect();
+    for chunk in [&abc[..2], &abc[2..9], &abc[9..]] {
+        for c in chunk {
+            h.input_mut().events.push(Event::Text(c.to_string()));
+        }
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    h.input_mut().events.extend(key(Key::Enter));
+    h.run_steps(3);
+    assert_eq!(a1(&h), Value::Text("abcdefghijklmnopqrst".into()));
+}
