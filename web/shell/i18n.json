@@ -2,6 +2,7 @@
   "en": {
     "ed.back": "Home",
     "ed.dirty": "This document has unsaved changes. Leave it anyway?",
+    "ed.exportFailed": "The exported file could not be handed over: {error}",
     "ed.loading": "Opening {app}…",
     "ed.opening": "Opening {name}…",
     "ed.saved": "Saved: {name}",
@@ -120,6 +121,7 @@
   "ru": {
     "ed.back": "Главная",
     "ed.dirty": "В документе есть несохранённые изменения. Всё равно уйти?",
+    "ed.exportFailed": "Не удалось передать экспортированный файл: {error}",
     "ed.loading": "Открывается {app}…",
     "ed.opening": "Открывается {name}…",
     "ed.saved": "Сохранено: {name}",
@@ -238,6 +240,7 @@
   "uz-Latn": {
     "ed.back": "Asosiy",
     "ed.dirty": "Hujjatda saqlanmagan oʻzgarishlar bor. Baribir chiqasizmi?",
+    "ed.exportFailed": "Eksport qilingan faylni uzatib boʻlmadi: {error}",
     "ed.loading": "{app} ochilmoqda…",
     "ed.opening": "{name} ochilmoqda…",
     "ed.saved": "Saqlandi: {name}",
@@ -356,6 +359,7 @@
   "uz-Cyrl": {
     "ed.back": "Асосий",
     "ed.dirty": "Ҳужжатда сақланмаган ўзгаришлар бор. Барибир чиқасизми?",
+    "ed.exportFailed": "Экспорт қилинган файлни узатиб бўлмади: {error}",
     "ed.loading": "{app} очилмоқда…",
     "ed.opening": "{name} очилмоқда…",
     "ed.saved": "Сақланди: {name}",

@@ -340,3 +340,5 @@ front (nginx with `DOCSERVER_TRUSTED_PROXIES`), Firefox and Safari (Chromium onl
 ## 7. Commits
 
 See `git log phase-5..p5-gate-sec`.
+
+- WP17 export links (2026-11-30, `docs/phase6/mobile-embed.md` §5): the 10-minute export token is in the URL, so in plain-http mode it can be read on the wire like the S3/S17 rows above.

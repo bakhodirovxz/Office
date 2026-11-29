@@ -71,6 +71,21 @@ impl Docserver {
         )
     }
 
+    /// An export link token (`GET /ds/exports/{sid}`): the session, the stored export's digest and the name it downloads as; 10 minutes.
+    pub fn mint_export_token(&self, sid: &str, sha256: &str, name: &str, now: u64) -> String {
+        jwt::sign(
+            &self.subkey("export"),
+            &json!({"purpose": "export", "sid": sid, "sha256": sha256, "name": name, "exp": now + FILE_TTL_S}),
+        )
+    }
+
+    /// `(sid, sha256, name)` of a valid export token.
+    pub fn export_claims(&self, token: &str, now: u64) -> Option<(String, String, String)> {
+        let p = self.checked("export", token, FILE_TTL_S, now)?;
+        let s = |k: &str| p.get(k)?.as_str().map(str::to_string);
+        Some((s("sid")?, s("sha256")?, s("name")?))
+    }
+
     pub fn file_claims(&self, token: &str, now: u64) -> Option<FileClaims> {
         let p = self.checked("file", token, FILE_TTL_S, now)?;
         Some(FileClaims {

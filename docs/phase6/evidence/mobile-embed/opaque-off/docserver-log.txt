@@ -1,0 +1,6 @@
+docserver internal listener on http://0.0.0.0:8780
+hoshiya-serve listening on http://0.0.0.0:8787
+docserver: warning: internal_listen 0.0.0.0:8780 listens on every interface; bind it to the Docker network address and never publish it with -p
+docserver: warning: provider "docsapi": require_exp = false accepts config tokens that never expire
+hoshiya-serve: warning: tls = "none": plain http. Editor tokens, session tokens and documents cross the network in cleartext; use https (a certificate, or a TLS proxy) in production
+convert-api: note: store_dir /data/store is not on a RAM disk; it holds ciphertext only, which is fine, but size it for store_max_mb

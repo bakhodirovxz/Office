@@ -1,0 +1,8 @@
+--------- beginning of main
+event boot {"origin":"http://10.0.2.2:18580","href":"http://10.0.2.2:18580/","secure":false,"api":"object"}
+console WARNING Allow attribute will take precedence over 'allowfullscreen'.
+native pageFinished {"url":"http:\/\/10.0.2.2:18580\/"}
+event onAppReady {}
+console WARNING The `integrity` attribute is currently ignored for preload destinations that do not support subresource integrity. See https://crbug.com/981419 for more information
+event onDocumentReady {}
+event onClosed {"callback":"ok","dirty":false,"status":4}

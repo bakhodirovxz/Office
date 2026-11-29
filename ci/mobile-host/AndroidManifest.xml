@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A generic integrator's app for the mobile-embed proof (Phase 6 WP17): a thin WebView around the public DocsAPI. Test only, never
+     shipped; not our product app and not any customer's. Licence: MIT OR Apache-2.0. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.mobilehost">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:label="mobile-host" android:debuggable="true" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:networkSecurityConfig="@xml/network_security_config">
+        <!-- adjustResize: the soft keyboard shrinks the WebView (the editor keeps its bottom bar above the keyboard). configChanges: a
+             rotation must not recreate the activity, which would reload the page and end the editing session. -->
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
+                  android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

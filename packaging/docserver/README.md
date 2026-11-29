@@ -151,7 +151,110 @@ An existing ONLYOFFICE connector needs three changes: the server URL, the secret
 6. **View-only:** `document.permissions.edit: false` and `editorConfig.mode: "view"` (leave out `callbackUrl`). The server then
    refuses saves for that session, whatever the page does.
 
+7. **Downloads:** a file the user exports in the editor (PDF, a picture, another format) or saves from the History panel reaches
+   your page's `onRequestSaveAs` (`{fileType, title, url}`) or else `onDownloadAs` (`{fileType, url}`) if you declare one, else the
+   browser downloads it. `url` is a link on this server, valid 10 minutes. Mobile apps: see [Mobile apps](#mobile-apps).
+
 A working host of about 100 lines, with no dependencies, is `ci/web-smoke/generic-host/host.mjs`.
+
+## Mobile apps
+
+Your own Android or iOS app can embed the editor in a WebView with the same DocsAPI, in either of two ways:
+
+- **Your web page:** the WebView loads a page of your web application that loads `api.js` and calls `new DocsAPI.DocEditor(...)`.
+  The page's origin goes into `DOCSERVER_FRAME_ORIGINS` as for a browser.
+- **Inline HTML:** the app fetches the signed config from your backend, builds the page itself and loads it with the document server
+  as its base URL (Android `loadDataWithBaseURL("https://docs.example.com/", html, "text/html", "utf-8", null)`, iOS
+  `loadHTMLString(html, baseURL:)`). The page then has the server's own origin, which is always allowed: no frame setting is needed.
+  Without a web base URL (no base, `file://`, an app scheme) the page has no origin; that works only with
+  `DOCSERVER_ALLOW_OPAQUE_ORIGIN=1` (it removes the frame check for everyone, see dropin.md D3b). Otherwise the editor never opens and
+  `onError` arrives after 30 s.
+
+Add `"type": "mobile"` to the config to always get the phone layout (Docs; Sheets, Slides and PDF use their desktop layout for now).
+Without it a phone gets the phone layout anyway; `type` changes the layout only, never what the user may do.
+
+What the app must set (a WebView does none of it by default):
+
+| Setting | Why |
+|---|---|
+| JavaScript on; DOM storage on | the editor is a script; it keeps small settings in `localStorage` (it still opens without it) |
+| the WebView has focus (`requestFocus()`) | otherwise the soft keyboard never shows for the editor |
+| `windowSoftInputMode="adjustResize"`; on target SDK 35+ also pad the root view by the IME and system-bar insets | the keyboard must shrink the page so the editor's bottom bar stays above it (edge to edge is enforced from SDK 35) |
+| `configChanges` with `orientation\|screenSize` (Android) | a rotation must not recreate the activity: a reload ends the editing session |
+| exports: `setDownloadListener`, or the DocsAPI events `onRequestSaveAs` / `onDownloadAs` | the editor's exports (PDF, pictures, other formats) and the History panel's copies arrive as a link `https://<server>/ds/exports/...` valid 10 minutes. A declared event gets it (`onRequestSaveAs` first: `{fileType, title, url}`; else `onDownloadAs`: `{fileType, url}`); otherwise the page opens it as a download, which a WebView hands to the download listener and drops without one. Download it from the app or your backend (a script of your page cannot read it). Needs `permissions.download` |
+| a file chooser (`onShowFileChooser`; WKWebView has its own) | Insert > Picture opens a file input; without it nothing opens |
+| keep your pages in the WebView, open other links outside (`shouldOverrideUrlLoading`) | a link the user opens from a document would otherwise replace the editor page |
+| on Back, call `docEditor.destroyEditor()` first | the server then sends the final callback at once; otherwise it closes the session after `DOCSERVER_CLOSE_IDLE_MINUTES` |
+| the same scheme for page and server | an https page cannot load an http server (mixed content); an https server accepts only https (or localhost) page origins |
+
+Not available inside a WebView: Print (the WebView has no print dialog; use Export PDF, and Android `PrintManager` if you need paper)
+and, over plain http, copying to the system clipboard.
+
+Android (Kotlin), the parts above:
+
+```kotlin
+val wv = WebView(this)
+setContentView(wv)
+wv.settings.javaScriptEnabled = true
+wv.settings.domStorageEnabled = true
+ViewCompat.setOnApplyWindowInsetsListener(wv) { v, insets ->     // target SDK 35+: keyboard and system bars
+    val i = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+    v.setPadding(i.left, i.top, i.right, i.bottom)
+    WindowInsetsCompat.CONSUMED
+}
+wv.webViewClient = object : WebViewClient() {
+    override fun shouldOverrideUrlLoading(view: WebView, r: WebResourceRequest): Boolean {
+        val ours = r.url.host == "docs.example.com" || r.url.host == "app.example.com"
+        if (!ours) startActivity(Intent(Intent.ACTION_VIEW, r.url))
+        return !ours
+    }
+}
+wv.webChromeClient = object : WebChromeClient() {
+    override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+        pendingPick = cb      // answer from your ActivityResult callback: cb.onReceiveValue(arrayOf(uri)), or null when cancelled
+        pickImage.launch("image/*")
+        return true
+    }
+}
+wv.setDownloadListener { url, _, disposition, mime, _ ->
+    val req = DownloadManager.Request(Uri.parse(url))
+        .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, URLUtil.guessFileName(url, disposition, mime))
+        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+    getSystemService(DownloadManager::class.java).enqueue(req)
+}
+wv.requestFocus()
+wv.loadUrl("https://app.example.com/editor?doc=42")   // or loadDataWithBaseURL("https://docs.example.com/", html, "text/html", "utf-8", null)
+```
+
+In the manifest: `android:windowSoftInputMode="adjustResize"` and
+`android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"` on the activity; allow cleartext for
+the server's host only if it runs on plain http. The test app in `ci/mobile-host/` does the same in Java (its downloads use a plain
+`HttpURLConnection`; the `DownloadManager` lines above were not run).
+
+iOS (Swift, WKWebView; **not verified**: no Mac was available):
+
+```swift
+let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+web.navigationDelegate = self
+// a link the user opens: outside the app
+func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    if let u = a.request.url, a.targetFrame?.isMainFrame != false,
+       !["docs.example.com", "app.example.com"].contains(u.host ?? "") {
+        UIApplication.shared.open(u)
+        return decisionHandler(.cancel)
+    }
+    decisionHandler(.allow)
+}
+// an export link: let WebKit download it (iOS 14.5+); a WKDownloadDelegate chooses where it goes
+func webView(_ w: WKWebView, decidePolicyFor r: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    let export = r.response.url?.path.hasPrefix("/ds/exports/") ?? false
+    decisionHandler(export || !r.canShowMIMEType ? .download : .allow)
+}
+web.loadHTMLString(html, baseURL: URL(string: "https://docs.example.com/"))   // or web.load(URLRequest(url: yourPage))
+```
+
+The Android proof (a generic integrator app against a fresh container, both ways, http and https) is `ci/mobile-host/`; results in
+[docs/phase6/mobile-embed.md](../../docs/phase6/mobile-embed.md).
 
 ## Differences from ONLYOFFICE that matter
 

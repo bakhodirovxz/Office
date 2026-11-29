@@ -193,7 +193,7 @@ pub(crate) fn sweep_compare_leftovers(data_dir: &FsPath) {
 }
 
 /// A permission the session lacks: 403, and one `perm.refused` audit line (the session by reference, never its token).
-fn need(
+pub(crate) fn need(
     ds: &Docserver,
     rec: &SessionRecord,
     route: &str,

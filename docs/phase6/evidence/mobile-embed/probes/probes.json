@@ -1,0 +1,69 @@
+{
+  "dom_storage_off": {
+    "ready": "event onDocumentReady null",
+    "storage": "object:null",
+    "shot": "dom-off.png",
+    "console_errors": []
+  },
+  "no_download_listener": {
+    "downloaded": false,
+    "navigations": [
+      "native navigate {\"url\":\"http:\\/\\/10.0.2.2:18580\\/ds\\/exports\\/56da634e7d00995a67fff5fa56b8fc1e\\/sample.docx.pdf?…\",\"mainFrame\":true,\"kept\":true}"
+    ],
+    "page_still_there": true,
+    "shot": "no-listener.png"
+  },
+  "window_open": {
+    "returned": "Error: SecurityError: Failed to read a named property from 'Window': Blocked a frame with origin \"http://10.0.2.2:18580\" from accessing a cross-origin frame.\n    at <anonymous>:1:1",
+    "navigations": [
+      "native navigate {\"url\":\"https:\\/\\/example.org\\/help\",\"mainFrame\":true,\"kept\":false}"
+    ],
+    "page_still_there": "http://10.0.2.2:13080/host"
+  },
+  "print": {
+    "page": "print.png",
+    "after_print_button": {
+      "shot": "print-1.png",
+      "focus": "mCurrentFocus=Window{8ac0687 u0 test.mobilehost/test.mobilehost.MainActivity}",
+      "console": [
+        "console WARNING [eframe::web::app_runner] C:\\Users\\uge226\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\eframe-0.36.2\\src\\web\\app_runner.rs:337: Unhandled egui viewport command: SetTheme(SystemDefault) - not implemented in web backend",
+        "console WARNING [eframe::web::app_runner] C:\\Users\\uge226\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\eframe-0.36.2\\src\\web\\app_runner.rs:337: Unhandled egui viewport command: Title(\"Document1 - Hoshiya Docs\") - not implemented in web backend",
+        "console LOG [wordcraft_proof::ru] E:\\office-wt\\p6-recheck\\upstream\\wordcraft\\crates\\proof\\src\\ru\\mod.rs:58: Russian spelling: no Hunspell ru_RU dictionary installed",
+        "console WARNING [eframe::web::app_runner] C:\\Users\\uge226\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\eframe-0.36.2\\src\\web\\app_runner.rs:337: Unhandled egui viewport command: Title(\"sample - Hoshiya Docs\") - not implemented in web backend"
+      ]
+    },
+    "save_these_pages": []
+  },
+  "file_chooser": {
+    "before": 0,
+    "viewport": {
+      "h": 457,
+      "dpr": 1.5
+    },
+    "chooser": [
+      "native fileChooser {\"accept\":\".png,.jpg,.jpeg,.gif,.webp,.bmp,.wmf,.emf\",\"answered\":254}"
+    ],
+    "after": "chooser-2.png",
+    "dirty": true
+  },
+  "back_key": {
+    "host_statuses": [
+      4,
+      1,
+      2
+    ],
+    "native_back": true
+  },
+  "app_killed": {
+    "earlier": [],
+    "host_statuses": [
+      4,
+      1,
+      4,
+      4,
+      2
+    ],
+    "status2_after_s": 155,
+    "note": "rerun alone (--only kill); the 4s are the closes of the sessions open() replaced"
+  }
+}

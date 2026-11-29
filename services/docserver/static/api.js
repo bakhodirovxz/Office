@@ -31,24 +31,51 @@
     var frame = document.createElement('iframe');
     frame.id = id;
     frame.name = 'frameEditor';
-    frame.src = dsOrigin + '/ds/editor#o=' + encodeURIComponent(location.origin);
+    // a page that is not http(s) (inline HTML without a web baseUrl, file:, an app's own scheme) has no origin to name: `null`, which
+    // the server accepts only with allow_opaque_origin (docs/phase5/dropin.md D3b)
+    var own = /^https?:\/\//.test(location.origin) ? location.origin : 'null';
+    frame.src = dsOrigin + '/ds/editor#o=' + encodeURIComponent(own);
     frame.title = (config.document && config.document.title) || 'editor';
     frame.allow = 'clipboard-read; clipboard-write; fullscreen';
     frame.setAttribute('allowfullscreen', '');
     frame.style.cssText = 'border:0;display:block;width:' + dim(config.width) + ';height:' + dim(config.height);
     ph.parentNode.replaceChild(frame, ph);
     var gone = false;
+    // The wrapper says docs:ready within seconds. When it never does (the server refused to be framed by this page: its origin is not in
+    // DOCSERVER_FRAME_ORIGINS, or an opaque page without allow_opaque_origin; or the server is unreachable), the browser only logs it:
+    // tell the host page with onError instead of leaving it waiting.
+    var answered = false;
+    var silent = setTimeout(function () {
+      if (answered || gone || typeof events.onError !== 'function') return;
+      try { events.onError.call(self, { target: self, data: { errorCode: -1, errorDescription: 'the editor did not answer: is this page (' + own + ') allowed to embed the document server, and is ' + dsOrigin + ' reachable?' } }); } catch (e) { console.error(e); }
+    }, 30000);
 
     function post(msg) { if (frame.contentWindow) frame.contentWindow.postMessage(msg, dsOrigin); }
     function onMessage(ev) {
       if (ev.origin !== dsOrigin || ev.source !== frame.contentWindow || !ev.data || typeof ev.data.type !== 'string') return;
-      if (ev.data.type === 'docs:ready') post({ type: 'docs:config', config: plain });
+      if (ev.data.type === 'docs:ready') { answered = true; clearTimeout(silent); post({ type: 'docs:config', config: plain }); }
+      else if (ev.data.type === 'docs:download' && typeof ev.data.url === 'string' && ev.data.url.indexOf(dsOrigin + '/ds/exports/') === 0) download(ev.data);
       else if (ev.data.type === 'docs:event' && EVENTS.indexOf(ev.data.event) >= 0) {
         var cb = events[ev.data.event];
         if (typeof cb === 'function') { try { cb.call(self, { target: self, data: ev.data.data }); } catch (e) { console.error(e); } }
       }
     }
     window.addEventListener('message', onMessage);
+
+    // A file the user exported or downloaded in the editor (PDF, picture, a history copy): a link on the document server, valid 10
+    // minutes, that answers the file as an attachment. The host's onRequestSaveAs ({fileType, title, url}) or else onDownloadAs
+    // ({fileType, url}) gets it; without either, the link is opened, which a browser downloads and a WebView hands to the app's
+    // download listener (a blob: link would be dropped there).
+    function download(d) {
+      var h = typeof events.onRequestSaveAs === 'function' ? ['onRequestSaveAs', { fileType: d.fileType, title: d.title, url: d.url }]
+        : typeof events.onDownloadAs === 'function' ? ['onDownloadAs', { fileType: d.fileType, url: d.url }] : null;
+      if (h) { try { events[h[0]].call(self, { target: self, data: h[1] }); } catch (e) { console.error(e); } return; }
+      var a = document.createElement('a');
+      a.href = d.url;
+      a.rel = 'noopener';
+      a.style.display = 'none';
+      document.body.appendChild(a); a.click(); a.remove();
+    }
 
     // non-standard: ask the editor to save now (a status 6 callback), and close the session (status 2, or 4 when nothing was saved)
     this.requestSave = function () { post({ type: 'docs:requestSave' }); };

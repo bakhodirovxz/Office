@@ -324,17 +324,20 @@ async fn close(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap, bod
     json_ok(json!({"status": c.status, "callback": cb.map(|c| c.as_str()), "dirty": dirty}))
 }
 
+/// The `t=` token of a link's query.
+fn query_token(req: &Request) -> Option<String> {
+    req.uri()
+        .query()
+        .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("t=")))
+        .filter(|t| t.len() <= 8192)
+        .map(str::to_string)
+}
+
 /// `GET /ds/files/{sid}/{ver}?t=<file token>`: the bytes of one version, for the token bound to exactly that sid, ver and digest.
 async fn file(State(ds): Ds, cl: Cl, Path((sid, ver)): Path<(String, u64)>, req: Request) -> Res {
     let cl = client(cl);
     let no = |why: &str| denied(&ds, "file", &cl, why, unauthorized());
-    let t = req
-        .uri()
-        .query()
-        .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("t=")))
-        .filter(|t| t.len() <= 8192)
-        .ok_or_else(|| no("no file token"))?
-        .to_string();
+    let t = query_token(&req).ok_or_else(|| no("no file token"))?;
     let c = ds
         .file_claims(&t, now())
         .ok_or_else(|| no("bad file token"))?;
@@ -353,6 +356,147 @@ async fn file(State(ds): Ds, cl: Cl, Path((sid, ver)): Path<(String, u64)>, req:
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response())
 }
 
+/// The formats the editors hand over as a file (Docs' Save As and exports, the session types for history copies). The bytes are the
+/// client's, served from this origin to whoever holds the link: no program or script type a double click would run.
+const EXPORT_EXTS: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "docx", "docm", "dotx",
+    "dotm", "doc", "odt", "rtf", "txt", "htm", "html", "md", "xml", "epub", "xlsx", "xlsm", "ods",
+    "csv", "tsv", "pptx", "odp",
+];
+
+/// A direction override or an invisible character: `x\u{202E}fdp.exe` shows as `xexe.pdf`.
+fn hidden(c: char) -> bool {
+    matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// The name an export downloads as: at most 255 characters, no control, direction or invisible characters or path separators, not
+/// starting with a dot, and an extension of `EXPORT_EXTS` (the export's type, lower-cased).
+fn export_name(n: &str) -> Option<(String, String)> {
+    let ext = n.rsplit_once('.')?.1.to_ascii_lowercase();
+    let ok = n.chars().count() <= 255
+        && !n.starts_with('.')
+        && !n
+            .chars()
+            .any(|c| c.is_control() || hidden(c) || c == '/' || c == '\\')
+        && EXPORT_EXTS.contains(&ext.as_str());
+    ok.then(|| (n.to_string(), ext))
+}
+
+/// The media type of an export: the editors' document and picture formats by name, anything else as plain bytes (never rendered: the
+/// link is always an attachment).
+fn export_type(ext: &str) -> &'static str {
+    match ext {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+fn safe(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "._-".contains(c)
+}
+
+/// The name percent-encoded (UTF-8), for a URL path segment and RFC 8187.
+fn pct(name: &str) -> String {
+    name.bytes()
+        .map(|b| {
+            if safe(b as char) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// `Content-Disposition: attachment` with an ASCII stand-in name and the real one as RFC 8187 UTF-8.
+fn disposition(name: &str) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| if safe(c) { c } else { '_' })
+        .collect();
+    format!(
+        "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
+        pct(name)
+    )
+}
+
+/// `POST /ds/session/{sid}/export/{name}`: a file the user exported from the editor (PDF, picture, another format) or a history copy,
+/// handed to the host page as a link instead of a `blob:` download, which a mobile WebView drops. Needs `permissions.download` (and,
+/// with xdfu on, a document without the grif). Answers `{url, fileType}`: the link (a path on this server) works 10 minutes, for the
+/// session's newest export only.
+async fn export(
+    State(ds): Ds,
+    cl: Cl,
+    Path((sid, name)): Path<(String, String)>,
+    h: HeaderMap,
+    body: Body,
+) -> Res {
+    let cl = client(cl);
+    let rec = authorize(&ds, &h, &sid, false, "export", &cl)?;
+    crate::history::need(&ds, &rec, "export", "download", rec.perms.download)?;
+    let (name, ext) = export_name(&name).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_name",
+            "the file name is not allowed",
+        )
+    })?;
+    let body = read_body(&ds, body).await?;
+    if body.len() as u64 > ds.max_document_mb << 20 {
+        return Err(SessErr::TooLarge.into());
+    }
+    let (d, n) = (ds.clone(), name.clone());
+    let sha = blk(move || {
+        crate::history::need(&d, &rec, "export", "xdfu", d.export_allowed(&rec))?;
+        let sha = d.put_export(&sid, &body)?;
+        d.audit(
+            "export",
+            json!({"session": sid_ref(&sid), "user": rec.user_id, "client": cl.ip, "file": n, "size": body.len(), "sha256": sha}),
+        );
+        Ok::<_, ApiError>((sid, sha))
+    })
+    .await??;
+    let t = ds.mint_export_token(&sha.0, &sha.1, &name, now());
+    // the name ends the path too: a WebView app names the file from the URL when it cannot parse the header (Android's URLUtil)
+    json_ok(json!({"url": format!("/ds/exports/{}/{}?t={t}", sha.0, pct(&name)), "fileType": ext}))
+}
+
+/// `GET /ds/exports/{sid}/{name}?t=<export token>` (the name in the path is for show; the token's counts): the session's newest export, as an attachment under its name. No session token: the link
+/// is what the host page opens or its app or back end downloads, so it carries its own, purpose-bound and short-lived token. A script of
+/// another origin cannot read it (the public listener refuses cross-origin requests); a navigation, an app or a server can.
+async fn exported(
+    State(ds): Ds,
+    cl: Cl,
+    Path((sid, _name)): Path<(String, String)>,
+    req: Request,
+) -> Res {
+    let cl = client(cl);
+    let no = |why: &str| denied(&ds, "export.get", &cl, why, unauthorized());
+    let t = query_token(&req).ok_or_else(|| no("no export token"))?;
+    let (tsid, sha, name) = ds
+        .export_claims(&t, now())
+        .ok_or_else(|| no("bad export token"))?;
+    if tsid != sid {
+        return Err(not_found());
+    }
+    let b = blk(move || ds.read_export(&sid, &sha))
+        .await?
+        .ok_or_else(not_found)?;
+    let ext = export_name(&name).map(|n| n.1).unwrap_or_default();
+    Ok((
+        [
+            (header::CONTENT_TYPE, export_type(&ext).to_string()),
+            (header::CONTENT_DISPOSITION, disposition(&name)),
+        ],
+        b,
+    )
+        .into_response())
+}
+
 impl Docserver {
     /// The session routes: they take their state from `self`, so they merge into any router.
     pub(crate) fn session_routes<S: Clone + Send + Sync + 'static>(self: &Arc<Self>) -> Router<S> {
@@ -368,6 +512,8 @@ impl Docserver {
             .route("/ds/session/{sid}/dirty", post(dirty))
             .route("/ds/session/{sid}/ping", post(ping))
             .route("/ds/session/{sid}/close", post(close))
+            .route("/ds/session/{sid}/export/{name}", post(export))
+            .route("/ds/exports/{sid}/{name}", get(exported))
             .with_state(self.clone())
     }
 

@@ -532,6 +532,30 @@ impl Docserver {
         Ok(())
     }
 
+    /// Stores a file the user exported (`POST .../export`) as the session's one `export.bin`, replacing the previous one (whose link
+    /// then stops working: links are bound to the digest). Returns the digest.
+    pub(crate) fn put_export(&self, sid: &str, bytes: &[u8]) -> Result<String, SessErr> {
+        let _g = lock();
+        let rec = self.open_session(sid)?;
+        self.room(&rec, bytes.len(), false)?;
+        self.write_stored(
+            &self
+                .session_dir(sid)
+                .ok_or(SessErr::NotFound)?
+                .join("export.bin"),
+            bytes,
+        )?;
+        Ok(sha256_hex(bytes))
+    }
+
+    /// The stored export of `sid` when its digest is `sha256`.
+    pub(crate) fn read_export(&self, sid: &str, sha256: &str) -> Option<Vec<u8>> {
+        let b = self
+            .read_stored(&self.session_dir(sid)?.join("export.bin"))
+            .ok()?;
+        ct_eq(sha256_hex(&b).as_bytes(), sha256.as_bytes()).then_some(b)
+    }
+
     /// `POST .../ping`: the editor page is still there (the idle close counts from the last activity).
     pub fn touch(&self, sid: &str, now: u64) -> Result<(), SessErr> {
         let _g = lock();
