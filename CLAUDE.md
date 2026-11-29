@@ -32,6 +32,9 @@ Progress, measurements and risks live in [docs/STATUS.md](docs/STATUS.md) — ke
   - The Android id `io.github.bakhodirovxz.hoshiya` lives only in `brand/brand.toml` and is permanent once published.
   - The HRM mobile app is not changed (WP9 cancelled).
   - The APK goes to IT staff only, by sideload or MDM.
+- **Mobile embed for any integrator** (owner, 2026-11-30): an integrator who installs our document server the ONLYOFFICE way
+  and ships its own mobile app (a WebView embedding the DocsAPI) must get a working mobile editor without problems. ONLYOFFICE
+  on a self-hosted server does not work in such mobile apps today; ours must. This is a Phase 6 requirement, not an HRM-only one.
 - **Priority:** fidelity → mobile → co-editing.
 - **Accounts are optional** (owner, 2026-10-21): fully open source, most users have no HRM. Local mode needs no login; connecting to a server is optional; the HRM is one configured token issuer or SSO provider, never required or hard-coded.
 - **Phase 7 plugins** (owner, 2026-11-06, all recommendations accepted; docs/phase7/PLAN.md 13.4): Docs + Sheets + Slides (PDF later);
@@ -103,8 +106,10 @@ Progress, measurements and risks live in [docs/STATUS.md](docs/STATUS.md) — ke
   (signtool in `C:\Program Files (x86)\Windows Kitsin.0.26100.0d`), toolchain `stable-x86_64-pc-windows-msvc`;
   `scripts/build.sh ... --msvc` builds into `E:/office-target/p1/msvc/`. gnu stays the default.
   Not on the Bash PATH by default: `export PATH="$HOME/.cargo/bin:$PATH"`.
-- C: has ~34 GB free; build output goes to E: (`CARGO_TARGET_DIR=E:/office-target/<repo>`).
-- Android SDK at `%LOCALAPPDATA%\Android\Sdk`, NDK 27.1, AVDs `HRM_Dev_33`, `HRM_Pixel_8`.
+- C: is small (about 18 GB free after the AVDs moved to E: on 2026-11-30). Build output goes to E:
+  (`CARGO_TARGET_DIR=E:/office-target/<repo>`). A fresh `ci.sh test gridcraft` debug target takes 50-80 GB of E:.
+- Android SDK at `%LOCALAPPDATA%\Android\Sdk`, NDK 27.1, AVDs `HRM_Dev_33`, `HRM_Pixel_8`. The AVD files are in `E:\office-avd`
+  (the `~/.android/avd/*.ini` files point there).
 - cargo git deps (craft-libs) need `CARGO_NET_GIT_FETCH_WITH_CLI=true` and
   `CARGO_HTTP_CHECK_REVOKE=false` on this machine.
 - Docker 29 available (for LibreOffice / ONLYOFFICE x2t reference renders and sidecars).
