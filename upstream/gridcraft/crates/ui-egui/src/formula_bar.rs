@@ -297,16 +297,21 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
         }
         ed.request_focus = false;
         ed.sync_caret = false;
-        let cursor = egui::text::CCursor::new(ed.caret);
-        output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
-        output.state.store(ui.ctx(), id);
+        // Keys typed into the widget this very frame (type-ahead) already moved its caret past `ed.caret`: keep it.
+        if !resp.changed() {
+            let cursor = egui::text::CCursor::new(ed.caret);
+            output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+            output.state.store(ui.ctx(), id);
+        }
     } else if resp.clicked() || resp.gained_focus() {
         // Clicking into the other editor moves editing there.
         ed.from_formula_bar = id == egui::Id::new("gridcraft.formula_bar");
         ed.enter_mode = false;
         app.session.mode = gridcraft_engine::Mode::Edit;
     }
-    if !synced && let Some(r) = output.cursor_range {
+    if (!synced || resp.changed())
+        && let Some(r) = output.cursor_range
+    {
         ed.caret = r.primary.index.into();
     }
     if resp.changed() {
