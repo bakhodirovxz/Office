@@ -7,7 +7,7 @@ import path from 'node:path';
 import * as L from './lib.mjs';
 
 const args = process.argv.slice(2), scenario = args[0];
-const S = L.serial('HRM_Pixel_8'), PKG = 'app.hoshiya.suite', ACT = `${PKG}/office.android.MainActivity`;
+const S = L.serial('HRM_Pixel_8'), PKG = L.APP_ID, ACT = `${PKG}/office.android.MainActivity`;
 const runId = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const out = args.includes('--out') ? args[args.indexOf('--out') + 1] : path.join(L.EVIDENCE_BIG, runId);
 fs.mkdirSync(out, { recursive: true });

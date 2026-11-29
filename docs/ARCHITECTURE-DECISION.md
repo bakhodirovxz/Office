@@ -820,6 +820,15 @@ Other risks tracked but outside the top 12:
 | Others | B-7…B-14 | Still open: asked again in the Phase 1 report |
 
 - **B-1, product name (owner, 2026-10-23): Hoshiya.** The word means a page margin or border in Uzbek. uz-Cyrl Ҳошия; ru and en keep the Latin form. It is applied only through `brand/brand.toml`.
+- **Phase 6 decisions O1-O10 (owner, 2026-11-30: "tavsiya bo'yicha", every recommendation of docs/phase6/PLAN.md 13.4 accepted).**
+  O1 B-3: A-web confirmed for v1 (HRM WebView + our thin WebView app), the B bind crate kept compiling, A-native rejected; the
+  conditional part closes on a phone run. O2: a mid-range Android phone is to be provided (WP14); the gate may pass on the emulator.
+  O3: iOS deferred. O4: the Phase 6 gate covers Docs; Sheets, Slides and PDF phone rows come beside or after it. O5: Android
+  application id `io.github.bakhodirovxz.hoshiya` (no owner domain, so the project's GitHub home), in `brand/brand.toml` only,
+  permanent once published. O6-O8 (as proposed with the answer, following the 2026-11-07 ONLYOFFICE-path decision): HRM code,
+  the HRM mobile app included, is not changed for us, so the HRM app keeps its mobile behaviour (view only) and WP9 is cancelled;
+  "HRM links" in our app = files from the device and the share sheet. O9: (b) now for Docs (palette + keyboard exit), (c) in the
+  user docs, (a) as an upstream egui issue later. O10: APK by sideload or MDM to IT staff only, no store listing in Phase 6.
 
 ## Sources
 

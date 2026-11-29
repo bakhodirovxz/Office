@@ -14,6 +14,8 @@ export const EMU = path.join(SDK, 'emulator/emulator.exe');
 export const P6 = process.env.P6_DIR ?? 'E:/office-target/p6';
 export const EVIDENCE_BIG = path.join(P6, 'evidence');
 export const AVD_HOME_360 = path.join(P6, 'avd');
+// the Android app's id lives only in brand/brand.toml [android]
+export const APP_ID = fs.readFileSync(new URL('../../brand/brand.toml', import.meta.url), 'utf8').match(/^application_id\s*=\s*"([^"]+)"/m)[1];
 // Console ports: serial is emulator-<port>. dp = CSS width of the viewport.
 export const AVDS = {
   HRM_Pixel_8: { port: 5554, dp: 412, size: '1080x2400', home: null },
