@@ -31,6 +31,22 @@ impl Xdfu {
 }
 
 impl Docserver {
+    /// Whether the editor's own exports (PDF, picture, another format) may leave the server: always with xdfu off; with it on only when
+    /// the session's newest version is known to carry no grif, since an export cannot be stamped here.
+    pub(crate) fn export_allowed(&self, rec: &SessionRecord) -> bool {
+        if self.xdfu.is_none() {
+            return true;
+        }
+        let Some(b) = rec
+            .versions
+            .last()
+            .and_then(|v| self.read_version(&rec.sid, v.n))
+        else {
+            return false;
+        };
+        matches!(grif_in_ooxml(&b, &rec.file_type), Ok(None))
+    }
+
     /// `bytes` as a copy for `client` (a network address) of the session `rec`: unchanged unless xdfu is on and the document has the
     /// grif. `kind` is `download` (the provider's working copy from a callback is never stamped, owner 2026-10-26).
     pub(crate) fn issue_copy(

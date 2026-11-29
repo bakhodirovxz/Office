@@ -414,3 +414,31 @@ fn a_wrong_key_or_a_mixed_data_folder_stops_the_start() {
     let _ = std::fs::remove_dir_all(d);
     let _ = std::fs::remove_dir_all(d2);
 }
+
+/// WP17 mobile embed: an export cannot be stamped, so with xdfu on it is refused for a document with the grif (or one that cannot be
+/// checked) and allowed for one without.
+#[tokio::test]
+async fn with_xdfu_on_an_export_of_a_grif_document_is_refused() {
+    let d = dir("export");
+    let ds = on(&d, true);
+    let r = ds.routes::<()>();
+    let post = |sid: &str, tok: &str| {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/ds/session/{sid}/export/a.pdf"))
+            .header("authorization", format!("Bearer {tok}"))
+            .body(Body::from("%PDF"))
+            .unwrap();
+        req.extensions_mut()
+            .insert(ConnectInfo("127.0.0.1:4000".parse::<SocketAddr>().unwrap()));
+        let r = r.clone();
+        async move { r.oneshot(req).await.unwrap().status() }
+    };
+    let (sid, tok) = session(&ds, &r, "k1", &docx("Х.Д.Ф.У. buyruq")).await;
+    assert_eq!(post(&sid, &tok).await, StatusCode::FORBIDDEN);
+    let (sid, tok) = session(&ds, &r, "k2", b"not a package").await;
+    assert_eq!(post(&sid, &tok).await, StatusCode::FORBIDDEN);
+    let (sid, tok) = session(&ds, &r, "k3", &docx("ordinary text")).await;
+    assert_eq!(post(&sid, &tok).await, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(d);
+}

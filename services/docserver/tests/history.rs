@@ -805,3 +805,169 @@ async fn under_the_disk_floor_saves_are_refused_and_stored_versions_stay() {
     ));
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// WP17 mobile embed (2026-11-30): an export (or a history copy) handed to the host page as a link instead of a `blob:` download.
+async fn get_with_headers(r: &Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    req.extensions_mut()
+        .insert(ConnectInfo("127.0.0.1:4000".parse::<SocketAddr>().unwrap()));
+    let res = r.clone().oneshot(req).await.unwrap();
+    let (s, h) = (res.status(), res.headers().clone());
+    let b = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
+    (s, h, b)
+}
+
+#[tokio::test]
+async fn an_export_is_a_short_lived_attachment_link_for_the_newest_export_only() {
+    let (ds, d) = build_with(
+        "export",
+        "encrypt_at_rest = true\nencrypt_key_file = \"{d}/atrest.key\"",
+        5,
+    );
+    let r = ds.routes::<()>();
+    let (sid, tok) = session(&ds, &r, "k1", true).await;
+    let ex = |n: &str| format!("/ds/session/{sid}/export/{n}");
+    let (s, b) = call(
+        &r,
+        "POST",
+        &ex("Hisobot%20%D0%B8%D1%82%D0%BE%D0%B3.pdf"),
+        Some(&tok),
+        b"%PDF-1.7 a secret page",
+    )
+    .await;
+    let j = js(&b);
+    assert_eq!(
+        (s, j["fileType"].as_str()),
+        (StatusCode::OK, Some("pdf")),
+        "{j}"
+    );
+    let url = j["url"].as_str().unwrap().to_string();
+    assert!(
+        url.starts_with(&format!(
+            "/ds/exports/{sid}/Hisobot%20%D0%B8%D1%82%D0%BE%D0%B3.pdf?t="
+        )),
+        "{url}"
+    );
+
+    // the link needs no session token: the bytes, as an attachment under the (UTF-8) name; no CORS header (a script elsewhere cannot read it)
+    let (s, h, b) = get_with_headers(&r, &url).await;
+    assert_eq!(
+        (s, b.as_slice()),
+        (StatusCode::OK, &b"%PDF-1.7 a secret page"[..])
+    );
+    assert_eq!(h["content-type"], "application/pdf");
+    assert_eq!(
+        h["content-disposition"],
+        "attachment; filename=\"Hisobot_____.pdf\"; filename*=UTF-8''Hisobot%20%D0%B8%D1%82%D0%BE%D0%B3.pdf"
+    );
+    assert!(!h.contains_key("access-control-allow-origin"));
+    // sealed at rest like every other stored file
+    assert!(
+        !holds(&d.join("data"), b"a secret page"),
+        "plaintext export on disk"
+    );
+
+    // a wrong token, another session's path, no token: refused
+    let other = url.replace(&sid, &"0".repeat(sid.len()));
+    assert_eq!(get_with_headers(&r, &other).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        get_with_headers(&r, &format!("{url}x")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        get_with_headers(&r, &format!("/ds/exports/{sid}/a.pdf"))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    // a session token is not an export token
+    assert_eq!(
+        get_with_headers(&r, &format!("/ds/exports/{sid}/a.pdf?t={tok}"))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // the next export replaces it: the first link stops working (bound to the digest), the new one serves the new bytes
+    let (s, b) = call(&r, "POST", &ex("a.png"), Some(&tok), b"\x89PNG next").await;
+    assert_eq!(s, StatusCode::OK);
+    let url2 = js(&b)["url"].as_str().unwrap().to_string();
+    assert_eq!(get_with_headers(&r, &url).await.0, StatusCode::NOT_FOUND);
+    let (s, h, b) = get_with_headers(&r, &url2).await;
+    assert_eq!(
+        (s, h["content-type"].to_str().unwrap(), b.as_slice()),
+        (StatusCode::OK, "image/png", &b"\x89PNG next"[..])
+    );
+
+    // names that could name a path, hide the type or carry control characters are refused; no session token, no export
+    for bad in [
+        "a%2Fb.pdf",
+        "..%5Cx.pdf",
+        ".pdf",
+        "noext",
+        "a.toolongext",
+        "a%0A.pdf",
+        "a.p%20f",
+    ] {
+        assert_eq!(
+            call(&r, "POST", &ex(bad), Some(&tok), b"x").await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        call(&r, "POST", &ex("a.pdf"), None, b"x").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let audit = std::fs::read_to_string(d.join("data/audit.jsonl")).unwrap();
+    let lines: Vec<_> = audit
+        .lines()
+        .filter(|l| l.contains("\"event\":\"export\""))
+        .collect();
+    assert!(
+        lines.len() == 2
+            && lines
+                .iter()
+                .all(|l| !l.contains(&tok) && !l.contains("?t=")),
+        "{audit}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn an_export_needs_the_download_permission_and_a_view_session_with_it_may_export() {
+    let (ds, d) = build("exportperm");
+    let r = ds.routes::<()>();
+    let (sid, tok) = session_with(&ds, &r, config_perms("k1", true, false, true)).await;
+    let (s, _) = call(
+        &r,
+        "POST",
+        &format!("/ds/session/{sid}/export/a.pdf"),
+        Some(&tok),
+        b"%PDF",
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let audit = std::fs::read_to_string(d.join("data/audit.jsonl")).unwrap();
+    assert!(
+        audit.lines().any(|l| l.contains("perm.refused")
+            && l.contains("\"route\":\"export\"")
+            && l.contains("download")),
+        "{audit}"
+    );
+    // download is about copies, not editing: a view session with download:true may hand the user a PDF (as ONLYOFFICE's Download as)
+    let (sid, tok) = session(&ds, &r, "k2", false).await;
+    let (s, _) = call(
+        &r,
+        "POST",
+        &format!("/ds/session/{sid}/export/a.pdf"),
+        Some(&tok),
+        b"%PDF",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(d);
+}
