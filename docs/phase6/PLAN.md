@@ -475,6 +475,20 @@ Each WP: goal, done-check, estimate (stream-days low/likely/high), tier, and **a
 - **Goal:** §13.3 rows with evidence; an opus adversarial review of 0139–0142 and the APK; the Uzbek gate report.
 - **Estimate:** 1.5 (1/1.5/2). **Tier:** architect.
 
+### WP17. Mobile embed for any integrator (owner 2026-11-30)  [now]
+- **Goal:** an integrator who installs the document server the documented generic way and embeds the editor in its own native app
+  (Android WebView, iOS WKWebView) with the public DocsAPI gets a working mobile editor: open, view, edit, save (callback), reopen,
+  download/export, phone layout, soft keyboard, rotation, and nothing failing silently. Both shapes: the integrator's own page in the
+  WebView, and inline HTML with `baseUrl` = the server. Survey, smallest fixes (no integrator change beyond the public DocsAPI; a mobile
+  `type` changes layout only), integrator guide.
+- **Done-check:** `docs/phase6/mobile-embed.md` (survey table with evidence, fixes, rehearsal); a generic integrator test app
+  (`ci/mobile-host/`) against a fresh image passes open → edit (Gboard) → save (callbacks 6 and 2 at the host) → export/copy reaches
+  the app → reopen shows the edit, for docx (and xlsx, pptx, pdf as far as they edit on a phone), in both shapes, over http and https,
+  with recordings; `mobile-embed.spec.ts` (phone viewport, touch) green; README "Mobile apps"; iOS marked unverified.
+- **Result (2026-11-30, branch `p6-mobembed`):** done on the emulator; see `mobile-embed.md` sections 3-4 for what stays open (iOS, a
+  real phone, phone layouts of Sheets/Slides/PDF, Print in a WebView).
+- **Estimate:** 2 (1.5/2/3). **Tier:** architect (survey), builder (app, tests).
+
 ---
 
 ## 12. Order, parallel streams, and what starts now

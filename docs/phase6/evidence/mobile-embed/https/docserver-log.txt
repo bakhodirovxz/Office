@@ -1,0 +1,30 @@
+docserver internal listener on http://0.0.0.0:8780
+hoshiya-serve listening on https://0.0.0.0:8787
+entrypoint: warning: DOCSERVER_FRAME_ORIGINS is empty: only https://10.0.2.2:18543 may embed the editor; list the origin of the host application's pages
+docserver: warning: internal_listen 0.0.0.0:8780 listens on every interface; bind it to the Docker network address and never publish it with -p
+docserver: warning: provider "docsapi": require_exp = false accepts config tokens that never expire
+convert-api: note: store_dir /data/store is not on a RAM disk; it holds ciphertext only, which is fine, but size it for store_max_mb
+docserver: document.fetch http://mh-app:3000 14122 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 10142 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 9775 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 4882 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 41327 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 30810 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 31263 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 31564 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok

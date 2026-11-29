@@ -1,0 +1,310 @@
+{
+  "scheme": "http",
+  "image": "hoshiya-docserver:p6-mobembed",
+  "docserver": "http://10.0.2.2:18580",
+  "host": "http://10.0.2.2:13080",
+  "items": [
+    {
+      "mode": "opaque",
+      "ext": "docx",
+      "steps": {
+        "open": {
+          "ms": 17963,
+          "boot": {
+            "origin": "null",
+            "href": "about:blank",
+            "secure": false,
+            "api": "object"
+          },
+          "shot": "docs/phase6/evidence/mobile-embed/opaque-on/opaque-docx-open.png"
+        },
+        "frames": [
+          {
+            "url": "about:blank",
+            "origin": "null",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "SecurityError: Failed to read the 'localStorage' property from 'Window': Access ",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "null"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/docs/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "null"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": "on",
+            "w": 360,
+            "h": 697,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "gboard",
+          "text": "salom",
+          "ime": true,
+          "innerHeight_keyboard": 457,
+          "innerHeight_note": "top page height with the keyboard up: 457 CSS px (457 measured after the keyboard rose)",
+          "dirty": true,
+          "shot": "docs/phase6/evidence/mobile-embed/opaque-on/opaque-docx-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "0e915aff400f5f8976da5172e501249856c7cd3d51493b57f45aa892c7e16a77",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "export": {
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample.docx.pdf",
+          "size": 31552,
+          "sha256": "255b3850469da8283ad8a6ea6b9fb2eada7942354d75075e4cbdb2fa5d33237c",
+          "head": "255044462d312e37",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample.docx.pdf",
+          "via_event": {
+            "fileType": "pdf",
+            "title": "sample.docx.pdf"
+          },
+          "pdf": true
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample-v2.docx",
+          "size": 10141,
+          "sha256": "0e915aff400f5f8976da5172e501249856c7cd3d51493b57f45aa892c7e16a77",
+          "head": "504b030414000000",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.docx",
+          "shot": "docs/phase6/evidence/mobile-embed/opaque-on/opaque-docx-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "0e915aff400f5f8976da5172e501249856c7cd3d51493b57f45aa892c7e16a77",
+          "size": 10141,
+          "marker": true
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/mobile-embed/opaque-on/opaque-docx-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-mobembed\\run-http-2026-11-29T21-03-22\\rec\\opaque-docx.mp4",
+        "bytes": 764375,
+        "sha256": "01ba63e9fe134918cdf5bd3cad54f4f17bb9bf049afeefff37340d33e2ddf20d"
+      }
+    },
+    {
+      "mode": "file",
+      "ext": "docx",
+      "steps": {
+        "open": {
+          "ms": 17213,
+          "boot": {
+            "origin": "file://",
+            "href": "file:///android_asset/",
+            "secure": true,
+            "api": "object"
+          },
+          "shot": "docs/phase6/evidence/mobile-embed/opaque-on/file-docx-open.png"
+        },
+        "frames": [
+          {
+            "url": "file:///android_asset/",
+            "origin": "file://",
+            "secure": true,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": true,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "null"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/docs/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "null"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": "on",
+            "w": 360,
+            "h": 697,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "gboard",
+          "text": "salom",
+          "ime": true,
+          "innerHeight_keyboard": 457,
+          "innerHeight_note": "top page height with the keyboard up: 457 CSS px (457 measured after the keyboard rose)",
+          "dirty": true,
+          "shot": "docs/phase6/evidence/mobile-embed/opaque-on/file-docx-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "e4d724fc8e32b87bb60c80c311144e383928046d9efc7cf09690cbc478699577",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "export": {
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample.docx.pdf",
+          "size": 31566,
+          "sha256": "ba4dff910235e7ea65b3f109c40aba53aecae483bc7ceda16492f64cec5a49d3",
+          "head": "255044462d312e37",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample.docx.pdf",
+          "via_event": {
+            "fileType": "pdf",
+            "title": "sample.docx.pdf"
+          },
+          "pdf": true
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample-v2.docx",
+          "size": 10144,
+          "sha256": "e4d724fc8e32b87bb60c80c311144e383928046d9efc7cf09690cbc478699577",
+          "head": "504b030414000000",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.docx",
+          "shot": "docs/phase6/evidence/mobile-embed/opaque-on/file-docx-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "e4d724fc8e32b87bb60c80c311144e383928046d9efc7cf09690cbc478699577",
+          "size": 10144,
+          "marker": true
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/mobile-embed/opaque-on/file-docx-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-mobembed\\run-http-2026-11-29T21-03-22\\rec\\file-docx.mp4",
+        "bytes": 775339,
+        "sha256": "dc16cb453be6bb59da70b946bea4d68fee17f193812632a8eefbf76b466776ae"
+      }
+    }
+  ],
+  "probes": {},
+  "notes": [],
+  "versions": {
+    "avd_api": "36",
+    "size": "Physical size: 1080x2400\nOverride size: 540x1200",
+    "density": "Physical density: 420\nOverride density: 240",
+    "chrome": "133.0.6943.137",
+    "webview_package": "133.0.6943.137",
+    "webview_active": "com.google.android.webview, 133.0.6943.137",
+    "gboard": "15.1.08.726012951-preload-x86_64"
+  },
+  "docserver_start": [
+    "docserver internal listener on http://0.0.0.0:8780",
+    "hoshiya-serve listening on http://0.0.0.0:8787",
+    "docserver: warning: internal_listen 0.0.0.0:8780 listens on every interface; bind it to the Docker network address and never publish it with -p",
+    "docserver: warning: provider \"docsapi\": require_exp = false accepts config tokens that never expire",
+    "docserver: warning: allow_opaque_origin = true: any page may frame the editor (no frame-ancestors); the config token's signature is the only gate",
+    "hoshiya-serve: warning: tls = \"none\": plain http. Editor tokens, session tokens and documents cross the network in cleartext; use https (a certificate, or a TLS proxy) in production"
+  ],
+  "docserver_log_tokens": 0
+}

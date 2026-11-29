@@ -1,0 +1,6 @@
+--------- beginning of main
+event boot {"origin":"file://","href":"file:///android_asset/","secure":true,"api":"object"}
+console WARNING Allow attribute will take precedence over 'allowfullscreen'.
+console ERROR Refused to frame 'http://10.0.2.2:18580/' because an ancestor violates the following Content Security Policy directive: "frame-ancestors 'self' http://10.0.2.2:13080 http://10.0.2.2:18580".
+native pageFinished {"url":"file:\/\/\/android_asset\/"}
+event onError {"errorCode":-1,"errorDescription":"the editor did not answer: is this page (null) allowed to embed the document server, and is http://10.0.2.2:18580 reachable?"}

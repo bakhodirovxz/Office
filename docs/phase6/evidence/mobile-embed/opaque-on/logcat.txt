@@ -1,0 +1,17 @@
+--------- beginning of main
+event boot {"origin":"file://","href":"file:///android_asset/","secure":true,"api":"object"}
+console WARNING Allow attribute will take precedence over 'allowfullscreen'.
+native pageFinished {"url":"file:\/\/\/android_asset\/"}
+event onAppReady {}
+console WARNING The `integrity` attribute is currently ignored for preload destinations that do not support subresource integrity. See https://crbug.com/981419 for more information
+console LOG [egui_wgpu::setup] C:\Users\uge226\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\egui-wgpu-0.36.2\src\setup.rs:112: WebGPU is only available in secure contexts, i.e. on HTTPS and on localhost.
+console WARNING [egui_wgpu] C:\Users\uge226\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\egui-wgpu-0.36.2\src\lib.rs:461: Software rasterizer detected - loss of performance expected. backend: Gl, device_type: Cpu, name: "Android Emulator OpenGL ES Translator (Google SwiftShader)", driver_info: "WebGL 2.0 (OpenGL ES 3.0 Chromium)", subgroup_size: 4..=128, transient_saves_memory: None, limit_bucket: None
+console LOG [docs_web::web] apps\docs-web\..\..\..\..\upstream\wordcraft\apps\wordcraft-web\src\web.rs:69: wordcraft-web: wgpu backend Gl
+console LOG [eframe::web::web_runner] C:\Users\uge226\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\eframe-0.36.2\src\web\web_runner.rs:94: event handlers installed.
+console WARNING [eframe::web::app_runner] C:\Users\uge226\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\eframe-0.36.2\src\web\app_runner.rs:337: Unhandled egui viewport command: SetTheme(SystemDefault) - not implemented in web backend
+console WARNING [eframe::web::app_runner] C:\Users\uge226\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\eframe-0.36.2\src\web\app_runner.rs:337: Unhandled egui viewport command: Title("Document1 - Hoshiya Docs") - not implemented in web backend
+event onDocumentStateChange false
+console LOG [wordcraft_proof::ru] E:\office-wt\p6-recheck\upstream\wordcraft\crates\proof\src\ru\mod.rs:58: Russian spelling: no Hunspell ru_RU dictionary installed
+console WARNING [eframe::web::app_runner] C:\Users\uge226\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\eframe-0.36.2\src\web\app_runner.rs:337: Unhandled egui viewport command: Title("sample - Hoshiya Docs") - not implemented in web backend
+event onDocumentReady {}
+event onClosed {"callback":"ok","dirty":false,"status":4}

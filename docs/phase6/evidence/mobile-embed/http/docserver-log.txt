@@ -1,0 +1,54 @@
+docserver internal listener on http://0.0.0.0:8780
+hoshiya-serve listening on http://0.0.0.0:8787
+docserver: warning: internal_listen 0.0.0.0:8780 listens on every interface; bind it to the Docker network address and never publish it with -p
+docserver: warning: provider "docsapi": require_exp = false accepts config tokens that never expire
+hoshiya-serve: warning: tls = "none": plain http. Editor tokens, session tokens and documents cross the network in cleartext; use https (a certificate, or a TLS proxy) in production
+convert-api: note: store_dir /data/store is not on a RAM disk; it holds ciphertext only, which is fine, but size it for store_max_mb
+docserver: document.fetch http://mh-app:3000 14122 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 10141 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 9775 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 4872 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 41327 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 30068 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 31263 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 31564 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 10141 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 10142 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 4872 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 4882 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 30068 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 30810 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 31564 bytes
+docserver: callback status 1 to http://mh-app:3000/callback: ok
+docserver: callback status 6 to http://mh-app:3000/callback: ok
+docserver: callback status 2 to http://mh-app:3000/callback: ok
+docserver: document.fetch http://mh-app:3000 31865 bytes
+docserver: callback status 4 to http://mh-app:3000/callback: ok
