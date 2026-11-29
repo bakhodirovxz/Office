@@ -355,16 +355,30 @@ async fn file(State(ds): Ds, cl: Cl, Path((sid, ver)): Path<(String, u64)>, req:
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response())
 }
 
-/// The name an export downloads as: at most 255 characters, no control characters or path separators, not starting with a dot, and an
-/// extension of 1 to 8 ASCII letters or digits (the export's type, lower-cased).
+/// The formats the editors hand over as a file (Docs' Save As and exports, the session types for history copies). The bytes are the
+/// client's, served from this origin to whoever holds the link: no program or script type a double click would run.
+const EXPORT_EXTS: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "docx", "docm", "dotx",
+    "dotm", "doc", "odt", "rtf", "txt", "htm", "html", "md", "xml", "epub", "xlsx", "xlsm", "ods",
+    "csv", "tsv", "pptx", "odp",
+];
+
+/// A direction override or an invisible character: `x\u{202E}fdp.exe` shows as `xexe.pdf`.
+fn hidden(c: char) -> bool {
+    matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// The name an export downloads as: at most 255 characters, no control, direction or invisible characters or path separators, not
+/// starting with a dot, and an extension of `EXPORT_EXTS` (the export's type, lower-cased).
 fn export_name(n: &str) -> Option<(String, String)> {
-    let ext = n.rsplit_once('.')?.1;
+    let ext = n.rsplit_once('.')?.1.to_ascii_lowercase();
     let ok = n.chars().count() <= 255
         && !n.starts_with('.')
-        && !n.chars().any(|c| c.is_control() || c == '/' || c == '\\')
-        && (1..=8).contains(&ext.len())
-        && ext.bytes().all(|b| b.is_ascii_alphanumeric());
-    ok.then(|| (n.to_string(), ext.to_ascii_lowercase()))
+        && !n
+            .chars()
+            .any(|c| c.is_control() || hidden(c) || c == '/' || c == '\\')
+        && EXPORT_EXTS.contains(&ext.as_str());
+    ok.then(|| (n.to_string(), ext))
 }
 
 /// The media type of an export: the editors' document and picture formats by name, anything else as plain bytes (never rendered: the

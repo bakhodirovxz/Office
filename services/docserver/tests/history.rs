@@ -971,3 +971,51 @@ async fn an_export_needs_the_download_permission_and_a_view_session_with_it_may_
     assert_eq!(s, StatusCode::OK);
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Security review of WP17 (2026-11-30): the export route stores any bytes a session holder sends (a view session with download too) and
+/// serves them from this server's origin to whoever holds the link for 10 minutes. The name decides what the downloaded file is, so only
+/// the document, picture and text formats the editors export are allowed: no program or script a double click runs, and no Unicode
+/// direction or invisible characters that make `x\u{202E}fdp.exe` show as `xexe.pdf`.
+#[tokio::test]
+async fn an_export_name_is_a_document_type_without_direction_tricks() {
+    let (ds, d) = build("exportext");
+    let r = ds.routes::<()>();
+    let (sid, tok) = session(&ds, &r, "k1", false).await;
+    let ex = |n: &str| format!("/ds/session/{sid}/export/{n}");
+    for bad in [
+        "setup.exe",
+        "a.msi",
+        "a.hta",
+        "a.js",
+        "a.bat",
+        "a.scr",
+        "a.lnk",
+        "a.ps1",
+        "a.vbs",
+        "a.jar",
+        "a.apk",
+        "a.svg",
+        "Hisobot%E2%80%AEfdp.exe",
+        "Hisobot%E2%80%AEgnp.pdf",
+        "a%E2%80%8B.pdf",
+        "a%EF%BB%BF.pdf",
+        "a%E2%81%A6.pdf",
+    ] {
+        assert_eq!(
+            call(&r, "POST", &ex(bad), Some(&tok), b"MZ").await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    for good in [
+        "a.pdf", "a.PNG", "a.jpg", "a.docx", "a.xlsx", "a.pptx", "a.odt", "a.rtf", "a.txt", "a.md",
+        "a.html", "a.csv",
+    ] {
+        assert_eq!(
+            call(&r, "POST", &ex(good), Some(&tok), b"x").await.0,
+            StatusCode::OK,
+            "{good}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
