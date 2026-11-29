@@ -7,7 +7,8 @@
  * postMessage rules (S14): the host's messages count only when they come from window.parent at the origin api.js named in the
  * URL hash; the editor's only from its own iframe at this origin. The server checks the host's origin again at /ds/session.
  * With the server's allow_opaque_origin (docs/phase5/dropin.md D3b) the hash may name an opaque origin, `null`: messages then still
- * count only from window.parent with event.origin "null", and go to window.parent with "*" (an opaque origin cannot be named).
+ * count only from window.parent, with event.origin "null" or a non-web scheme (a file: page), and go to window.parent with "*" (an
+ * opaque origin cannot be named).
  */
 (function () {
   'use strict';
@@ -80,6 +81,18 @@
     toEditor('open', { name: S.title.toLowerCase().endsWith(ext) ? S.title : S.title + ext, bytes: bytes, readOnly: S.readOnly, canDownload: S.canDownload, canPrint: S.canPrint }, [bytes]);
   }
 
+  // an export: a name whose extension is not the session's file type
+  function isExport(name) { var m = /\.([A-Za-z0-9]+)$/.exec(String(name || '')); return !!m && m[1].toLowerCase() !== S.fileType; }
+  // A file for the user (an export, a history copy): stored on the server as the session's newest export, its link (10 minutes) handed to
+  // the host page, where api.js gives it to the host's onRequestSaveAs / onDownloadAs or opens it as a download. Not a blob: link, which a
+  // mobile WebView does not download.
+  async function deliver(name, bytes) {
+    var r = await (await api('/export/' + encodeURIComponent(name), { method: 'POST', body: bytes })).json();
+    window.parent.postMessage({ type: 'docs:download', url: location.origin + r.url, title: name, fileType: r.fileType }, TARGET);
+  }
+  // a passing message over the editor (6 s)
+  function note(msg) { status.textContent = msg; status.style.display = 'block'; setTimeout(function () { if (status.textContent === msg && S.ready) status.style.display = 'none'; }, 6000); }
+
   function opened() { if (S.ready) return; status.style.display = 'none'; S.ready = true; emit('onDocumentReady', {}); }
 
   async function onEditor(d) {
@@ -102,6 +115,14 @@
       case 'save':
         // every save is answered with exactly one `saved`, in order (the editor keeps the document dirty until then)
         var ok = false;
+        if (isExport(d.name)) {
+          // a file of another type than the session's (Export PDF, a picture, Save As another format) is a download, not a save; ok
+          // either way, since an export leaves the document's saved state alone
+          try { await deliver(d.name, d.bytes); }
+          catch (e) { note(t('ed.exportFailed', { error: e.message })); emit('onWarning', { warningCode: 3, warningDescription: 'the exported file could not be handed over (' + e.message + ')' }); }
+          toEditor('saved', { ok: true });
+          break;
+        }
         // a small save outlives this page (keepalive, within the browser's 64 KiB budget): Save, then the host leaves at once
         var ka = d.bytes instanceof ArrayBuffer && d.bytes.byteLength <= 60 * 1024;
         if (ka) S.saving++;
@@ -159,9 +180,13 @@
   }
   async function hdownload(v) {
     var blob = await (await api('/history/' + v.v)).blob();
+    var name = S.title.replace(/\.[^./\\]+$/, '') + '-v' + v.v + (S.fileType ? '.' + S.fileType : '');
+    // as an export (a link the host page receives, which a WebView can download); a copy the export route refuses (xdfu stamps it) as a
+    // blob download, which a desktop browser takes
+    try { return await deliver(name, blob); } catch (e) { /* below */ }
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = S.title.replace(/\.[^./\\]+$/, '') + '-v' + v.v + (S.fileType ? '.' + S.fileType : '');
+    a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
   }
@@ -345,7 +370,10 @@
     status.textContent = t('ed.loading', { app: app.names[S.lang] || app.names.en });
     S.frame = document.createElement('iframe');
     // read once by the editor at start; the full ribbon is the default here (a user's own saved choice in the app wins)
-    S.frame.src = app.route + '?host=parent&theme=' + (th === 'dark' || th === 'light' ? th : 'system') + '&lang=' + S.lang + '&toolbar=full';
+    // the DocsAPI `type: "mobile"` (an outer field, signed or not) asks for the phone layout; it changes the layout only, never a right.
+    // Without it the editor decides by the window and the pointer (a phone gets the phone layout anyway). Only Docs has one today.
+    var phone = cfg.type === 'mobile' ? '&phone=on' : '';
+    S.frame.src = app.route + '?host=parent&theme=' + (th === 'dark' || th === 'light' ? th : 'system') + '&lang=' + S.lang + '&toolbar=full' + phone;
     S.frame.title = s.title;
     S.frame.allow = 'clipboard-read; clipboard-write; fullscreen';
     S.frame.style.cssText = 'border:0;display:block;width:100%;flex:1 1 auto;min-height:0';
@@ -368,8 +396,9 @@
     var d = ev.data;
     if (!d || typeof d.type !== 'string') return;
     if (ev.source === window.parent) {
-      if (ev.origin !== HOST) return;
-      if (d.type === 'docs:config' && !S.begun && d.config && typeof d.config === 'object') { S.begun = true; start(d.config, ev.origin); }
+      // an opaque host (allow_opaque_origin): browsers report it as "null", or as its own non-web scheme (file://); the window is the check
+      if (ev.origin !== HOST && !(HOST === 'null' && !/^https?:\/\//.test(ev.origin))) return;
+      if (d.type === 'docs:config' && !S.begun && d.config && typeof d.config === 'object') { S.begun = true; start(d.config, HOST); }
       else if (d.type === 'docs:requestSave' && S.ready) toEditor('requestSave', {});
       else if (d.type === 'docs:close') closeSession();
     } else if (S.frame && ev.source === S.frame.contentWindow && ev.origin === location.origin && d.type.indexOf(S.prefix + ':') === 0) {
