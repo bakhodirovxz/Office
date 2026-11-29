@@ -88,3 +88,30 @@ Recordings (on E:, SHA-256 in `docs/phase6/evidence/mobile-embed/SHA256SUMS`): `
   edits on a phone were made with CDP keys, not touch UI.
 - `downloadAs()` (host-initiated) stays unsupported (throws); the user's exports are what reach the host.
 - Print in a WebView (item 10).
+
+## 5. Security review (2026-11-30, branch `p6-mobembed-sec`)
+
+An adversarial review of the export routes, the wrapper and `api.js`.
+- **Medium, fixed (1425f7fb):** the export route let any session holder put a file with any extension on the server origin and
+  hand out the link for 10 minutes. Examples: `setup.exe`, `.hta`, and a name using U+202E to show `.pdf` for an `.exe`. Now the
+  names are limited to the formats the editors hand over (`EXPORT_EXTS`), and direction and invisible characters are refused
+  (`hidden()`). Test: `services/docserver/tests/history.rs` `an_export_name_is_a_document_type_without_direction_tricks`, which
+  fails without the fix.
+- **Low, open:**
+  - (1) An export link stays valid up to 10 minutes after its session closes. This is the same as the file token, and it lets
+    the app download right after the user leaves.
+  - (2) The export audit line names the file. This matches the session line, which already logs the title.
+  - (3) The token is in the URL. It lands in download history, the host's logs and any front proxy's access log; in plain-http
+    mode it can also be read on the wire, as the plain-http rows in `docs/phase5/gate-security.md` say.
+  - (4) An export with the same file type as the session (a docx copy in a docx session) goes through `/save` and becomes a new
+    version, with every save check intact.
+  - (5) xdfu checks the stored document, not the uploaded export bytes. The exporter already holds that working copy.
+- **Holding:**
+  - The token cannot be replayed for another session or file, or used for another purpose (purpose, sid and digest bound;
+    HMAC-SHA256).
+  - An export needs the `download` permission and is refused for a document with the grif.
+  - An export never writes a version or a callback.
+  - The size cap and the free-space floor apply.
+  - `Content-Disposition` is RFC 8187 encoded.
+  - The postMessage target is the named host origin. With `allow_opaque_origin` off, frame-ancestors is unchanged.
+  - `type:"mobile"` changes the layout only.
