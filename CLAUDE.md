@@ -26,7 +26,12 @@ Progress, measurements and risks live in [docs/STATUS.md](docs/STATUS.md) — ke
   - The owner reports problems found in use.
   - The Phase 2 transliteration golden list and exceptions dictionary: **also delegated to the agent** (owner,
     2026-10-20). Use the same `reviewed:agent-*` marking.
-- **Mobile:** A-web for v1, conditionally. **Android deferred** (owner, 2026-10-20): the converter and the UI translations go first.
+- **Mobile:** A-web for v1, conditionally. Android was deferred on 2026-10-20 and taken up in Phase 6 (started 2026-11-01).
+- **Phase 6 decisions O1-O10** (owner, 2026-11-30, every recommendation, docs/phase6/PLAN.md 13.4):
+  - A-web confirmed for v1; the gate covers Docs only; iOS is deferred; a mid-range phone is to be provided.
+  - The Android id `io.github.bakhodirovxz.hoshiya` lives only in `brand/brand.toml` and is permanent once published.
+  - The HRM mobile app is not changed (WP9 cancelled).
+  - The APK goes to IT staff only, by sideload or MDM.
 - **Priority:** fidelity → mobile → co-editing.
 - **Accounts are optional** (owner, 2026-10-21): fully open source, most users have no HRM. Local mode needs no login; connecting to a server is optional; the HRM is one configured token issuer or SSO provider, never required or hard-coded.
 - **Phase 7 plugins** (owner, 2026-11-06, all recommendations accepted; docs/phase7/PLAN.md 13.4): Docs + Sheets + Slides (PDF later);
