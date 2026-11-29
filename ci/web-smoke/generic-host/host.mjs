@@ -34,15 +34,25 @@ const page = `<!doctype html><meta charset=utf-8><title>Generic host</title>
   const qs = new URLSearchParams(location.search);
   const set = (s, d) => { document.body.dataset.state = s; banner.textContent = s; detail.textContent = d || ''; };
   window.__dirty = null;
+  window.__files = [];
+  // inside a mobile app (ci/mobile-host): the app's JavaScript interface hears every event and downloads the files handed over
+  const app = (n, d) => { if (window.HostApp) HostApp.event(n, JSON.stringify(d === undefined ? null : d)); };
   (async () => {
     const cfg = await (await fetch('/config?' + qs)).json();
+    if (qs.get('utype')) cfg.type = qs.get('utype'); // the DocsAPI's outer field set by the page, outside the signed token
     cfg.events = {
-      onDocumentReady: () => set('ready'),
-      onDocumentStateChange: (e) => { window.__dirty = e.data; },
-      onSaved: (e) => set('saved', 'v' + e.data.version),
-      onClosed: (e) => set('closed', 'closed status ' + e.data.status),
-      onError: (e) => set('error', (e.data.status || '') + ' ' + (e.data.message || '')),
+      onAppReady: () => app('onAppReady'),
+      onDocumentReady: () => { set('ready'); app('onDocumentReady'); },
+      onDocumentStateChange: (e) => { window.__dirty = e.data; app('onDocumentStateChange', e.data); },
+      onSaved: (e) => { set('saved', 'v' + e.data.version); app('onSaved', e.data); },
+      onClosed: (e) => { set('closed', 'closed status ' + e.data.status); app('onClosed', e.data); },
+      onWarning: (e) => app('onWarning', e.data),
+      onError: (e) => { set('error', (e.data.status || '') + ' ' + (e.data.message || '')); app('onError', e.data); },
     };
+    // ?saveas=1 / ?downloadas=1: the host takes exported files through the DocsAPI events (else they arrive as a plain download)
+    const take = (n) => (e) => { window.__files.push({ event: n, ...e.data }); app(n, e.data); if (window.HostApp) HostApp.download(e.data.url, e.data.title || 'download.' + e.data.fileType); };
+    if (qs.get('saveas') === '1') cfg.events.onRequestSaveAs = take('onRequestSaveAs');
+    if (qs.get('downloadas') === '1') cfg.events.onDownloadAs = take('onDownloadAs');
     window.__editor = new DocsAPI.DocEditor('ph', cfg);
   })().catch((e) => set('error', String(e)));
 </script>`;
@@ -60,6 +70,7 @@ http.createServer(async (req, res) => {
       if (!d) return send(res, 404, '{}');
       const edit = u.searchParams.get('mode') !== 'view';
       const cfg = {
+        ...(u.searchParams.get('type') ? { type: u.searchParams.get('type') } : {}), // signed with the rest
         documentType: TYPES[ext],
         document: {
           fileType: ext, title: name, key: `${name.replace(/\W/g, '_')}_v${d.version}_${crypto.randomBytes(4).toString('hex')}`,

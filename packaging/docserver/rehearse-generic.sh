@@ -6,7 +6,7 @@
 # SCHEME=http runs the plain-http quick start instead (owner decision 2026-11-27): no certificate, and the browser reaches both sides by
 # non-localhost names (ds.hoshiya.test, app.hoshiya.test, mapped to 127.0.0.1 inside Chromium only), so neither page is a secure context.
 # Usage: rehearse-generic.sh [playwright args, e.g. --grep docx]   Env: IMAGE (default hoshiya-docserver:quickstart), SCHEME (https or
-# http), OFFICE_TARGET, KEEP=1, OPENSSL, SHOTS.
+# http), OFFICE_TARGET, KEEP=1, OPENSSL, SHOTS, CONFIG (the Playwright config, default playwright.generic.config.ts).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 HERE=$(cd "$(dirname "$0")" && pwd -W); REPO=$(cd "$HERE/../.." && pwd -W)
@@ -67,7 +67,7 @@ cd "$REPO/ci/web-smoke"
 set +e
 [ "$SCHEME" = http ] && PIN=   # no certificate to pin; generic.spec.ts maps the two names in Chromium
 PIN=$PIN DS_URL=$DS_PUB HOST_URL=http://localhost:$APPPORT PAGE_HOST_URL=$PAGE_HOST SHOTS=${SHOTS:-$REPO/docs/phase5/evidence/generic$SUFFIX} \
-  npm exec -- playwright test --config playwright.generic.config.ts "$@" 2>&1 | tee "$D/playwright.log"
+  npm exec -- playwright test --config "${CONFIG:-playwright.generic.config.ts}" "$@" 2>&1 | tee "$D/playwright.log"
 RC=${PIPESTATUS[0]}
 set -e
 echo "--- log hygiene: tokens in the server log (must be 0)"
