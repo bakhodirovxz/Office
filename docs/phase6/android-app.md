@@ -54,9 +54,9 @@ Debug/test key only: `E:/office-target/p6-android/signing/debug.keystore` (alias
 `build.sh` on first use with `keytool`, **never committed** (`*.keystore`, `*.jks` are gitignored). The release key is the Phase 4 item
 (`docs/phase4/PLAN.md:23`, our own key, free) and waits for O5. The manifest is built `--debug-mode` (debuggable) for now.
 
-## Provisional application id (O5)
-`brand/brand.toml [android] application_id = "app.hoshiya.suite"`, `version_code = 1`. **Provisional: it never leaves this PC.** The owner chooses
-the final reverse-DNS id before the first release build (PLAN 13.4 O5); it is permanent once published. `crates/office-brand` now accepts the
+## Application id (O5)
+`brand/brand.toml [android] application_id = "io.github.bakhodirovxz.hoshiya"`, `version_code = 1` (owner decision 2026-11-30, PLAN 13.4 O5;
+until then the provisional `app.hoshiya.suite`, which never left this PC). Permanent once published: never change it after a release. `crates/office-brand` now accepts the
 `[android]` table. Distribution (O10): sideload or MDM for IT staff only.
 
 ## Verified (AVD `HRM_Pixel_8`, API 36, Gboard 15.1; `scripts/mobile/android-app.mjs`, `android-type.mjs`)

@@ -544,6 +544,9 @@ Mobile sign-in (SIZING 6.8, 2 d) is out: accounts optional and SSO moved after t
 
 ### 13.4 Owner decisions (each with a recommendation)
 
+**Answered 2026-11-30: every recommendation accepted ("tavsiya bo'yicha"); O5 = `io.github.bakhodirovxz.hoshiya`; O6-O8 follow the
+2026-11-07 ONLYOFFICE-path decision (no HRM mobile app change, WP9 cancelled). Recorded in ADR Appendix C.**
+
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
 | **O1** | **B-3, the mobile approach** | A-web / B / A-native | **A-web confirmed for v1** (HRM WebView + our thin WebView app), B's bind crate kept compiling, A-native rejected; the "conditional" part closes on a phone run (§1.3, §1.4). |
