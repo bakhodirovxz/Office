@@ -2420,8 +2420,10 @@ impl WordApp {
             } else {
                 self.run("file.open", json!({"path": name, "data": wordcraft_engine::cmd::insert::base64_encode(&bytes)}))
             };
-            if r.is_ok() {
-                self.ui.backstage = false;
+            match r {
+                Ok(_) => self.ui.backstage = false,
+                // A dropped or host-sent file that cannot be used says why (wordcraft/0192: the web host passes it on to its parent).
+                Err(e) => self.status(e),
             }
         }
     }
