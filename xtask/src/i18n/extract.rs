@@ -733,7 +733,7 @@ fn deck_universe(root: &Path) -> Universe {
 
 /// UI strings that our carried UI patches (`patches/*/0121`) add. Upstream's catalogs do not hold them, so without this list
 /// every extract would mark their rows obsolete.
-const OWN: [(&str, &[&str]); 23] = [
+const OWN: [(&str, &[&str]); 25] = [
     // Phase 4 WP2 (domains/docs/crates/docs-office): the ribbon preset's toggle labels and group name.
     ("Full ribbon", &["wordcraft", "gridcraft", "deckcraft"]),
     ("Simple ribbon", &["wordcraft", "gridcraft", "deckcraft"]),
