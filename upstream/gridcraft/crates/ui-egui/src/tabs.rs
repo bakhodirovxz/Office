@@ -226,7 +226,9 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
 
 pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    egui::Panel::bottom("status_bar").exact_size(26.0).frame(egui::Frame::NONE.fill(t.status_bar).inner_margin(egui::Margin::symmetric(12, 0))).show(
+    // A narrow window (a phone in the desktop UI, gridcraft/0192): a touch-sized status bar.
+    let h = if crate::office_overlay::narrow(ui.ctx()) { 40.0 } else { 26.0 };
+    egui::Panel::bottom("status_bar").exact_size(h).frame(egui::Frame::NONE.fill(t.status_bar).inner_margin(egui::Margin::symmetric(12, 0))).show(
         ui,
         |ui| {
             ui.horizontal_centered(|ui| {
