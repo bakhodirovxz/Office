@@ -992,6 +992,15 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     // View › Switch Modes: dark paper, inverted document colours.
     let dark_page = app.session.view.dark_mode;
     let dark_paper = wordcraft_render::DARK_PAPER;
+    // Text Width just taken (wordcraft/0191): start at the text's left edge, not where the zoom before it was scrolled sideways.
+    let text_width = app.session.view.fit == "textWidth";
+    let tw_id = egui::Id::new("wc_text_width_fit");
+    if ui.ctx().data(|d| d.get_temp::<bool>(tw_id)).unwrap_or(false) != text_width {
+        ui.ctx().data_mut(|d| d.insert_temp(tw_id, text_width));
+        if text_width && app.canvas.scroll_request.is_none() {
+            app.canvas.scroll_request = Some(vec2(0.0, app.canvas.scroll_offset.y));
+        }
+    }
     // A narrow window (a phone in the desktop UI, wordcraft/0190) gives the rulers' room to the page.
     let show_ruler = app.session.view.ruler
         && app.session.view.mode == wordcraft_layout::ViewMode::Print

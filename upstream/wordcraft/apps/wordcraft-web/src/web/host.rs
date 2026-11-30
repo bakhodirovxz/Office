@@ -190,6 +190,11 @@ impl Bridge {
             app.session.dirty = true;
             ctx.request_repaint();
         }
+        // The first document of a phone-narrow window (the editor's own blank page, New) is judged too (wordcraft/0191): at 100 % its
+        // lines ran past the right edge.
+        if !warming && self.document.get().is_none() && wordcraft_ui_egui::office_overlay::narrow(ctx) {
+            self.zoom_check.set(3);
+        }
         if !warming && self.document.replace(Some(id)).is_some_and(|shown| shown != id) {
             self.send(&[("type", "wordcraft:opened".into()), ("name", self.name.borrow().as_str().into())]);
             // A host-opened document starts at 100 %, whatever zoom or fit mode the file was saved with.

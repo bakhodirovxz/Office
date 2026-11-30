@@ -160,6 +160,8 @@ static CHROME_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 static PHONE_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The view before phone mode took the Web Layout: restored when the window is a desktop window again.
 static PHONE_VIEW: Mutex<Option<(wordcraft_engine::layout::ViewMode, bool)>> = Mutex::new(None);
+/// The zoom and fit mode before phone mode (wordcraft/0191): the phone's Web Layout is shown at 100 %, the desktop's Text Width comes back on leaving.
+static PHONE_ZOOM: Mutex<Option<(f32, String)>> = Mutex::new(None);
 
 pub fn set_phone(active: PhoneActive, chrome: PhoneChrome, reading: PhoneReading) {
     let _ = PHONE.set((active, chrome, reading));
@@ -221,6 +223,18 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
             }
         };
         let _ = app.session.run(go, &serde_json::json!({}));
+        let mut zoom = PHONE_ZOOM.lock().unwrap_or_else(|e| e.into_inner());
+        if on {
+            *zoom = Some((app.session.view.zoom, app.session.view.fit.clone()));
+            let _ = app.session.run("view.zoom", &serde_json::json!({ "value": 100 }));
+        } else if let Some((z, fit)) = zoom.take() {
+            (app.session.view.zoom, app.session.view.fit) = (z, fit);
+        }
+        // The finger that pressed the switch lifts on the other layout (wordcraft/0191): it must not land on the page there (a caret, the focus,
+        // the soft keyboard), so the page stands aside until it is up.
+        app.canvas.want_focus = false;
+        app.canvas.focused = false;
+        CHROME_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // The soft keyboard opening shrinks the window (`interactive-widget=resizes-content`, the app's `adjustResize`): keep the caret's line in view
     // (PLAN 5.3), in the desktop UI too (wordcraft/0190).
@@ -234,6 +248,8 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
     let fresh = PHONE_DOC.swap(app.session.document_id(), std::sync::atomic::Ordering::Relaxed) != app.session.document_id();
     if !on {
         PHONE_READING.store(false, std::sync::atomic::Ordering::Relaxed);
+        let down = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        CHROME_DOWN.store(CHROME_DOWN.load(std::sync::atomic::Ordering::Relaxed) && down, std::sync::atomic::Ordering::Relaxed);
         if fresh && SWITCH.get().is_some_and(|(_, touch_first)| touch_first()) {
             app.canvas.want_focus = false;
             app.canvas.focused = false;

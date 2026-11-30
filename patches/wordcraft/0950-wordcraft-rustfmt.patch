@@ -33,7 +33,7 @@ index 4bad95f..5168a2b 100644
                          docs_office::phone::set_keyboard(toggle_keyboard);
                          // egui's point need not be a CSS px (device pixel ratio, zoom factor), so the layout sizes itself in dp from this.
 diff --git a/apps/wordcraft-web/src/web/host.rs b/apps/wordcraft-web/src/web/host.rs
-index 7fd12e3..5747903 100644
+index 5b9112d..19a3d7d 100644
 --- a/apps/wordcraft-web/src/web/host.rs
 +++ b/apps/wordcraft-web/src/web/host.rs
 @@ -150,8 +150,10 @@ impl Bridge {
@@ -49,7 +49,7 @@ index 7fd12e3..5747903 100644
          }));
          // Keep the hook the web shell installed (the leave-page guard reads it).
          let bridge = self.clone();
-@@ -409,7 +411,12 @@ impl Bridge {
+@@ -414,7 +416,12 @@ impl Bridge {
                  Some("wordcraft:commands") => bridge.list_requested.set(true),
                  Some("wordcraft:run") => bridge.runs.borrow_mut().extend(string(&data, "id")),
                  Some("wordcraft:focus") => {
@@ -83,10 +83,10 @@ index a435863..4d3c498 100644
      if env != cache.env {
          cache.paras.clear();
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index cfbdcea..b1f7829 100644
+index a0f4777..a225fc6 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
-@@ -1653,7 +1653,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+@@ -1662,7 +1662,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
      let pointer_click = resp.clicked_by(egui::PointerButton::Primary);
      let accesskit_click = resp.clicked() && !pointer_click && !keyboard_click;
      // A finger scrolling the page doesn't take the keyboard (that would raise the soft one).
@@ -98,10 +98,10 @@ index cfbdcea..b1f7829 100644
      if focus_click || (app.canvas.want_focus && !resp.has_focus()) {
          resp.request_focus();
 diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
-index eb69022..17a2237 100644
+index 9b426d2..a0bc2cb 100644
 --- a/crates/ui-egui/src/office_overlay.rs
 +++ b/crates/ui-egui/src/office_overlay.rs
-@@ -264,7 +264,9 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
+@@ -280,7 +280,9 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
      // The Edit button floats over the page: the extension leaves its rectangle in the context.
      let extra = ctx.data(|d| d.get_temp::<Option<egui::Rect>>(egui::Id::new("docs-office-phone-extra"))).flatten();
      let (pressed_on_bar, active) = ui.input(|i| {

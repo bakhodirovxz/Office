@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 30 Nov 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft-web, ui-egui: Text Width for a new document on a
+ narrow window, from the left edge; the layout switch keeps zoom and focus
+
+Follow-ups to 0190 found on the emulator in the Android app (owner decision 2026-11-30, desktop UI on phones):
+- wordcraft-web host: the first document of a phone-narrow window (the editor's own blank page, Home > New) is judged for
+  Text Width too; at 100 % its lines ran past the right edge.
+- canvas: taking Text Width starts at the left edge; a horizontal scroll left from the 100 % open cut off the text's start.
+- office_overlay: switching between the desktop UI and the phone layout shows the phone's Web Layout at 100 % (it inherited
+  Text Width's 60 %) and gives the desktop its zoom and fit back on leaving; the finger that pressed the switch lifts on the
+  other layout without reaching the page (it put the focus there and raised the soft keyboard).
+---
+ apps/wordcraft-web/src/web/host.rs   |  5 +++++
+ crates/ui-egui/src/canvas.rs         |  9 +++++++++
+ crates/ui-egui/src/office_overlay.rs | 16 ++++++++++++++++
+ 3 files changed, 30 insertions(+)
+
+diff --git a/apps/wordcraft-web/src/web/host.rs b/apps/wordcraft-web/src/web/host.rs
+index 7fd12e3..5b9112d 100644
+--- a/apps/wordcraft-web/src/web/host.rs
++++ b/apps/wordcraft-web/src/web/host.rs
+@@ -188,6 +188,11 @@ impl Bridge {
+             app.session.dirty = true;
+             ctx.request_repaint();
+         }
++        // The first document of a phone-narrow window (the editor's own blank page, New) is judged too (wordcraft/0191): at 100 % its
++        // lines ran past the right edge.
++        if !warming && self.document.get().is_none() && wordcraft_ui_egui::office_overlay::narrow(ctx) {
++            self.zoom_check.set(3);
++        }
+         if !warming && self.document.replace(Some(id)).is_some_and(|shown| shown != id) {
+             self.send(&[("type", "wordcraft:opened".into()), ("name", self.name.borrow().as_str().into())]);
+             // A host-opened document starts at 100 %, whatever zoom or fit mode the file was saved with.
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index cfbdcea..a0f4777 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -992,6 +992,15 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+     // View › Switch Modes: dark paper, inverted document colours.
+     let dark_page = app.session.view.dark_mode;
+     let dark_paper = wordcraft_render::DARK_PAPER;
++    // Text Width just taken (wordcraft/0191): start at the text's left edge, not where the zoom before it was scrolled sideways.
++    let text_width = app.session.view.fit == "textWidth";
++    let tw_id = egui::Id::new("wc_text_width_fit");
++    if ui.ctx().data(|d| d.get_temp::<bool>(tw_id)).unwrap_or(false) != text_width {
++        ui.ctx().data_mut(|d| d.insert_temp(tw_id, text_width));
++        if text_width && app.canvas.scroll_request.is_none() {
++            app.canvas.scroll_request = Some(vec2(0.0, app.canvas.scroll_offset.y));
++        }
++    }
+     // A narrow window (a phone in the desktop UI, wordcraft/0190) gives the rulers' room to the page.
+     let show_ruler = app.session.view.ruler
+         && app.session.view.mode == wordcraft_layout::ViewMode::Print
+diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
+index eb69022..9b426d2 100644
+--- a/crates/ui-egui/src/office_overlay.rs
++++ b/crates/ui-egui/src/office_overlay.rs
+@@ -160,6 +160,8 @@ static CHROME_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
+ static PHONE_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+ /// The view before phone mode took the Web Layout: restored when the window is a desktop window again.
+ static PHONE_VIEW: Mutex<Option<(wordcraft_engine::layout::ViewMode, bool)>> = Mutex::new(None);
++/// The zoom and fit mode before phone mode (wordcraft/0191): the phone's Web Layout is shown at 100 %, the desktop's Text Width comes back on leaving.
++static PHONE_ZOOM: Mutex<Option<(f32, String)>> = Mutex::new(None);
+ 
+ pub fn set_phone(active: PhoneActive, chrome: PhoneChrome, reading: PhoneReading) {
+     let _ = PHONE.set((active, chrome, reading));
+@@ -221,6 +223,18 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
+             }
+         };
+         let _ = app.session.run(go, &serde_json::json!({}));
++        let mut zoom = PHONE_ZOOM.lock().unwrap_or_else(|e| e.into_inner());
++        if on {
++            *zoom = Some((app.session.view.zoom, app.session.view.fit.clone()));
++            let _ = app.session.run("view.zoom", &serde_json::json!({ "value": 100 }));
++        } else if let Some((z, fit)) = zoom.take() {
++            (app.session.view.zoom, app.session.view.fit) = (z, fit);
++        }
++        // The finger that pressed the switch lifts on the other layout (wordcraft/0191): it must not land on the page there (a caret, the focus,
++        // the soft keyboard), so the page stands aside until it is up.
++        app.canvas.want_focus = false;
++        app.canvas.focused = false;
++        CHROME_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+     }
+     // The soft keyboard opening shrinks the window (`interactive-widget=resizes-content`, the app's `adjustResize`): keep the caret's line in view
+     // (PLAN 5.3), in the desktop UI too (wordcraft/0190).
+@@ -234,6 +248,8 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
+     let fresh = PHONE_DOC.swap(app.session.document_id(), std::sync::atomic::Ordering::Relaxed) != app.session.document_id();
+     if !on {
+         PHONE_READING.store(false, std::sync::atomic::Ordering::Relaxed);
++        let down = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
++        CHROME_DOWN.store(CHROME_DOWN.load(std::sync::atomic::Ordering::Relaxed) && down, std::sync::atomic::Ordering::Relaxed);
+         if fresh && SWITCH.get().is_some_and(|(_, touch_first)| touch_first()) {
+             app.canvas.want_focus = false;
+             app.canvas.focused = false;
