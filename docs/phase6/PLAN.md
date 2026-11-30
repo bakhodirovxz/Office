@@ -12,6 +12,12 @@
 >   was cut from `phase-5` at `b5ff50c`. Fixes flow **phase-4 → phase-5 → phase-6** by merge-forward, never back.
 >   **Implementation starts only on the owner's go for Phase 6.** "Starts now" in §12 means: needs no further owner input
 >   or phone once that go is given.
+> - **No phone layout: the desktop UI on phones too** (owner, 2026-11-30, after a real-phone test of the APK; refined the same day:
+>   "or the desktop mode by default, and switch to the phone mode with one button"). Phones (our app, browsers, integrator WebViews,
+>   DocsAPI `type:"mobile"` included) get the desktop UI, made to work on a narrow touch screen (WP18). The Docs phone layout stays in the
+>   code as the user's choice: a labelled **Phone** button in the desktop status bar turns it on, a labelled **Desktop** button in its top
+>   row turns it off, and the choice is kept per device (local storage). This supersedes D5 and the phone-layout direction of WP6; the
+>   touch features that are not layout (WP5 handles and long press, WP7 keyboard and IME, pinch, momentum scroll, the 0188 table pan) stay.
 > - **Standing rules:** product name only from `brand/brand.toml` (also for the APK's label, icon and id); MIT OR
 >   Apache-2.0; permissive deps only (Gradle/AndroidX deps checked like `cargo-deny`); every upstream change a carried
 >   patch with a `patches/REGISTER.md` row; never hand-edit `upstream/`; new UI strings through the four catalogs, Uzbek rows
@@ -136,7 +142,7 @@ engineer-months for Docs alone and blocks Sheets; nothing measured so far is a d
 | D2 | Where the handle code lives | in `canvas.rs` / a new `ui-egui` file with call lines / in `docs-office` via a hook | **New file `ui-egui/src/touch_select.rs`** (patch wordcraft/0139) + ~4 call lines in `canvas.rs` | Needs crate-private canvas state (`app.canvas.touch`, rects, layout) that a hook would have to export; a new file never conflicts (F12), as `touch_scroll.rs` shows. |
 | D3 | Where the phone chrome lives | patch `chrome.rs`/`ribbon.rs` / our `docs-office` behind one hook | **`domains/docs/crates/docs-office`** (our crate) behind one branch in `lib.rs:2274` through `office_overlay` (patch wordcraft/0140) | The 0122 ribbon hook pattern already carries clean (`gate-review.md:434`). Upstream's title bar overlaps at 360 dp (`mobile-evidence.md:57-59`), so phone mode draws its own top row instead of patching it. |
 | D4 | Default view on a phone | Print Layout at fit width / Web Layout / Read Mode | **Web Layout** on entering phone mode; Print Layout one tap away | A4 at 360 dp shows 12 pt text at about 7 px; Web Layout reflows (F7). Read Mode is view-only. Saved files are unaffected (view setting). |
-| D5 | Phone-mode trigger | user agent / container flag / viewport + pointer | **CSS width ≤ 600 px and the last pointer was a touch** (egui `Event::Touch`, as 0004 already detects) | Same build everywhere (§2); a desktop window made narrow keeps the desktop UI unless it is touched. |
+| D5 | Phone-mode trigger | user agent / container flag / viewport + pointer | ~~**CSS width ≤ 600 px and the last pointer was a touch**~~ **Superseded 2026-11-30 (owner): no automatic trigger; the user's choice (status bar Phone / top row Desktop, kept per device) or `?phone=on`** | Same build everywhere (§2). The automatic rule stays in `docs-office` `phone.rs` behind `AUTO = false`. |
 | D6 | Large-document open (M3) | §7 options | **Measure first (WP2 step 1)**, then the cheapest fix that meets the target | The split between shaping and pagination is unknown; the fix differs by an order of magnitude in size. |
 | D7 | Android app shell | Tauri / plain WebView / Capacitor-style framework | **Plain Android WebView + `androidx.webkit.WebViewAssetLoader`**, written from scratch | Measured in B5 (`mobile-b.md:103-108`); Apache-2.0 deps only; no Rust in the APK; Tauri never tried here. |
 | D8 | Accessibility minimum (A1) | §8 | **DOM command palette + keyboard exit (A2)**, Docs first | §8 |
@@ -408,6 +414,8 @@ Each WP: goal, done-check, estimate (stream-days low/likely/high), tier, and **a
 - **Estimate:** 5 (3/5/8). **Tier:** builder; architect review of the routing changes.
 
 ### WP6. Docs phone layout and contextual bottom toolbar  [now; owner review non-blocking]
+- **Superseded as the default (owner, 2026-11-30):** the phone layout is no longer chosen by the window and the finger; phones get the
+  desktop UI (WP18). The phone layout stays, opt-in, behind one labelled button each way (see the header). Its evidence and tests stand.
 - **Goal:** §5.1 as patch wordcraft/0140 + `docs-office` code + catalog rows.
 - **Done-check:** at 360 and 412 dp: zero overlaps (screenshot check as `mobile-evidence.md` §2), every bottom-toolbar
   button ≥ 48 pt, every reachable dialog fits or is full-screen (list in `docs/phase6/phone-layout.md`); docs-office tests for
@@ -488,6 +496,18 @@ Each WP: goal, done-check, estimate (stream-days low/likely/high), tier, and **a
 - **Result (2026-11-30, branch `p6-mobembed`):** done on the emulator; see `mobile-embed.md` sections 3-4 for what stays open (iOS, a
   real phone, phone layouts of Sheets/Slides/PDF, Print in a WebView).
 - **Estimate:** 2 (1.5/2/3). **Tier:** architect (survey), builder (app, tests).
+
+### WP18. Desktop UI on narrow screens (owner 2026-11-30)  [now]
+- **Goal:** the desktop UI of the four editors works at 360-430 dp portrait and in landscape on a touch screen: no overlapping texts
+  (the status bar drops lower-priority items as Word does on a narrow window), Backstage and dialogs fit the width and scroll, the
+  document opens readable, the shell's top bar compact, touch targets we draw at least 40 dp, the soft keyboard hides nothing; the
+  phone layout opt-in with one labelled button each way, kept per device; DocsAPI `type:"mobile"` gives the desktop UI.
+- **Done-check:** before/after screenshots at 360 and 412 dp portrait and one landscape per editor, in Chrome on the emulator and in the
+  app (APK rebuilt, size and SHA-256 recorded); the open-a-file walk with findings; Playwright specs that asserted the phone layout
+  now assert the desktop UI; `ci.sh sizes`; `verify-queue` per patched engine; per-crate tests. Record: `docs/phase6/narrow.md`.
+- **Patches:** wordcraft/0190, 0191, gridcraft/0192, deckcraft/0190, pdfcraft/0132, 0133.
+- **Result (2026-11-30, branch `p6-narrow`):** done on desktop Chromium and the emulator (app and Chrome); `docs/phase6/narrow.md` (what was untied, the fixes per editor, the open-a-file walk, tests, sizes, the APK, four owner items). Not verified on a real phone.
+- **Estimate:** 2 (1.5/2/4). **Tier:** architect (Docs, review), builder (Sheets, Slides, PDF).
 
 ---
 
