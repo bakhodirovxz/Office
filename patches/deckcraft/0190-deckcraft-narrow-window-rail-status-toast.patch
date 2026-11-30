@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 30 Nov 2026 12:00:00 +0500
+Subject: [PATCH] ui-egui: a narrow window gets a slim thumbnail rail, a status
+ bar without overlaps, a wrapping toast and no title over the controls
+
+Owner decision 2026-11-30: phones get the desktop UI. On a window narrower than 640 points (office_overlay::narrow): the centred title
+is not drawn over the title bar's controls; the slide thumbnail rail is a fixed 84 px (it took about 65 % of a 412 px window and left the
+slide at 7 %), and the saved rail width is not overwritten; the status bar is 40 px and drops the language, the zoom slider and the
+Comments and Notes text buttons, which overlapped the slide counter. A toast wraps inside the window's width (it was cut at both sides).
+---
+ crates/ui-egui/src/office_overlay.rs |  8 +++++++
+ crates/ui-egui/src/ribbon.rs         | 10 +++++++-
+ crates/ui-egui/src/status.rs         | 34 ++++++++++++++++++----------
+ crates/ui-egui/src/thumbs.rs         | 12 ++++++----
+ crates/ui-egui/src/toast.rs          |  9 ++++++--
+ 5 files changed, 54 insertions(+), 19 deletions(-)
+
+diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
+index a1c15e4..2a9163d 100644
+--- a/crates/ui-egui/src/office_overlay.rs
++++ b/crates/ui-egui/src/office_overlay.rs
+@@ -283,3 +283,11 @@ pub(crate) fn brightness_at_start(own: crate::theme::Brightness, shared: Option<
+         _ => own,
+     }
+ }
++
++/// A window narrower than this many points (about CSS px) is treated as a phone screen.
++pub const NARROW_WIDTH: f32 = 640.0;
++
++/// A narrow window (a phone in the desktop UI, deckcraft/0190): the chrome drops its lower-priority items to fit.
++pub fn narrow(ctx: &egui::Context) -> bool {
++    ctx.content_rect().width() < NARROW_WIDTH
++}
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 44a4dd0..e7e726a 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -80,7 +80,6 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
+             .active()
+             .map(|d| format!("{}{}", d.title(), if dirty { " — Edited" } else { "" }))
+             .unwrap_or_else(|| crate::office_overlay::app_name().into());
+-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, title, theme::font(13.0), t.text);
+         // Right side.
+         let mut right = ui.new_child(
+             egui::UiBuilder::new()
+@@ -115,6 +114,15 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
+         {
+             let _ = app.run("view.dark", json!({}));
+         }
++        {
++            let galley = ui.painter().layout_no_wrap(title, theme::font(13.0), t.text);
++            let w = galley.size().x;
++            // A narrow window (a phone in the desktop UI, deckcraft/0190): the centred title gives way to the controls.
++            let overlaps = rect.center().x - w / 2.0 < child.min_rect().right() + 8.0 || rect.center().x + w / 2.0 > right.min_rect().left() - 8.0;
++            if !(crate::office_overlay::narrow(ui.ctx()) && overlaps) {
++                ui.painter().galley(pos2(rect.center().x - w / 2.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
++            }
++        }
+     });
+ }
+ 
+diff --git a/crates/ui-egui/src/status.rs b/crates/ui-egui/src/status.rs
+index a7e4d11..0998ceb 100644
+--- a/crates/ui-egui/src/status.rs
++++ b/crates/ui-egui/src/status.rs
+@@ -15,7 +15,10 @@ pub fn slide_of(cur: usize, n: usize) -> String {
+ 
+ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
+     let t = Tokens::get(ui.ctx());
+-    egui::Panel::bottom("status").exact_size(28.0).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
++    // A narrow window (a phone in the desktop UI, deckcraft/0190): a touch-sized bar that drops the language,
++    // the slider and the text buttons, as Word does, so nothing overlaps.
++    let narrow = crate::office_overlay::narrow(ui.ctx());
++    egui::Panel::bottom("status").exact_size(if narrow { 40.0 } else { 28.0 }).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
+         let rect = ui.max_rect();
+         let Some(st) = app.session.active() else { return };
+         let n = st.doc.slides.len();
+@@ -28,18 +31,23 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
+         // The selection's proofing language; a click opens Review › Language.
+         let (lang, no_proof) = crate::dialogs::selected_language(app);
+         let name = crate::squiggles::lang_name(&lang) + if no_proof { crate::i18n::t(" (not checked)") } else { "" };
+-        let lr = p.text(pos2(rect.min.x + 120.0, rect.center().y), Align2::LEFT_CENTER, &name, theme::font(12.0), t.text_dim);
+-        if ui.interact(lr.expand(3.0), ui.id().with("status_lang"), Sense::click()).on_hover_text(crate::i18n::t("Language")).clicked() {
+-            app.dialog = Some(crate::dialogs::Dialog::new("language"));
++        if !narrow {
++            let lr = p.text(pos2(rect.min.x + 120.0, rect.center().y), Align2::LEFT_CENTER, &name, theme::font(12.0), t.text_dim);
++            if ui.interact(lr.expand(3.0), ui.id().with("status_lang"), Sense::click()).on_hover_text(crate::i18n::t("Language")).clicked() {
++                app.dialog = Some(crate::dialogs::Dialog::new("language"));
++            }
+         }
+         // Transient status message.
+-        if let Some(msg) = app.fresh_status() {
++        if !narrow && let Some(msg) = app.fresh_status() {
+             p.text(pos2(rect.min.x + 290.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::t(&msg), theme::font(12.0), t.accent);
+             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+         }
+         let mut right = ui.new_child(
+             egui::UiBuilder::new()
+-                .max_rect(Rect::from_min_max(pos2(rect.max.x - 560.0, rect.min.y), pos2(rect.max.x - 8.0, rect.max.y)))
++                .max_rect(Rect::from_min_max(
++                    pos2(if narrow { rect.min.x + 90.0 } else { rect.max.x - 560.0 }, rect.min.y),
++                    pos2(rect.max.x - 8.0, rect.max.y),
++                ))
+                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
+         );
+         right.spacing_mut().item_spacing.x = 4.0;
+@@ -57,10 +65,12 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
+         // Slider 10%–400% (log scale).
+         let mut z = app.ui.zoom.unwrap_or(app.canvas_scale).clamp(0.1, 4.0);
+         let mut lz = z.ln();
+-        let s = right.add_sized(vec2(110.0, 18.0), egui::Slider::new(&mut lz, (0.1f32).ln()..=(4.0f32).ln()).show_value(false));
+-        if s.changed() {
+-            z = lz.exp();
+-            app.ui.zoom = Some(z);
++        if !narrow {
++            let s = right.add_sized(vec2(110.0, 18.0), egui::Slider::new(&mut lz, (0.1f32).ln()..=(4.0f32).ln()).show_value(false));
++            if s.changed() {
++                z = lz.exp();
++                app.ui.zoom = Some(z);
++            }
+         }
+         if small_icon(&mut right, Icon::ZoomOut, "Zoom Out", false).clicked() {
+             let _ = app.run("view.zoomOut", json!({}));
+@@ -82,11 +92,11 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
+         }
+         right.add_space(8.0);
+         let c_on = app.ui.pane.as_deref() == Some("comments");
+-        if labeled(&mut right, Icon::CommentsSmall, "Comments", c_on).clicked() {
++        if !narrow && labeled(&mut right, Icon::CommentsSmall, "Comments", c_on).clicked() {
+             let _ = app.run("view.pane", json!({"pane": "comments", "toggle": true}));
+         }
+         let n_on = app.ui.notes;
+-        if labeled(&mut right, Icon::NotesSmall, "Notes", n_on).clicked() {
++        if !narrow && labeled(&mut right, Icon::NotesSmall, "Notes", n_on).clicked() {
+             app.ui.notes = !n_on;
+         }
+         let _ = Stroke::NONE;
+diff --git a/crates/ui-egui/src/thumbs.rs b/crates/ui-egui/src/thumbs.rs
+index f612f10..bdafa70 100644
+--- a/crates/ui-egui/src/thumbs.rs
++++ b/crates/ui-egui/src/thumbs.rs
+@@ -15,13 +15,17 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     if app.session.active().is_some_and(|d| d.selection.target.is_page_master()) {
+         return;
+     }
++    // A narrow window (a phone in the desktop UI, deckcraft/0190): a slim fixed rail, so the slide keeps the width.
++    let narrow = crate::office_overlay::narrow(ui.ctx());
+     let panel = egui::Panel::left("thumbs")
+-        .resizable(true)
+-        .default_size(app.ui.thumbs_width)
+-        .size_range(150.0..=420.0)
++        .resizable(!narrow)
++        .default_size(if narrow { 84.0 } else { app.ui.thumbs_width })
++        .size_range(if narrow { 84.0..=84.0 } else { 150.0..=420.0 })
+         .frame(egui::Frame::NONE.fill(t.chrome))
+         .show(ui, |ui| {
+-            app.ui.thumbs_width = ui.available_width();
++            if !narrow {
++                app.ui.thumbs_width = ui.available_width();
++            }
+             if in_master {
+                 master_list(app, ui);
+                 return;
+diff --git a/crates/ui-egui/src/toast.rs b/crates/ui-egui/src/toast.rs
+index 4863cf0..8b97966 100644
+--- a/crates/ui-egui/src/toast.rs
++++ b/crates/ui-egui/src/toast.rs
+@@ -62,9 +62,14 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
+             .inner_margin(Margin::symmetric(14, 10))
+             .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: t.shadow })
+             .show(ui, |ui| {
+-                ui.set_max_width(520.0);
++                // A narrow window (a phone in the desktop UI, deckcraft/0190): wrap inside the window, beside the close button.
++                let fit = (ctx.content_rect().width() - 28.0 - 16.0).min(520.0);
++                ui.set_max_width(fit);
+                 ui.horizontal(|ui| {
+-                    ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
++                    ui.scope(|ui| {
++                        ui.set_max_width(fit - 28.0);
++                        ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
++                    });
+                     let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
+                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close"));
+                     if resp.hovered() {

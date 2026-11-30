@@ -80,7 +80,6 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
             .active()
             .map(|d| format!("{}{}", d.title(), if dirty { " — Edited" } else { "" }))
             .unwrap_or_else(|| crate::office_overlay::app_name().into());
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, title, theme::font(13.0), t.text);
         // Right side.
         let mut right = ui.new_child(
             egui::UiBuilder::new()
@@ -114,6 +113,15 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
         .clicked()
         {
             let _ = app.run("view.dark", json!({}));
+        }
+        {
+            let galley = ui.painter().layout_no_wrap(title, theme::font(13.0), t.text);
+            let w = galley.size().x;
+            // A narrow window (a phone in the desktop UI, deckcraft/0190): the centred title gives way to the controls.
+            let overlaps = rect.center().x - w / 2.0 < child.min_rect().right() + 8.0 || rect.center().x + w / 2.0 > right.min_rect().left() - 8.0;
+            if !(crate::office_overlay::narrow(ui.ctx()) && overlaps) {
+                ui.painter().galley(pos2(rect.center().x - w / 2.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
+            }
         }
     });
 }

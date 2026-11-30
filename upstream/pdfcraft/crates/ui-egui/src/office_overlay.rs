@@ -190,3 +190,11 @@ pub fn theme_at_start(own: crate::theme::ThemePreference, shared: Option<&str>) 
         _ => own,
     }
 }
+
+/// A window narrower than this many points (about CSS px) is treated as a phone screen.
+pub const NARROW_WIDTH: f32 = 640.0;
+
+/// A narrow window (a phone in the desktop UI, pdfcraft/0132): the chrome drops its lower-priority items to fit.
+pub fn narrow(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < NARROW_WIDTH
+}

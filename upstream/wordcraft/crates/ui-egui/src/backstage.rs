@@ -37,8 +37,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         app.ui.backstage_page = "home".into();
     }
     let mac = app.integrated_titlebar;
+    // A narrow window (a phone in the desktop UI, wordcraft/0190): the rail shows icons only and the page gets the rest of the width.
+    let narrow = crate::office_overlay::narrow(ui.ctx());
+    let nav_w = if narrow { 56.0 } else { 200.0 };
     egui::Panel::left("backstage_nav")
-        .exact_size(200.0)
+        .exact_size(nav_w)
         // Fixed width, as in Word: without this egui shows a resize handle that does nothing (#502).
         .resizable(false)
         .frame(egui::Frame::NONE.fill(APP_COLOR).inner_margin(egui::Margin { left: 0, right: 0, top: if mac { 0 } else { 12 }, bottom: 12 }))
@@ -57,10 +60,10 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 icons::paint(ui.painter(), Rect::from_center_size(c, vec2(18.0, 18.0)), "chevronLeft", egui::Color32::WHITE, egui::Color32::WHITE);
                 resp
             } else {
-                let (r, resp) = ui.allocate_exact_size(vec2(200.0, 40.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(nav_w, 40.0), Sense::click());
                 icons::paint(
                     ui.painter(),
-                    Rect::from_center_size(pos2(r.min.x + 26.0, r.center().y), vec2(18.0, 18.0)),
+                    Rect::from_center_size(pos2(if narrow { r.center().x } else { r.min.x + 26.0 }, r.center().y), vec2(18.0, 18.0)),
                     "chevronLeft",
                     egui::Color32::WHITE,
                     egui::Color32::WHITE,
@@ -73,54 +76,80 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 app.canvas.want_focus = true;
             }
             ui.add_space(if mac { 12.0 } else { 6.0 });
-            for (id, label, icon) in PAGES {
-                // No document open (#1129): Info, Save, Save As, Print and Export are greyed out.
-                let on = (has_document || works_without_document(id)) && !app.blocked(&format!("backstage.{id}"));
-                let (r, resp) = ui.add_enabled_ui(on, |ui| ui.allocate_exact_size(vec2(200.0, 38.0), Sense::click())).inner;
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, on, tl!(label)));
-                let active = app.ui.backstage_page == id;
-                if active {
-                    ui.painter().rect_filled(r, 0.0, egui::Color32::from_white_alpha(46));
-                } else if on && resp.hovered() {
-                    ui.painter().rect_filled(r, 0.0, egui::Color32::from_white_alpha(26));
-                }
-                let ink = if on { egui::Color32::WHITE } else { egui::Color32::from_white_alpha(110) };
-                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 31.0, r.center().y), vec2(18.0, 18.0)), icon, ink, ink);
-                ui.painter().text(
-                    pos2(r.min.x + 52.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    tl!(label),
-                    if active { semibold(14.0) } else { medium(14.0) },
-                    ink,
-                );
-                if resp.clicked() {
-                    match id {
-                        // A document without a file goes to the Save As page (as in Word) instead
-                        // of `file.save`, which would also open the native Save As dialog.
-                        // In the browser a save is a download, so it saves right away.
-                        "save" if app.session.path.is_none() && app.services.download.is_none() => {
-                            app.ui.backstage_page = "saveAs".into();
-                        }
-                        "save" => {
-                            let r = app.run("file.save", json!({}));
-                            if r.is_ok_and(|v| v.get("saved").and_then(serde_json::Value::as_bool) == Some(true) || v.get("downloaded").is_some()) {
-                                app.ui.backstage = false;
-                                app.canvas.want_focus = true;
-                            } else {
+            // The rail scrolls when the window is too short for it (a phone in landscape, wordcraft/0190).
+            egui::ScrollArea::vertical().id_salt("backstage_nav_pages").show(ui, |ui| {
+                for (id, label, icon) in PAGES {
+                    // No document open (#1129): Info, Save, Save As, Print and Export are greyed out.
+                    let on = (has_document || works_without_document(id)) && !app.blocked(&format!("backstage.{id}"));
+                    let (r, resp) =
+                        ui.add_enabled_ui(on, |ui| ui.allocate_exact_size(vec2(nav_w, if narrow { 40.0 } else { 38.0 }), Sense::click())).inner;
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, on, tl!(label)));
+                    let active = app.ui.backstage_page == id;
+                    if active {
+                        ui.painter().rect_filled(r, 0.0, egui::Color32::from_white_alpha(46));
+                    } else if on && resp.hovered() {
+                        ui.painter().rect_filled(r, 0.0, egui::Color32::from_white_alpha(26));
+                    }
+                    let ink = if on { egui::Color32::WHITE } else { egui::Color32::from_white_alpha(110) };
+                    let ix = if narrow { r.center().x } else { r.min.x + 31.0 };
+                    icons::paint(ui.painter(), Rect::from_center_size(pos2(ix, r.center().y), vec2(18.0, 18.0)), icon, ink, ink);
+                    // Narrow (wordcraft/0190): icons only; the name stays the button's accessible name.
+                    if !narrow {
+                        ui.painter().text(
+                            pos2(r.min.x + 52.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            tl!(label),
+                            if active { semibold(14.0) } else { medium(14.0) },
+                            ink,
+                        );
+                    }
+                    if resp.clicked() {
+                        match id {
+                            // A document without a file goes to the Save As page (as in Word) instead
+                            // of `file.save`, which would also open the native Save As dialog.
+                            // In the browser a save is a download, so it saves right away.
+                            "save" if app.session.path.is_none() && app.services.download.is_none() => {
                                 app.ui.backstage_page = "saveAs".into();
                             }
+                            "save" => {
+                                let r = app.run("file.save", json!({}));
+                                if r.is_ok_and(|v| v.get("saved").and_then(serde_json::Value::as_bool) == Some(true) || v.get("downloaded").is_some())
+                                {
+                                    app.ui.backstage = false;
+                                    app.canvas.want_focus = true;
+                                } else {
+                                    app.ui.backstage_page = "saveAs".into();
+                                }
+                            }
+                            "saveAs" => {
+                                app.ui.backstage_page = "saveAs".into();
+                            }
+                            // Not a page: `file.close` asks Save / Don't Save / Cancel first when there
+                            // are unsaved changes, and Cancel leaves the Backstage where it was.
+                            "close" => {
+                                let _ = app.run("file.close", json!({}));
+                            }
+                            _ => app.ui.backstage_page = id.into(),
                         }
-                        "saveAs" => {
-                            app.ui.backstage_page = "saveAs".into();
-                        }
-                        // Not a page: `file.close` asks Save / Don't Save / Cancel first when there
-                        // are unsaved changes, and Cancel leaves the Backstage where it was.
-                        "close" => {
-                            let _ = app.run("file.close", json!({}));
-                        }
-                        _ => app.ui.backstage_page = id.into(),
                     }
                 }
+                if narrow {
+                    let (r, resp) = ui.allocate_exact_size(vec2(nav_w, 40.0), Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("About")));
+                    icons::paint(
+                        ui.painter(),
+                        Rect::from_center_size(r.center(), vec2(18.0, 18.0)),
+                        "help",
+                        egui::Color32::WHITE,
+                        egui::Color32::WHITE,
+                    );
+                    if resp.clicked() {
+                        app.dialog = crate::dialogs::Dialog::open("about", app);
+                    }
+                }
+            });
+            if narrow {
+                return;
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 for (label, id) in [("About", "about"), ("Discord community", "discord")]
@@ -143,7 +172,8 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 }
             });
         });
-    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin::symmetric(40, 30))).show(ui, |ui| {
+    let margin = if narrow { egui::Margin::symmetric(12, 16) } else { egui::Margin::symmetric(40, 30) };
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(margin)).show(ui, |ui| {
         // A page the host withholds (Save As, Print, Export) falls back to Home.
         if app.blocked(&format!("backstage.{}", app.ui.backstage_page)) {
             app.ui.backstage_page = "home".into();
@@ -154,16 +184,25 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             crate::print_page::show(app, ui);
             return;
         }
-        egui::ScrollArea::vertical().show(ui, |ui| match app.ui.backstage_page.as_str() {
-            "home" => home_page(app, ui),
-            "new" => new_page(app, ui),
-            "open" => open_page(app, ui),
-            "saveAs" => save_as_page(app, ui),
-            "info" => info_page(app, ui),
-            "recover" => recovery_page(app, ui),
-            "export" => export_page(app, ui),
-            "options" => crate::options::page(app, ui),
-            _ => home_page(app, ui),
+        // Narrow: what is still wider than the window scrolls sideways instead of being cut off.
+        let scroll = if narrow { egui::ScrollArea::both() } else { egui::ScrollArea::vertical() };
+        let width = ui.available_width();
+        scroll.show(ui, |ui| {
+            // ... while text still wraps at the window's width.
+            if narrow {
+                ui.set_max_width(width);
+            }
+            match app.ui.backstage_page.as_str() {
+                "home" => home_page(app, ui),
+                "new" => new_page(app, ui),
+                "open" => open_page(app, ui),
+                "saveAs" => save_as_page(app, ui),
+                "info" => info_page(app, ui),
+                "recover" => recovery_page(app, ui),
+                "export" => export_page(app, ui),
+                "options" => crate::options::page(app, ui),
+                _ => home_page(app, ui),
+            }
         });
     });
 }

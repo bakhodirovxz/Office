@@ -87,7 +87,7 @@ pub fn start() {
                     docs_office::install(&mut session);
                     #[cfg(feature = "office-ext")]
                     wordcraft_ui_egui::office_overlay::set_ext(docs_office::ribbon_frame, docs_office::paint_icon);
-                    // The phone layout (patches/wordcraft/0140): `?phone=on` or `=off` forces it, else a narrow window with a finger gets it.
+                    // The phone layout (patches/wordcraft/0140): only when the user picks it or `?phone=on` asks for it (0190); the desktop UI otherwise.
                     #[cfg(feature = "office-ext")]
                     {
                         wordcraft_ui_egui::office_overlay::set_phone(
@@ -108,11 +108,19 @@ pub fn start() {
                         docs_office::phone::set_coarse_pointer(
                             web_sys::window().and_then(|w| w.match_media("(pointer: coarse)").ok().flatten()).is_some_and(|m| m.matches()),
                         );
-                        docs_office::phone::set_force(match query_param("phone").as_deref() {
+                        // The desktop UI unless the user picked the phone layout on this device (wordcraft/0190, owner 2026-11-30); `?phone=` overrides it.
+                        docs_office::phone::set_store(|on| {
+                            if let Some(s) = local_storage() {
+                                let _ = s.set_item(PHONE_KEY, if on { "on" } else { "off" });
+                            }
+                        });
+                        let stored = local_storage().and_then(|s| s.get_item(PHONE_KEY).ok().flatten());
+                        docs_office::phone::set_force(match query_param("phone").or(stored).as_deref() {
                             Some("on") => Some(true),
                             Some("off") => Some(false),
                             _ => None,
                         });
+                        wordcraft_ui_egui::office_overlay::set_phone_switch(docs_office::phone::switch_button, docs_office::phone::coarse);
                     }
                     session.system_region = region;
                     let messages = Rc::new(RefCell::new(Vec::new()));
@@ -201,6 +209,10 @@ struct WebShell {
 /// office overlay (wordcraft/0142): shaping time per frame while a document opens. The plan's 8-10 ms left about 60 % of the
 /// warm-up to frame overhead at 6x CPU (108-page docx: 6.6 s); 25 ms takes 4.7 s and stays under the 50 ms long-task line.
 const WARM_SLICE_MS: f64 = 25.0;
+
+/// Where the layout the user picked on this device is kept (wordcraft/0190): "on" for the phone layout, "off" for the desktop UI.
+#[cfg(feature = "office-ext")]
+const PHONE_KEY: &str = "docs-office.phone";
 
 fn local_storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?

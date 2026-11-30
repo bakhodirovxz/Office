@@ -3175,6 +3175,16 @@ impl eframe::App for PdfCraftApp {
         if self.draws_window_frame() {
             window_controls::resize_edges(&ctx);
         }
+        // A narrow window (a phone in the desktop UI, pdfcraft/0132): the side panels start closed, once; the rail opens them.
+        let narrow_seen = egui::Id::new("narrow_panels_closed");
+        // A phone in landscape (pdfcraft/0133): a window under 480 points tall closes them too.
+        let short = ctx.content_rect().height() < 480.0;
+        if (office_overlay::narrow(&ctx) || short) && !ctx.data(|d| d.get_temp::<bool>(narrow_seen).unwrap_or(false)) {
+            ctx.data_mut(|d| d.insert_temp(narrow_seen, true));
+            self.left_open = false;
+            self.right = None;
+            self.right_panel_closed = true;
+        }
         chrome::tab_strip(self, ui);
         chrome::mode_bar(self, ui);
         if self.active.is_some() {

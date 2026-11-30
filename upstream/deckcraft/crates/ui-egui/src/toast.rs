@@ -62,9 +62,14 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
             .inner_margin(Margin::symmetric(14, 10))
             .shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: t.shadow })
             .show(ui, |ui| {
-                ui.set_max_width(520.0);
+                // A narrow window (a phone in the desktop UI, deckcraft/0190): wrap inside the window, beside the close button.
+                let fit = (ctx.content_rect().width() - 28.0 - 16.0).min(520.0);
+                ui.set_max_width(fit);
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
+                    ui.scope(|ui| {
+                        ui.set_max_width(fit - 28.0);
+                        ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
+                    });
                     let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close"));
                     if resp.hovered() {
