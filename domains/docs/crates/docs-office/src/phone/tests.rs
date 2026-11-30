@@ -14,26 +14,16 @@ fn session() -> Session {
     s
 }
 
+/// Owner decision 2026-11-30: no automatic phone layout; the desktop UI everywhere unless the user (or `?phone=`) picks it.
 #[test]
-fn the_mode_switch_needs_a_narrow_window_and_a_finger() {
+fn the_desktop_ui_is_the_default_and_the_phone_layout_is_only_chosen() {
     let big = f32::INFINITY;
-    assert!(decide(None, 360.0, big, true));
-    assert!(decide(None, MAX_WIDTH, big, true));
-    assert!(!decide(None, MAX_WIDTH + 1.0, big, true), "a wide window keeps the desktop layout");
-    assert!(!decide(None, 360.0, big, false), "a narrow desktop window with a mouse keeps it too");
-    assert!(decide(Some(true), 1280.0, big, false), "forced on");
-    assert!(!decide(Some(false), 360.0, big, true), "forced off");
-}
-
-#[test]
-fn a_phone_in_landscape_keeps_the_phone_layout_a_tablet_or_laptop_does_not() {
-    assert!(decide(None, 915.0, 412.0, true), "412x915 phone turned: the screen's short side is 412");
-    assert!(decide(None, 915.0, 412.0, true) == decide(None, 412.0, 412.0, true), "same layout in both orientations");
-    assert!(!decide(None, 1280.0, 800.0, true), "10 inch tablet in landscape (also with its keyboard up: the screen does not shrink)");
-    assert!(!decide(None, 800.0, 800.0, true), "tablet portrait");
-    assert!(!decide(None, 1366.0, 768.0, true), "touch laptop");
-    assert!(!decide(None, 915.0, 412.0, false), "a mouse on a small screen: desktop");
-    assert!(!decide(None, 915.0, f32::INFINITY, true), "short side unknown: the width test alone");
+    for (w, short, touched) in [(360.0, big, true), (MAX_WIDTH, big, true), (915.0, 412.0, true), (412.0, 412.0, true), (1280.0, 800.0, true), (360.0, big, false)] {
+        assert!(!decide(None, w, short, touched), "{w} x {short}, finger {touched}: desktop UI");
+    }
+    assert!(decide(Some(true), 1280.0, big, false), "chosen");
+    assert!(decide(Some(true), 360.0, 360.0, true), "chosen");
+    assert!(!decide(Some(false), 360.0, big, true), "chosen off");
 }
 
 #[test]
@@ -281,25 +271,45 @@ fn a_tap_on_a_sheet_row_runs_its_command() {
     assert_eq!(open_sheet(&ctx), None);
 }
 
-/// A finger is also reported as pointer events in frames of their own: one right after a touch must not turn the phone layout off; a mouse later does.
+/// A touch in a narrow window keeps the desktop UI (owner 2026-11-30); the status bar's switch (`choose`, kept by the web app) turns the phone layout on
+/// and the phone row's Desktop button off again. One test, since the choice is global.
 #[test]
-fn a_pointer_event_after_a_touch_keeps_the_phone_layout_until_the_grace_is_over() {
-    use egui::{Event, PointerButton, TouchDeviceId, TouchPhase};
+fn a_touch_keeps_the_desktop_ui_and_the_switch_chooses_the_layout() {
+    use egui::{Event, TouchDeviceId, TouchPhase};
     set_force(None);
     let ctx = egui::Context::default();
     let at = pos2(10.0, 10.0);
     let touch = Event::Touch { device_id: TouchDeviceId(0), id: egui::TouchId(0), phase: TouchPhase::Start, pos: at, force: None };
-    let button = Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() };
-    let on = |events: Vec<Event>, time: f64| {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(360.0, 640.0))), events, time: Some(time), ..Default::default() };
-        let mut r = false;
-        let mut out = ctx.run_ui(input, |ui| r = active(ui.ctx()));
+    let frame = |events: Vec<Event>, time: f64, width: f32, ui_fn: &mut dyn FnMut(&mut Ui)| {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 640.0))), events, time: Some(time), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| ui_fn(ui));
         out.textures_delta.clear();
-        r
     };
-    assert!(on(vec![touch], 10.0), "a touch in a narrow window");
-    assert!(on(vec![button.clone()], 10.2), "its pointer event, a frame later");
-    assert!(!on(vec![button], 12.0), "a mouse two seconds later");
+    let mut on = false;
+    frame(vec![touch], 10.0, 360.0, &mut |ui| on = active(ui.ctx()));
+    assert!(!on, "a touch in a narrow window: still the desktop UI");
+    // the switch is offered in a phone-narrow window, not in a wide one with a mouse
+    let (mut shown_narrow, mut shown_wide) = (false, false);
+    let t = |k: &str| k.to_string();
+    let ink = [Color32::BLACK; 3];
+    frame(vec![], 10.1, 360.0, &mut |ui| {
+        let before = ui.cursor().min.y;
+        switch_button(ui, &ink, &t);
+        shown_narrow = ui.cursor().min.y > before;
+    });
+    frame(vec![], 10.2, 1280.0, &mut |ui| {
+        let before = ui.cursor().min.y;
+        switch_button(ui, &ink, &t);
+        shown_wide = ui.cursor().min.y > before;
+    });
+    assert!(shown_narrow && !shown_wide, "offered at 360, not at 1280: {shown_narrow} {shown_wide}");
+    choose(true);
+    frame(vec![], 10.3, 360.0, &mut |ui| on = active(ui.ctx()));
+    assert!(on, "chosen: the phone layout");
+    choose(false);
+    frame(vec![], 10.4, 360.0, &mut |ui| on = active(ui.ctx()));
+    assert!(!on, "the Desktop button: the desktop UI again");
+    set_force(None);
 }
 
 /// A document opens for editing; Done editing shows it for reading (no bottom toolbar, the Edit button bottom right, 56 dp, 16 dp from the edges, no

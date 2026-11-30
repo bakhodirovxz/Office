@@ -111,6 +111,29 @@ pub fn page(app: &mut WordApp, ui: &mut Ui) {
     ui.label(RichText::new(tl!("Options")).font(semibold(26.0)));
     ui.add_space(16.0);
     let current = if PANES.contains(&app.ui.options_pane.as_str()) { app.ui.options_pane.clone() } else { "general".to_string() };
+    // A narrow window (a phone in the desktop UI, wordcraft/0190): the pane names wrap in rows above the pane instead of a 170 px column beside it.
+    if ui.available_width() < 520.0 {
+        ui.horizontal_wrapped(|ui| {
+            for id in PANES {
+                let label = tl!(pane_label(id));
+                let active = current == id;
+                let font = if active { semibold(14.0) } else { crate::theme::regular(14.0) };
+                let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
+                let (r, resp) = ui.allocate_exact_size(vec2(w + 24.0, 40.0), egui::Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, label));
+                if active {
+                    ui.painter().rect_filled(r, 4.0, t.checked);
+                }
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, t.text);
+                if resp.clicked() {
+                    app.ui.options_pane = id.to_string();
+                }
+            }
+        });
+        ui.add_space(12.0);
+        ui.vertical(|ui| pane(app, ui, &current));
+        return;
+    }
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(170.0);
@@ -138,18 +161,22 @@ pub fn page(app: &mut WordApp, ui: &mut Ui) {
         ui.add_space(20.0);
         ui.vertical(|ui| {
             ui.set_max_width(640.0);
-            match current.as_str() {
-                "display" => display(app, ui),
-                "proofing" => proofing(app, ui),
-                "save" => save(app, ui),
-                "language" => language(app, ui),
-                "accessibility" => accessibility(app, ui),
-                "advanced" => advanced(app, ui),
-                "agents" => agents(ui),
-                _ => general(app, ui),
-            }
+            pane(app, ui, &current);
         });
     });
+}
+
+fn pane(app: &mut WordApp, ui: &mut Ui, current: &str) {
+    match current {
+        "display" => display(app, ui),
+        "proofing" => proofing(app, ui),
+        "save" => save(app, ui),
+        "language" => language(app, ui),
+        "accessibility" => accessibility(app, ui),
+        "advanced" => advanced(app, ui),
+        "agents" => agents(ui),
+        _ => general(app, ui),
+    }
 }
 
 fn section(ui: &mut Ui, title: &str) {

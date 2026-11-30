@@ -1,20 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: x <a@b>
-Date: Sun, 1 Nov 2026 12:00:00 +0500
+Date: Mon, 30 Nov 2026 12:00:00 +0500
 Subject: [PATCH] gridcraft: rustfmt the files patches added after the first rustfmt pass
 
 rustfmt --edition 2024 over the .rs files the queue touches, so cargo fmt --all --check is clean in CI lint. No behaviour change.
 Last patch of the queue: regenerate it on every sync and after a new patch leaves a file unformatted.
 ---
- crates/engine/src/lib.rs        |  3 ++-
+ crates/engine/src/lib.rs        | 3 ++-
  crates/ui-egui/src/backstage.rs | 10 +++++++++-
- crates/ui-egui/src/lib.rs       |  6 +++++-
- crates/ui-egui/src/panes.rs     |  7 ++++++-
- crates/xlsx/src/sheet_write.rs  |  5 ++++-
+ crates/ui-egui/src/lib.rs       | 6 +++++-
+ crates/ui-egui/src/panes.rs     | 7 ++++++-
+ crates/xlsx/src/sheet_write.rs  | 5 ++++-
  5 files changed, 26 insertions(+), 5 deletions(-)
 
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
-index 102fcc4..2c94b03 100644
+index 102fcc45..2c94b03f 100644
 --- a/crates/engine/src/lib.rs
 +++ b/crates/engine/src/lib.rs
 @@ -340,7 +340,8 @@ impl Session {
@@ -28,7 +28,7 @@ index 102fcc4..2c94b03 100644
          }
          self.add_document(DocState::new(wb, None, format!("Book{n}")))
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
-index 3ec1bfa..9fa2685 100644
+index 3ec1bfa8..9fa2685b 100644
 --- a/crates/ui-egui/src/backstage.rs
 +++ b/crates/ui-egui/src/backstage.rs
 @@ -792,7 +792,15 @@ const PREVIEW_COLS: u32 = 60;
@@ -49,7 +49,7 @@ index 3ec1bfa..9fa2685 100644
      let Some(sh) = page.get("sheet").and_then(Json::as_str).and_then(|n| wb.sheet_index(n)).and_then(|i| wb.sheets.get(i)) else { return };
      // Preview pixels per point, and per sheet pixel (sheet geometry is 96 dpi: 0.75 pt per pixel).
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index 08ef909..e0a00e2 100644
+index 08ef909c..e0a00e22 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -805,7 +805,11 @@ impl SheetApp {
@@ -66,7 +66,7 @@ index 08ef909..e0a00e2 100644
                      self.dialog = d;
                  } else {
 diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
-index e87e8b0..c40bddf 100644
+index e87e8b0b..c40bddf2 100644
 --- a/crates/ui-egui/src/panes.rs
 +++ b/crates/ui-egui/src/panes.rs
 @@ -93,7 +93,12 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
@@ -84,7 +84,7 @@ index e87e8b0..c40bddf 100644
                              app.run_or_alert("review.replyComment", json!({"cell": cell, "text": draft}));
                              draft.clear();
 diff --git a/crates/xlsx/src/sheet_write.rs b/crates/xlsx/src/sheet_write.rs
-index aa1537c..1886d35 100644
+index aa1537cc..1886d353 100644
 --- a/crates/xlsx/src/sheet_write.rs
 +++ b/crates/xlsx/src/sheet_write.rs
 @@ -169,7 +169,10 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (

@@ -299,3 +299,11 @@ pub fn set_plugin_menu(menu: PluginMenu) {
 pub fn plugin_menu() -> Vec<(String, Vec<(String, &'static str)>)> {
     PLUGIN_MENU.get().map(|f| f(crate::i18n::current().code())).unwrap_or_default()
 }
+
+/// A window narrower than this many points (about CSS px) is treated as a phone screen.
+pub const NARROW_WIDTH: f32 = 640.0;
+
+/// A narrow window (a phone in the desktop UI, deckcraft/0190): the chrome drops its lower-priority items to fit.
+pub fn narrow(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < NARROW_WIDTH
+}

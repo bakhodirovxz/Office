@@ -432,8 +432,12 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
 
 pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
+    // A narrow window (a phone in the desktop UI, wordcraft/0190): a taller bar for a finger, no zoom slider and no Focus button; the items
+    // on the left give way (the last first) before they would run under the controls on the right, as Word drops them on a narrow window.
+    let narrow = crate::office_overlay::narrow(ui.ctx());
+    let right_id = egui::Id::new("status_right_w");
     egui::Panel::bottom("status")
-        .exact_size(26.0)
+        .exact_size(if narrow { 40.0 } else { 26.0 })
         .frame(
             egui::Frame::NONE
                 .fill(t.status_bar)
@@ -447,6 +451,11 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
             }
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing = vec2(14.0, 0.0);
+                // The right-hand group's width as drawn last frame.
+                let right_w = ui.ctx().data(|d| d.get_temp::<f32>(right_id)).unwrap_or(if narrow { 200.0 } else { 330.0 });
+                let fits = |ui: &Ui, s: &str| {
+                    ui.available_width() - text_width(ui.painter(), s, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) - 14.0 >= right_w
+                };
                 let l = app.session.layout();
                 let page = if app.session.selects_whole_story() {
                     app.session.page_hint.min(l.pages.len().saturating_sub(1)) + 1
@@ -462,10 +471,8 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, s));
                     resp
                 };
-                if st(ui, &crate::i18n::fmt(tl!("Page {page} of {pages}"), &[("page", &page.to_string()), ("pages", &l.pages.len().to_string())]))
-                    .on_hover_text(tl!("Go To (⌘⌥G)"))
-                    .clicked()
-                {
+                let ptxt = crate::i18n::fmt(tl!("Page {page} of {pages}"), &[("page", &page.to_string()), ("pages", &l.pages.len().to_string())]);
+                if fits(ui, &ptxt) && st(ui, &ptxt).on_hover_text(tl!("Go To (⌘⌥G)")).clicked() {
                     let _ = app.run("ui.dialog", json!({"name": "goto"}));
                 }
                 let words = app.cached_word_count();
@@ -476,10 +483,10 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                     let sw = wordcraft_doc::count_words(&app.session.selected_text());
                     crate::i18n::fmt(tl!("{selected} of {words} words"), &[("selected", &sw.to_string()), ("words", &words.to_string())])
                 };
-                if st(ui, &wtxt).clicked() {
+                if fits(ui, &wtxt) && st(ui, &wtxt).clicked() {
                     let _ = app.run("ui.dialog", json!({"name": "wordCount"}));
                 }
-                if app.session.sel.focus.story != StoryRef::Body && !crate::canvas::in_text_box(app) {
+                if app.session.sel.focus.story != StoryRef::Body && !crate::canvas::in_text_box(app) && fits(ui, tl!("Editing header/footer")) {
                     st(ui, tl!("Editing header/footer"));
                 }
                 // The language at the caret; a click sets the proofing language (Review › Language).
@@ -504,19 +511,22 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                     ),
                     (None, None) => tl!("Language").to_string(),
                 };
-                let resp = st(ui, &shown).on_hover_text(tip);
-                egui::Popup::menu(&resp).show(|ui| {
-                    ui.set_min_width(200.0);
-                    crate::ribbon::language_menu(ui, app);
-                });
-                if app.session.doc.settings.track_changes {
+                if fits(ui, &shown) {
+                    let resp = st(ui, &shown).on_hover_text(tip);
+                    egui::Popup::menu(&resp).show(|ui| {
+                        ui.set_min_width(200.0);
+                        crate::ribbon::language_menu(ui, app);
+                    });
+                }
+                if app.session.doc.settings.track_changes && fits(ui, tl!("Track Changes: On")) {
                     st(ui, tl!("Track Changes: On"));
                 }
-                if app.session.prefs.overtype && st(ui, tl!("Overtype")).on_hover_text(tl!("Click to switch back to inserting")).clicked() {
+                if app.session.prefs.overtype && fits(ui, tl!("Overtype")) && st(ui, tl!("Overtype")).on_hover_text(tl!("Click to switch back to inserting")).clicked() {
                     let _ = app.run("text.overtype", json!({"value": false}));
                 }
                 if let Some((msg, at)) = &app.status_msg
                     && crate::now_ms() - at < 6000.0
+                    && fits(ui, msg)
                 {
                     let font = TypeRung::Caption.regular();
                     let track = TypeRung::Caption.tracking();
@@ -534,12 +544,15 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                     // A fixed width for three digits plus a small reserve, so the controls to the
                     // left don't shift as the percentage gains or loses digits (#1975).
                     let zslot = text_width(ui.painter(), "000%", &zfont, ztrack, t.text_dim) + 4.0;
-                    let (zr, zresp) = ui.allocate_exact_size(vec2(zw.max(zslot) + 1.0, TypeRung::Caption.line_height()), Sense::click());
-                    paint_text(ui.painter(), pos2(zr.max.x - 1.0, zr.min.y), Align2::RIGHT_TOP, &ztxt, &zfont, ztrack, t.text_dim);
+                    let zh = if narrow { 40.0 } else { TypeRung::Caption.line_height() };
+                    let (zr, zresp) = ui.allocate_exact_size(vec2(zw.max(zslot) + 1.0, zh), Sense::click());
+                    let zy = zr.center().y - TypeRung::Caption.line_height() / 2.0;
+                    paint_text(ui.painter(), pos2(zr.max.x - 1.0, zy), Align2::RIGHT_TOP, &ztxt, &zfont, ztrack, t.text_dim);
                     if zresp.clicked() && !reading {
                         let _ = app.run("ui.dialog", json!({ "name": "zoom" }));
                     }
-                    if small_icon(ui, "plus", tl!("Zoom In")) {
+                    // Narrow: a pinch zooms, and the percentage opens the Zoom dialog.
+                    if !narrow && small_icon(ui, "plus", tl!("Zoom In")) {
                         if reading {
                             let _ = app.run("view.readTextSize", json!({"value": (z + 10.0).min(150.0)}));
                         } else {
@@ -550,11 +563,11 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                     let mut v = if reading { app.session.view.read_zoom } else { app.canvas.scale / crate::canvas::PX_PER_PT };
                     let slider = egui::Slider::new(&mut v, if reading { 0.75..=1.5 } else { 0.1..=5.0 }).logarithmic(!reading).show_value(false);
                     ui.spacing_mut().slider_width = 110.0;
-                    if ui.add(slider).changed() {
+                    if !narrow && ui.add(slider).changed() {
                         let command = if reading { "view.readTextSize" } else { "view.zoom" };
                         let _ = app.run(command, json!({"value": (v * 100.0).round()}));
                     }
-                    if small_icon(ui, "minus", tl!("Zoom Out")) {
+                    if !narrow && small_icon(ui, "minus", tl!("Zoom Out")) {
                         if reading {
                             let _ = app.run("view.readTextSize", json!({"value": (z - 10.0).max(75.0)}));
                         } else {
@@ -569,19 +582,25 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                         ("printLayout", "view.printLayout", tl!("Print Layout"), mode == wordcraft_layout::ViewMode::Print && !read),
                         ("readMode", "view.readMode", tl!("Read Mode"), read),
                     ] {
-                        let (r, resp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(if narrow { vec2(40.0, 40.0) } else { vec2(22.0, 20.0) }, Sense::click());
                         if on {
                             ui.painter().rect_filled(r, 3.0, t.checked);
                         } else if resp.hovered() {
                             ui.painter().rect_filled(r, 3.0, t.hover);
                         }
-                        icons::paint(ui.painter(), r.shrink(3.0), icon, t.icon, t.accent);
+                        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 14.0)), icon, t.icon, t.accent);
                         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
                         if resp.on_hover_text(name).clicked() {
                             let _ = app.run(id, json!({}));
                         }
                     }
                     ui.add_space(8.0);
+                    // The switch to the phone layout (owner 2026-11-30), where the extension offers it.
+                    crate::office_overlay::phone_switch(ui);
+                    if narrow {
+                        ui.ctx().data_mut(|d| d.insert_temp(right_id, ui.min_rect().width()));
+                        return;
+                    }
                     let focus = tl!("Focus");
                     let focus_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(focus.to_string(), regular(11.5), t.text_dim).size().x);
                     let (r, resp) = ui.allocate_exact_size(vec2((focus_w + 26.0).max(56.0), 20.0), Sense::click());
@@ -604,6 +623,7 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                     if resp.clicked() {
                         let _ = app.run("view.focus", json!({}));
                     }
+                    ui.ctx().data_mut(|d| d.insert_temp(right_id, ui.min_rect().width()));
                 });
             });
         });

@@ -505,19 +505,32 @@ pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 ui.add_space(6.0);
                 ui.painter().vline(ui.cursor().left(), ui.max_rect().y_range().shrink(12.0), Stroke::new(1.0, t.divider));
                 ui.add_space(10.0);
-                for (mode, label) in
-                    [(Mode::AllTools, "All tools"), (Mode::Read, "Read"), (Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")]
-                {
-                    if widgets::mode_tab(ui, tl!(label), app.mode == mode).clicked() {
-                        app.switch_mode(mode, true);
-                    }
-                }
+                // A narrow window (a phone in the desktop UI, pdfcraft/0132): the mode tabs scroll beside Save and Search.
+                let narrow = crate::office_overlay::narrow(ui.ctx());
+                let tab_width = if narrow { (ui.available_width() - 80.0).max(60.0) } else { f32::INFINITY };
+                egui::ScrollArea::horizontal()
+                    .max_width(tab_width)
+                    .auto_shrink([true, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        for (mode, label) in [
+                            (Mode::AllTools, "All tools"),
+                            (Mode::Read, "Read"),
+                            (Mode::Edit, "Edit"),
+                            (Mode::Convert, "Convert"),
+                            (Mode::Sign, "E-Sign"),
+                        ] {
+                            if widgets::mode_tab(ui, tl!(label), app.mode == mode).clicked() {
+                                app.switch_mode(mode, true);
+                            }
+                        }
+                    });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let has_doc = app.active.is_some();
                     ui.add_enabled_ui(has_doc, |ui| {
                         let tip = crate::commands::command_tip(ui.ctx(), tl!("Print ({key})"), "print.dialog");
-                        if icons::button(ui, "printer", 32.0, false, &tip).clicked() {
+                        if !narrow && icons::button(ui, "printer", 32.0, false, &tip).clicked() {
                             app.run_command("print.dialog");
                         }
                         let tip = crate::commands::command_tip(ui.ctx(), tl!("Save ({key})"), "file.save");
@@ -525,12 +538,16 @@ pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                             app.run_command("file.save");
                         }
                         let tip = crate::commands::command_tip(ui.ctx(), tl!("Document properties ({key})"), "file.properties");
-                        if icons::button(ui, "info", 32.0, false, &tip).clicked() {
+                        if !narrow && icons::button(ui, "info", 32.0, false, &tip).clicked() {
                             app.dialog = Some(Dialog::Properties(PropsTab::Description));
                         }
                     });
                     ui.add_space(8.0);
-                    if widgets::search_box(ui, tl!("Find tools and commands"), 260.0).clicked() {
+                    if narrow {
+                        if icons::button(ui, "search", 32.0, false, tl!("Find tools and commands")).clicked() {
+                            app.palette_open = true;
+                        }
+                    } else if widgets::search_box(ui, tl!("Find tools and commands"), 260.0).clicked() {
                         app.palette_open = true;
                     }
                 });

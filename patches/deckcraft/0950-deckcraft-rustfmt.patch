@@ -1,24 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: x <a@b>
-Date: Sun, 1 Nov 2026 12:00:00 +0500
+Date: Mon, 30 Nov 2026 12:00:00 +0500
 Subject: [PATCH] deckcraft: rustfmt the files patches added after the first rustfmt pass
 
 rustfmt --edition 2024 over the .rs files the queue touches, so cargo fmt --all --check is clean in CI lint. No behaviour change.
 Last patch of the queue: regenerate it on every sync and after a new patch leaves a file unformatted.
 ---
- crates/engine/src/cmd/file.rs   |  5 ++++-
- crates/engine/src/tests.rs      |  4 +++-
+ crates/engine/src/cmd/file.rs   | 5 ++++-
+ crates/engine/src/tests.rs      | 4 +++-
  crates/ui-egui/src/backstage.rs | 12 +++++++++---
  crates/ui-egui/src/dialogs.rs   | 11 ++++++++---
- crates/ui-egui/src/menus.rs     |  7 ++++++-
+ crates/ui-egui/src/menus.rs     | 7 ++++++-
  crates/ui-egui/src/panes.rs     | 15 ++++++++++++---
  crates/ui-egui/src/ribbon.rs    | 18 ++++++++++++++----
- crates/ui-egui/src/selpane.rs   |  5 ++++-
- crates/ui-egui/src/sorter.rs    |  5 ++++-
+ crates/ui-egui/src/selpane.rs   | 5 ++++-
+ crates/ui-egui/src/sorter.rs    | 5 ++++-
  9 files changed, 64 insertions(+), 18 deletions(-)
 
 diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
-index 8dc2148..81eb893 100644
+index 8dc2148f..81eb8938 100644
 --- a/crates/engine/src/cmd/file.rs
 +++ b/crates/engine/src/cmd/file.rs
 @@ -171,7 +171,10 @@ pub fn open_checked(name: &str, bytes: &[u8]) -> Result<(Presentation, Damage)>
@@ -34,7 +34,7 @@ index 8dc2148..81eb893 100644
      if empty {
          for m in &mut p.masters {
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index d903967..4437dde 100644
+index 30d4d506..6bf2b82c 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
 @@ -4082,7 +4082,9 @@ fn an_empty_deck_opens_in_times_new_roman_and_one_with_text_keeps_its_font() {
@@ -49,7 +49,7 @@ index d903967..4437dde 100644
      assert!(fonts(&opened).iter().all(|f| f.0 == "Times New Roman" && f.1 == "Times New Roman"), "{:?}", fonts(&opened));
  
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
-index 2499bf1..9c7d4cb 100644
+index 2499bf19..9c7d4cbf 100644
 --- a/crates/ui-egui/src/backstage.rs
 +++ b/crates/ui-egui/src/backstage.rs
 @@ -780,7 +780,10 @@ fn open_page(app: &mut SlideApp, ui: &mut Ui, bs: &mut Backstage) {
@@ -86,7 +86,7 @@ index 2499bf1..9c7d4cb 100644
                      // Typing a range picks Custom Range, as in PowerPoint.
                      bs.print_scope = if bs.print_range.trim().is_empty() { PrintScope::All } else { PrintScope::Custom };
 diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
-index 61c694e..2b0f001 100644
+index 61c694e3..2b0f0016 100644
 --- a/crates/ui-egui/src/dialogs.rs
 +++ b/crates/ui-egui/src/dialogs.rs
 @@ -1222,7 +1222,9 @@ fn body(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
@@ -122,7 +122,7 @@ index 61c694e..2b0f001 100644
                                      let all = ui.input(|i| i.modifiers.shift);
                                      if item.get("notes").and_then(Value::as_bool).unwrap_or(false) {
 diff --git a/crates/ui-egui/src/menus.rs b/crates/ui-egui/src/menus.rs
-index 636c2a5..ee2da1b 100644
+index 636c2a53..ee2da1be 100644
 --- a/crates/ui-egui/src/menus.rs
 +++ b/crates/ui-egui/src/menus.rs
 @@ -111,7 +111,12 @@ pub fn palette(app: &mut SlideApp, ctx: &egui::Context) {
@@ -140,7 +140,7 @@ index 636c2a5..ee2da1b 100644
              let q = query.to_lowercase();
              let items = palette_items(&app.session, &q);
 diff --git a/crates/ui-egui/src/panes.rs b/crates/ui-egui/src/panes.rs
-index 772668e..a0dbc70 100644
+index 772668ea..a0dbc70d 100644
 --- a/crates/ui-egui/src/panes.rs
 +++ b/crates/ui-egui/src/panes.rs
 @@ -1028,7 +1028,9 @@ fn animation(app: &mut SlideApp, ui: &mut Ui) {
@@ -180,10 +180,10 @@ index 772668e..a0dbc70 100644
                      focus_comment(app, slide, index);
                      run(app, "comment.reply", json!({"index": index, "text": txt}));
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index 44a4dd0..d0d9430 100644
+index 4071f457..30b4161e 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -364,7 +364,8 @@ fn clipboard_group(app: &mut SlideApp, ui: &mut Ui) {
+@@ -375,7 +375,8 @@ fn clipboard_group(app: &mut SlideApp, ui: &mut Ui) {
              small(app, ui, Icon::Copy, "Copy", "edit.copy", json!({}));
              let on = app.session.painter.is_some();
              let en = enabled(app, "format.painter");
@@ -193,7 +193,7 @@ index 44a4dd0..d0d9430 100644
              if r.double_clicked() {
                  run(app, "format.painter", json!({"sticky": true}));
              } else if r.clicked() {
-@@ -585,7 +586,11 @@ fn font_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+@@ -596,7 +597,11 @@ fn font_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
                          run(app, "format.color", json!({"color": cref_param(&c)}));
                      }
                  });
@@ -206,7 +206,7 @@ index 44a4dd0..d0d9430 100644
                      run(app, "format.fontDialog", json!({}));
                  }
              });
-@@ -814,7 +819,11 @@ fn paragraph_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
+@@ -825,7 +830,11 @@ fn paragraph_group(app: &mut SlideApp, ui: &mut Ui, st: &Value) {
                  });
                  let r = icon_toggle(ui, Icon::SmartArt, "Convert to SmartArt", enabled(app, "smartArt.fromText"), false);
                  egui::Popup::menu(&r).show(|ui| smartart_gallery(app, ui, "smartArt.fromText", json!({}), "", "", "", None));
@@ -219,7 +219,7 @@ index 44a4dd0..d0d9430 100644
                      run(app, "format.paragraphDialog", json!({}));
                  }
              });
-@@ -3117,7 +3126,8 @@ fn smartart_design(app: &mut SlideApp, ui: &mut Ui) {
+@@ -3128,7 +3137,8 @@ fn smartart_design(app: &mut SlideApp, ui: &mut Ui) {
      };
      let at = row.min(n.saturating_sub(1));
      group(ui, |ui| {
@@ -230,7 +230,7 @@ index 44a4dd0..d0d9430 100644
          }
          rows(ui, |ui| {
 diff --git a/crates/ui-egui/src/selpane.rs b/crates/ui-egui/src/selpane.rs
-index 97e0a11..d3f79e6 100644
+index 97e0a116..d3f79e60 100644
 --- a/crates/ui-egui/src/selpane.rs
 +++ b/crates/ui-egui/src/selpane.rs
 @@ -189,7 +189,10 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
@@ -246,7 +246,7 @@ index 97e0a11..d3f79e6 100644
                  out.request_focus();
                  if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
 diff --git a/crates/ui-egui/src/sorter.rs b/crates/ui-egui/src/sorter.rs
-index 6ad40d8..f30538f 100644
+index 6ad40d86..f30538fe 100644
 --- a/crates/ui-egui/src/sorter.rs
 +++ b/crates/ui-egui/src/sorter.rs
 @@ -96,7 +96,10 @@ fn section_header(app: &mut SlideApp, ui: &mut Ui, h: &Header<'_>) -> Rect {

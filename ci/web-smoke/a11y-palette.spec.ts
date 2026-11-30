@@ -105,11 +105,26 @@ for (const lang of ['uz-Latn', 'uz-Cyrl', 'ru']) {
   });
 }
 
+// Owner 2026-11-30: a phone gets the desktop UI; the phone layout only when the user picks it (the editor keeps the choice per device).
+test.describe('desktop UI 360x800, touch', () => {
+  test.use({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+  test('shell: no phone layout by default, the bar is one compact row, no sideways scroll', async ({ page }) => {
+    await openDocs(page);
+    await page.waitForTimeout(3000);
+    await expect(page.locator('#editor')).not.toHaveClass(/phone/);
+    const bar = (await page.locator('#editor > .bar').boundingBox())!;
+    expect(bar.height).toBeLessThanOrEqual(56);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+});
+
 // F7 (docs/phase6/a11y-palette.md): on the phone layout the shell bar is visually hidden but stays in the accessibility tree, so a touch or
-// screen-reader user reaches "Home" and "Commands" by swipe (Tab here), opens the palette, and F6 has a target.
+// screen-reader user reaches "Home" and "Commands" by swipe (Tab here), opens the palette, and F6 has a target. Since 2026-11-30 the phone layout
+// is the user's choice: the test makes it as the editor keeps it (local storage, wordcraft/0190).
 test.describe('phone layout 360x800, touch', () => {
   test.use({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
   test('shell: the palette is reachable by name, opens, and F6 lands on Home', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('docs-office.phone', 'on'));
     await openDocs(page);
     await expect(page.locator('#editor')).toHaveClass(/phone/, { timeout: 60_000 });
     const button = page.getByRole('button', { name: I18N.en['pal.open'] });

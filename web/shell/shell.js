@@ -25,7 +25,8 @@
   const fail = (msg) => { const e = $('error'); e.textContent = msg; e.hidden = !msg; if (msg) $('ed-status').textContent = msg; bars(); };
   // Docs on a phone draws its own top row (Back, name, Undo, Redo, More): while it says so (<prefix>:phone) the shell's header is hidden, so there is one bar.
   // An error shows the header again, it is the only place the message is.
-  const bars = () => { const f = S.current && S.frames[S.current.id]; $('editor').classList.toggle('phone', !!(f && f.phone) && !$('error').textContent); };
+  // The desktop UI (the default since 2026-11-30) keeps Chrome's keyboard default; only the phone layout, which the user picks, takes the resize (see `viewport`).
+  const bars = () => { const f = S.current && S.frames[S.current.id]; $('editor').classList.toggle('phone', !!(f && f.phone) && !$('error').textContent); viewport(!!(f && f.phone)); };
 
   // A short message at the bottom while the header (and its status line) is hidden on a phone; the live region stays in the page, its text changes.
   let toastTimer;
@@ -125,8 +126,8 @@
   };
   const saved = (f, name) => { if (f.auto && name.split('.').pop() === f.auto.name.split('.').pop()) { f.auto = null; recDrop(f.app.id); } };
   const revive = (f) => { f.lost = false; f.ready = false; f.phone = false; fail(''); f.pending = { ...f.auto, bytes: f.auto.bytes.slice(0), dirty: true }; f.rec = f.auto.name; f.el.contentWindow.location.reload(); };
-  // Docs has a phone layout whose bottom toolbar must stay above the soft keyboard (PLAN phase 6 section 5.1/6, docs/phase6/phone-layout.md): the keyboard then
-  // shrinks the layout viewport. The other editors keep Chrome's default (their desktop chrome would be squeezed to a sliver).
+  // Docs' phone layout (only when the user picks it, 2026-11-30) has a bottom toolbar that must stay above the soft keyboard (PLAN phase 6 section 5.1/6,
+  // docs/phase6/phone-layout.md): the keyboard then shrinks the layout viewport. The desktop UI of every editor keeps Chrome's default (WP7, docs/phase6/keyboard.md).
   const viewport = (on) => { const m = document.querySelector('meta[name=viewport]'); if (m) m.content = 'width=device-width, initial-scale=1' + (on ? ', interactive-widget=resizes-content' : ''); };
   function show(a, file) {
     fail('');
@@ -134,7 +135,8 @@
     // a file replaces the document in the editor; a second New starts from the editor's own blank page
     if (f && (f.dirty || f.rec) && !confirm(t('ed.dirty'))) return;   // f.rec: a recovered copy is on its way in
     if (f && f.auto) { f.auto = null; recDrop(a.id); }   // the unsaved work is discarded
-    if (f && !file && f.ready) { f.ready = false; f.dirty = false; f.phone = false; f.el.contentWindow.location.reload(); }
+    // a file over unsaved work the user just chose to leave: start the editor clean too, else it asks "Save changes?" again under the cover (2026-11-30)
+    if (f && (!file || f.dirty) && f.ready) { f.ready = false; f.dirty = false; f.phone = false; f.el.contentWindow.location.reload(); }
     f = frameOf(a);
     f.opening = file && SAYS_OPENED.includes(a.id) ? file.name : '';
     if (file) {
@@ -148,7 +150,7 @@
     cover();
     pal.button.hidden = !CMD_APPS.includes(a.id);
     $('home').hidden = true; $('editor').hidden = false; document.title = appName(a);
-    viewport(a.id === 'docs'); bars();
+    bars();
     $('back').focus(); // the focused card is hidden now: keep the keyboard user's place, one Tab from the editor
   }
   function home() {

@@ -40,6 +40,18 @@ input[type=search], select { font: inherit; padding: 6px 8px; border: 1px solid 
 /* the phone has no header, so no status line: "Saved" shows here for a moment, above the editor's 48 dp bottom toolbar */
 #toast { position: fixed; left: 0; right: 0; bottom: 72px; margin: 0 auto; width: max-content; max-width: calc(100% - 32px); padding: 8px 16px; border-radius: 20px; background: var(--fg); color: var(--bg); font-size: .9rem; opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 2; }
 #toast.on { opacity: 1; }
+/* a phone in the desktop UI (owner 2026-11-30), portrait or landscape: one compact row over the editor, the name cut with an ellipsis, Home still a 40 px target */
+@media (max-width: 640px), (max-height: 500px) {
+  #editor > .bar { flex-wrap: nowrap; gap: 8px; padding: 4px 8px; }
+  #editor > .bar #back { padding: 6px 12px; min-height: 40px; flex: 0 0 auto; }
+  #ed-title, #ed-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #ed-title { flex: 0 1 auto; font-size: .95rem; }
+  #ed-status { flex: 1 1 0; }
+  /* the cover already says "Opening <name>…" in the middle: the header line stays for screen readers only */
+  #editor:has(#ed-cover:not([hidden])) #ed-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* Home: two cards a row, so Open a file and Recent are not four screens down */
+  .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+}
 #frames { flex: 1 1 auto; position: relative; }
 #frames iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--card); }
 #frames iframe[hidden] { display: none; }

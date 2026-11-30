@@ -2,8 +2,8 @@ import { test, expect, chromium, type Browser, type Page, type Frame } from '@pl
 
 // WP17 mobile embed (owner, 2026-11-30): the generic host (generic-host/host.mjs) on a phone-sized touch viewport against a fresh docker run
 // of the document server (packaging/docserver/rehearse-generic.sh with CONFIG=playwright.mobile-embed.config.ts). Checks the two things
-// the wrapper does for mobile apps: (1) the DocsAPI `type: "mobile"` asks Docs for its phone layout, signed or not, and changes nothing
-// else; (2) an export from the editor reaches the host as a link (onRequestSaveAs, onDownloadAs, else a plain download), never as a
+// the wrapper does for mobile apps: (1) the DocsAPI `type: "mobile"` gets the desktop UI like any other type (owner 2026-11-30: the phone
+// layout only when the user picks it; until then this spec asserted `phone=on` and the phone layout), signed or not, and changes nothing else; (2) an export from the editor reaches the host as a link (onRequestSaveAs, onDownloadAs, else a plain download), never as a
 // save and never as a blob: link (which a WebView drops). The Android WebView run of the same is ci/mobile-host/run.mjs.
 const HOST = process.env.HOST_URL ?? 'http://localhost:3000';
 const PAGE_HOST = process.env.PAGE_HOST_URL ?? HOST;
@@ -43,16 +43,17 @@ async function open(query: string) {
 }
 const phoneOf = (wrapper: Frame) => wrapper.evaluate(() => (window as any).__phone ?? null);
 
-for (const [label, query, forced] of [
-  ['signed type:"mobile"', 'type=mobile', true],
-  ['unsigned type:"mobile" set by the page', 'utype=mobile', true],
-  ['no type (decided by width and pointer)', '', false],
+for (const [label, query] of [
+  ['signed type:"mobile"', 'type=mobile'],
+  ['unsigned type:"mobile" set by the page', 'utype=mobile'],
+  ['no type', ''],
 ] as const) {
-  test(`docx ${label}: ${forced ? 'phone=on is asked for' : 'no phone parameter'}, the phone layout shows`, async () => {
+  test(`docx ${label}: no phone parameter, the desktop UI shows on a 412 px touch viewport`, async () => {
     const { page, errors, editor, wrapper } = await open(`doc=sample.docx&${query}`);
-    expect(new URL(editor.url()).searchParams.get('phone')).toBe(forced ? 'on' : null);
-    // a 412 px touch viewport gets the phone layout either way; `type` only forces it (a tablet, a wide WebView)
-    await expect.poll(() => phoneOf(wrapper), { timeout: 30_000 }).toBe(true);
+    expect(new URL(editor.url()).searchParams.get('phone')).toBe(null);
+    // the editor reports the phone layout only when it turns on (wordcraft:phone); give it the time it took to turn on before 2026-11-30
+    await page.waitForTimeout(5000);
+    expect(await phoneOf(wrapper)).not.toBe(true);
     await page.screenshot({ path: `${process.env.SHOTS ?? 'test-results'}/mobile-embed-${query || 'auto'}.png` });
     expect(errors).toEqual([]);
     await page.evaluate(() => (window as any).__editor.close());
@@ -63,7 +64,7 @@ for (const [label, query, forced] of [
 
 test('type:"mobile" changes no right: a view config stays view-only', async () => {
   const { page, editor } = await open('doc=sample.docx&mode=view&type=mobile');
-  expect(new URL(editor.url()).searchParams.get('phone')).toBe('on');
+  expect(new URL(editor.url()).searchParams.get('phone')).toBe(null);
   const before = (await state()).received.length;
   // a view session refuses saves on the server whatever the page does
   await editor.locator('canvas').first().tap({ position: { x: 200, y: 400 } });

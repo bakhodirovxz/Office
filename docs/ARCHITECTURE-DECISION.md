@@ -829,6 +829,13 @@ Other risks tracked but outside the top 12:
   the HRM mobile app included, is not changed for us, so the HRM app keeps its mobile behaviour (view only) and WP9 is cancelled;
   "HRM links" in our app = files from the device and the share sheet. O9: (b) now for Docs (palette + keyboard exit), (c) in the
   user docs, (a) as an upstream egui issue later. O10: APK by sideload or MDM to IT staff only, no store listing in Phase 6.
+- **No phone layout: the desktop UI on phones too (owner, 2026-11-30, after a real-phone test of the APK).** "Adding a phone mode is not
+  needed; let it work in the computer version: the phone version is confusing and uncomfortable, the computer version is familiar to
+  everyone." Refined the same day: "or the desktop mode by default, and switch to the phone mode with one button". So every phone
+  (our app, browsers, integrator WebViews, DocsAPI `type:"mobile"` included) gets the desktop UI made to work on a narrow touch screen;
+  the Docs phone layout stays only as the user's choice (a labelled Phone button in the status bar, a labelled Desktop button back, kept
+  per device). Supersedes the phone-layout trigger D5 and the default of WP6 (docs/phase6/PLAN.md WP18); the touch features that are not
+  layout (handles, long press, keyboard and IME fixes, pinch, table pan) stay.
 
 ## Sources
 

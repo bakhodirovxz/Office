@@ -1,27 +1,26 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: office <office@localhost>
-Date: Tue, 3 Nov 2026 12:00:00 +0500
+Date: Mon, 30 Nov 2026 12:00:00 +0500
 Subject: [PATCH] wordcraft: rustfmt the files the patch queue touches
  (mechanical formatting, regenerate on every sync)
 
 rustfmt --edition 2024 over every .rs file touched by the queue, so cargo fmt --all --check is clean in CI lint. No behaviour change.
 Always the last patch of the queue: scripts/sync-upstream.sh regenerates it (--fmt, or implied when the queue has one), never rebases it.
 ---
- apps/wordcraft-web/src/web.rs        |  6 +++-
- apps/wordcraft-web/src/web/host.rs   | 13 +++++++--
- crates/layout/src/lib.rs             |  8 +++++-
- crates/ui-egui/src/backstage.rs      | 53 ++++++++++++++++--------------------
- crates/ui-egui/src/canvas.rs         |  4 ++-
- crates/ui-egui/src/office_overlay.rs |  4 ++-
- crates/ui-egui/src/touch_select.rs   | 10 +++++--
- 7 files changed, 59 insertions(+), 39 deletions(-)
+ apps/wordcraft-web/src/web.rs        | 6 +++++-
+ apps/wordcraft-web/src/web/host.rs   | 13 ++++++++++---
+ crates/layout/src/lib.rs             | 8 +++++++-
+ crates/ui-egui/src/canvas.rs         | 4 +++-
+ crates/ui-egui/src/office_overlay.rs | 4 +++-
+ crates/ui-egui/src/touch_select.rs   | 10 ++++++++--
+ 6 files changed, 36 insertions(+), 9 deletions(-)
 
 diff --git a/apps/wordcraft-web/src/web.rs b/apps/wordcraft-web/src/web.rs
-index 77f1f69..99ef5ff 100644
+index 4bad95f4..5168a2b7 100644
 --- a/apps/wordcraft-web/src/web.rs
 +++ b/apps/wordcraft-web/src/web.rs
-@@ -87,7 +87,11 @@ pub fn start() {
-                     // The phone layout (patches/wordcraft/0140): `?phone=on` or `=off` forces it, else a narrow window with a finger gets it.
+@@ -90,7 +90,11 @@ pub fn start() {
+                     // The phone layout (patches/wordcraft/0140): only when the user picks it or `?phone=on` asks for it (0190); the desktop UI otherwise.
                      #[cfg(feature = "office-ext")]
                      {
 -                        wordcraft_ui_egui::office_overlay::set_phone(docs_office::phone::active, docs_office::phone::chrome, docs_office::phone::reading);
@@ -34,7 +33,7 @@ index 77f1f69..99ef5ff 100644
                          docs_office::phone::set_keyboard(toggle_keyboard);
                          // egui's point need not be a CSS px (device pixel ratio, zoom factor), so the layout sizes itself in dp from this.
 diff --git a/apps/wordcraft-web/src/web/host.rs b/apps/wordcraft-web/src/web/host.rs
-index 1928e0b..1a4d528 100644
+index 5b22d869..3558155e 100644
 --- a/apps/wordcraft-web/src/web/host.rs
 +++ b/apps/wordcraft-web/src/web/host.rs
 @@ -154,8 +154,10 @@ impl Bridge {
@@ -50,7 +49,7 @@ index 1928e0b..1a4d528 100644
          }));
          // Keep the hook the web shell installed (the leave-page guard reads it).
          let bridge = self.clone();
-@@ -415,7 +417,12 @@ impl Bridge {
+@@ -422,7 +424,12 @@ impl Bridge {
                  Some("wordcraft:commands") => bridge.list_requested.set(true),
                  Some("wordcraft:run") => bridge.runs.borrow_mut().extend(string(&data, "id")),
                  Some("wordcraft:focus") => {
@@ -65,7 +64,7 @@ index 1928e0b..1a4d528 100644
                      }
                  }
 diff --git a/crates/layout/src/lib.rs b/crates/layout/src/lib.rs
-index 1a880a3..7df43b1 100644
+index a4358636..4d3c4989 100644
 --- a/crates/layout/src/lib.rs
 +++ b/crates/layout/src/lib.rs
 @@ -2219,7 +2219,13 @@ pub fn warm(doc: &Document, cache: &mut LayoutCache, opts: &LayoutOptions, w: &m
@@ -83,83 +82,11 @@ index 1a880a3..7df43b1 100644
      let env = env_hash(doc, opts);
      if env != cache.env {
          cache.paras.clear();
-diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
-index 6399175..ac03a3f 100644
---- a/crates/ui-egui/src/backstage.rs
-+++ b/crates/ui-egui/src/backstage.rs
-@@ -41,12 +41,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
-         .exact_size(200.0)
-         // Fixed width, as in Word: without this egui shows a resize handle that does nothing (#502).
-         .resizable(false)
--        .frame(egui::Frame::NONE.fill(APP_COLOR).inner_margin(egui::Margin {
--            left: 0,
--            right: 0,
--            top: if mac { 0 } else { 12 },
--            bottom: 12,
--        }))
-+        .frame(egui::Frame::NONE.fill(APP_COLOR).inner_margin(egui::Margin { left: 0, right: 0, top: if mac { 0 } else { 12 }, bottom: 12 }))
-         .show(ui, |ui| {
-             let back = if mac {
-                 // macOS (#222): the Backstage covers the title bar, so its top band is the title
-@@ -148,31 +143,29 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
-                 }
-             });
-         });
--    egui::CentralPanel::default()
--        .frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin::symmetric(40, 30)))
--        .show(ui, |ui| {
--            // A page the host withholds (Save As, Print, Export) falls back to Home.
--            if app.blocked(&format!("backstage.{}", app.ui.backstage_page)) {
--                app.ui.backstage_page = "home".into();
--            }
--            // The Print page fills the pane and scrolls its settings and its preview itself (#1156).
--            if app.ui.backstage_page == "print" {
--                heading(ui, "Print");
--                crate::print_page::show(app, ui);
--                return;
--            }
--            egui::ScrollArea::vertical().show(ui, |ui| match app.ui.backstage_page.as_str() {
--                "home" => home_page(app, ui),
--                "new" => new_page(app, ui),
--                "open" => open_page(app, ui),
--                "saveAs" => save_as_page(app, ui),
--                "info" => info_page(app, ui),
--                "recover" => recovery_page(app, ui),
--                "export" => export_page(app, ui),
--                "options" => crate::options::page(app, ui),
--                _ => home_page(app, ui),
--            });
-+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin::symmetric(40, 30))).show(ui, |ui| {
-+        // A page the host withholds (Save As, Print, Export) falls back to Home.
-+        if app.blocked(&format!("backstage.{}", app.ui.backstage_page)) {
-+            app.ui.backstage_page = "home".into();
-+        }
-+        // The Print page fills the pane and scrolls its settings and its preview itself (#1156).
-+        if app.ui.backstage_page == "print" {
-+            heading(ui, "Print");
-+            crate::print_page::show(app, ui);
-+            return;
-+        }
-+        egui::ScrollArea::vertical().show(ui, |ui| match app.ui.backstage_page.as_str() {
-+            "home" => home_page(app, ui),
-+            "new" => new_page(app, ui),
-+            "open" => open_page(app, ui),
-+            "saveAs" => save_as_page(app, ui),
-+            "info" => info_page(app, ui),
-+            "recover" => recovery_page(app, ui),
-+            "export" => export_page(app, ui),
-+            "options" => crate::options::page(app, ui),
-+            _ => home_page(app, ui),
-         });
-+    });
- }
- 
- /// Recovery is a separate copy. Leaving this page never discards it. Same cards as the Document Recovery pane.
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index 599888c..f55fcaa 100644
+index 2d2612d5..6c47d625 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
-@@ -1634,7 +1634,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+@@ -1662,7 +1662,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
      let pointer_click = resp.clicked_by(egui::PointerButton::Primary);
      let accesskit_click = resp.clicked() && !pointer_click && !keyboard_click;
      // A finger scrolling the page doesn't take the keyboard (that would raise the soft one).
@@ -171,10 +98,10 @@ index 599888c..f55fcaa 100644
      if focus_click || (app.canvas.want_focus && !resp.has_focus()) {
          resp.request_focus();
 diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
-index 058851c..5bf53ae 100644
+index a7d827e4..2aeec354 100644
 --- a/crates/ui-egui/src/office_overlay.rs
 +++ b/crates/ui-egui/src/office_overlay.rs
-@@ -253,7 +253,9 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
+@@ -306,7 +306,9 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
      // The Edit button floats over the page: the extension leaves its rectangle in the context.
      let extra = ctx.data(|d| d.get_temp::<Option<egui::Rect>>(egui::Id::new("docs-office-phone-extra"))).flatten();
      let (pressed_on_bar, active) = ui.input(|i| {
@@ -186,7 +113,7 @@ index 058851c..5bf53ae 100644
      });
      let before = CHROME_DOWN.load(std::sync::atomic::Ordering::Relaxed);
 diff --git a/crates/ui-egui/src/touch_select.rs b/crates/ui-egui/src/touch_select.rs
-index 44a463f..37396ee 100644
+index 4c83aef5..a7a2829b 100644
 --- a/crates/ui-egui/src/touch_select.rs
 +++ b/crates/ui-egui/src/touch_select.rs
 @@ -8,8 +8,8 @@
@@ -199,7 +126,7 @@ index 44a463f..37396ee 100644
  use wordcraft_doc::Pos;
  use wordcraft_engine::Selection;
  use wordcraft_layout::DocLayout;
-@@ -390,7 +390,13 @@ mod tests {
+@@ -432,7 +432,13 @@ mod tests {
  
          // The mouse: a right-click opens the menu and no handles are drawn.
          let m = pos2(at.x + 5.0, at.y);

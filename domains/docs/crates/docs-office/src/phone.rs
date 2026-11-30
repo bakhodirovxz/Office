@@ -47,10 +47,42 @@ pub fn set_coarse_pointer(coarse: bool) {
     COARSE.store(u8::from(coarse), Ordering::SeqCst);
 }
 
-/// The rule (D5), pure: forced on or off, else a finger as the last pointer and a narrow window or a small screen (its short side, so a phone
-/// turned to landscape keeps the phone layout; `short_side` is `f32::INFINITY` where the page cannot say, which leaves the window width alone).
+/// Whether the layout picks itself by the window and the finger (D5). Off since the owner's decision of 2026-11-30 ("the desktop UI on phones
+/// too", docs/phase6/PLAN.md): the desktop UI is the default everywhere and the phone layout is the user's choice (`choose`, kept per device) or
+/// `?phone=on`. The automatic rule is kept below should that decision change.
+const AUTO: bool = false;
+
+/// The rule, pure: forced on or off (the user's choice or `?phone=`), else the desktop layout; with `AUTO` (D5) a finger as the last pointer and a narrow
+/// window or a small screen (its short side, so a phone turned to landscape keeps the phone layout; `short_side` is `f32::INFINITY` where the page cannot
+/// say, which leaves the window width alone).
 pub fn decide(force: Option<bool>, width: f32, short_side: f32, touched: bool) -> bool {
-    force.unwrap_or(touched && (width <= MAX_WIDTH || short_side <= MAX_WIDTH))
+    force.unwrap_or(AUTO && touched && (width <= MAX_WIDTH || short_side <= MAX_WIDTH))
+}
+
+static STORE: OnceLock<fn(bool)> = OnceLock::new();
+
+/// The web app keeps the user's choice of layout for this device (its local storage); read back at start into `set_force`.
+pub fn set_store(f: fn(bool)) {
+    let _ = STORE.set(f);
+}
+
+/// The user switched the layout (the status bar's Phone button, the phone row's Desktop button): from now on, and on this device next time.
+pub fn choose(on: bool) {
+    set_force(Some(on));
+    if let Some(f) = STORE.get() {
+        f(on);
+    }
+}
+
+/// The desktop UI offers the switch to the phone layout where a finger is the main pointer or the window is phone-narrow; a desktop with a
+/// mouse in a wide window is not offered it.
+pub fn offered(ctx: &Context) -> bool {
+    coarse() || ctx.content_rect().width() / dp(ctx) <= MAX_WIDTH
+}
+
+/// The device's main pointer is a finger (`(pointer: coarse)`).
+pub fn coarse() -> bool {
+    COARSE.load(Ordering::SeqCst) == 1
 }
 
 fn forced() -> Option<bool> {
@@ -428,8 +460,33 @@ pub fn rows(sheet: Sheet, tab: Tab) -> Rows {
     }
 }
 
-/// The pseudo command of the menu's "Desktop layout": turns the phone layout off for this run (`?phone=on` or a reload brings it back).
+/// The pseudo command of the menu's "Desktop layout": turns the phone layout off (`choose`), kept for this device.
 pub const DESKTOP: &str = "office.phoneOff";
+
+/// The phone row's button back to the desktop UI (its accessible name; the label under its icon is "Desktop").
+pub const SWITCH_TO_DESKTOP: &str = "Desktop layout";
+
+/// The desktop status bar's switch to the phone layout (owner 2026-11-30: the desktop UI by default, one labelled button to the phone layout):
+/// a phone glyph and "Phone", drawn by the app's status bar through `office_overlay::phone_switch` (wordcraft/0190) where it is `offered`.
+/// `ink` is the status bar's icon colour, its text colour and its hover fill. At least 40 dp wide and as tall as the bar gives it.
+pub fn switch_button(ui: &mut Ui, ink: &[Color32; 3], t: &dyn Fn(&str) -> String) {
+    if !offered(ui.ctx()) {
+        return;
+    }
+    let (label, name) = (t("Phone"), t("Phone layout"));
+    let font = FontId::proportional(12.0);
+    let w = ui.painter().layout_no_wrap(label.clone(), font.clone(), ink[1]).size().x;
+    let (r, resp) = ui.allocate_exact_size(vec2((w + 30.0).max(40.0), ui.available_height().max(20.0)), Sense::click());
+    if resp.hovered() || resp.is_pointer_button_down_on() {
+        ui.painter().rect_filled(r, 3.0, ink[2]);
+    }
+    glyph::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 13.0, r.center().y), vec2(16.0, 16.0)), "phoneLayout", ink[0]);
+    ui.painter().text(pos2(r.min.x + 24.0, r.center().y), Align2::LEFT_CENTER, label, font, ink[1]);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
+    if resp.on_hover_text(name.clone()).clicked() {
+        choose(true);
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------- keyboard
 
@@ -670,19 +727,29 @@ pub fn chrome(s: &mut Session, ui: &mut Ui, title: &str, c: &[Color32; color::CO
     let top = egui::Panel::top("phone_top").exact_size(row).frame(frame(c[color::BAR])).show(ui, |ui| {
         let full = ui.max_rect();
         let mut x = full.max.x;
-        let mut buttons = vec![("More", "more", true)];
+        // "Desktop" (owner 2026-11-30): the way back to the desktop UI is a labelled button on the row, not only a menu item.
+        let mut buttons = vec![("More", "more", true), (SWITCH_TO_DESKTOP, "desktopLayout", true)];
         if editing {
             buttons.extend([("Redo", "redo", enabled(s, "edit.redo")), ("Undo", "undo", enabled(s, "edit.undo"))]);
         }
         for (label, ic, on) in buttons {
-            x -= row;
-            let r = Rect::from_min_size(pos2(x, full.min.y), vec2(row, row));
+            let w = if label == SWITCH_TO_DESKTOP { row * 1.4 } else { row };
+            x -= w;
+            let r = Rect::from_min_size(pos2(x, full.min.y), vec2(w, row));
             let resp = target(ui, r, label);
             look.press(ui, r, &resp, open == Some(Sheet::Menu) && label == "More");
-            look.ic(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0) * dp), ic, if on { c[color::TEXT] } else { c[color::DIM].gamma_multiply(0.5) });
+            let tint = if on { c[color::TEXT] } else { c[color::DIM].gamma_multiply(0.5) };
+            if label == SWITCH_TO_DESKTOP {
+                look.stacked(ui, r, ic, &look.name("Desktop"), tint);
+                let name = look.name(label);
+                ui.interact(r, ui.id().with(label), Sense::click()).widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
+            } else {
+                look.ic(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0) * dp), ic, tint);
+            }
             if resp.clicked() && on {
                 match label {
                     "More" => open = if open == Some(Sheet::Menu) { None } else { Some(Sheet::Menu) },
+                    SWITCH_TO_DESKTOP => choose(false),
                     "Undo" => out.push(("edit.undo".into(), json!({}))),
                     _ => out.push(("edit.redo".into(), json!({}))),
                 }
@@ -809,7 +876,7 @@ pub fn chrome(s: &mut Session, ui: &mut Ui, title: &str, c: &[Color32; color::CO
                         }
                         if resp.clicked() && live && !size {
                             if it.cmd == DESKTOP {
-                                set_force(Some(false));
+                                choose(false);
                                 open = None;
                             } else if it.cmd == DONE {
                                 done = true;
