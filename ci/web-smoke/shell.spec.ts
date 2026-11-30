@@ -193,6 +193,36 @@ test('Docs on a phone: a file the editor refuses lifts the Opening cover and nam
   await ctx.close();
 });
 
+// A panic in the editor (wordcraft/0193) also lifts the cover and says what happened; the dead editor is replaced at the next open, and a
+// panic later on (no file opening) reads "The editor stopped working".
+test('Docs on a phone: an editor panic lifts the Opening cover with its message, the next open starts a fresh editor', async ({ browser }) => {
+  test.skip(!have('docs'), 'docs-web is not built');
+  const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, hasTouch: true, isMobile: true });
+  const page = await ctx.newPage();
+  await page.goto(base + '/');
+  await page.evaluate(() => localStorage.setItem('wordcraft.testPanic', 'open'));
+  const name = path.basename(DOCX);
+  await page.setInputFiles('#file', DOCX);
+  await expect(page.locator('#ed-cover')).toHaveText(txt('en', 'ed.opening').replace('{name}', name));
+  await expect(page.locator('#ed-cover')).toBeHidden({ timeout: 120_000 });
+  await expect(page.locator('#error')).toContainText(txt('en', 'err.open').replace('{name}', name).split('{error}')[0]);
+  await expect(page.locator('#error')).toContainText('test panic');
+  await page.evaluate(() => localStorage.removeItem('wordcraft.testPanic'));
+  await page.click('#back');
+  // another file: the same one again does not fire the input's change event
+  const next = path.join(path.dirname(DOCX), '04-tables.docx');
+  await page.setInputFiles('#file', next);
+  await expect(page.locator('#ed-title')).toHaveText(path.basename(next));
+  await expect(page.locator('#ed-cover')).toBeHidden({ timeout: 120_000 });
+  await expect(page.locator('#error')).toBeHidden();
+  await expect(page.locator('#frames iframe')).toHaveCount(1);
+  // a panic report while no file is opening
+  const frame = page.frames().find((f) => f.url().includes('/docs/'))!;
+  await frame.evaluate(() => parent.postMessage({ type: 'wordcraft:failed', error: 'panicked at x.rs:1:1', panic: true }, location.origin));
+  await expect(page.locator('#error')).toHaveText(txt('en', 'err.crash').replace('{error}', 'panicked at x.rs:1:1'));
+  await ctx.close();
+});
+
 test('Docs round trip: open a file from the shell, save it, find it in Recent, reopen it', async ({ page }) => {
   test.skip(!have('docs'), 'docs-web is not built');
   const w = watch(page);

@@ -99,6 +99,8 @@ pub struct Bridge {
     zoom_check: Rc<Cell<u8>>,
     /// The parent sent `wordcraft:open` and has had no `opened` or `failed` for it yet (wordcraft/0192).
     asked: Rc<Cell<bool>>,
+    /// The test seam of `sync` (wordcraft/0193): panic in the next frame.
+    test_panic: Rc<Cell<bool>>,
 }
 
 impl Bridge {
@@ -133,6 +135,7 @@ impl Bridge {
             name: Rc::new(RefCell::new(DEFAULT_NAME.to_string())),
             zoom_check: Rc::default(),
             asked: Rc::default(),
+            test_panic: Rc::default(),
         })
     }
 
@@ -184,9 +187,34 @@ impl Bridge {
         self.send(&[("type", "wordcraft:failed".into()), ("error", error.into())]);
     }
 
+    /// A panic ends the editor (wasm does not unwind): after the hooks before this one (eframe logs it and stops), the parent gets
+    /// `wordcraft:failed { error, panic: true }` with the message and where it happened (wordcraft/0193), so a host's "Opening" cover
+    /// does not wait for good and the user sees what to report. Call once, after `eframe::WebRunner::new` installed its handler.
+    pub fn report_panics(&self) {
+        // A panic hook must be `Send + Sync` (the bridge's `Rc`s are not): it finds the parent again and keeps only the origin.
+        static ORIGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if ORIGIN.set(self.origin.clone()).is_err() {
+            return;
+        }
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            let parent = web_sys::window().and_then(|w| w.parent().ok().flatten());
+            let report = message(&[("type", "wordcraft:failed".into()), ("error", info.to_string().into()), ("panic", true.into())]);
+            if let (Some(parent), Some(report), Some(origin)) = (parent, report, ORIGIN.get()) {
+                let _ = parent.post_message(&report, origin);
+            }
+        }));
+    }
+
     /// After each frame: run a save the parent asked for, and tell it when another document is
     /// shown (office overlay, wordcraft/0142: not while it is still being shaped, `warming`).
     pub fn sync(&self, ctx: &egui::Context, app: &mut WordApp, warming: bool) {
+        // Test seam (wordcraft/0193): `localStorage["wordcraft.testPanic"] = "open"` makes the next open the parent sends panic in this
+        // frame, the way a fault in the editor would; only a page of this origin can set it.
+        if self.test_panic.replace(false) {
+            test_panic();
+        }
         let id = app.session.document_id();
         // A recovered document is not the file on disk: it keeps its unsaved mark (wordcraft/0146). The open message is handled
         // between frames and the inbox is drained by this frame's logic, so a document other than the one last reported is it.
@@ -430,6 +458,8 @@ impl Bridge {
                     bridge.can_print.set(flag(&data, "canPrint"));
                     *bridge.name.borrow_mut() = name.clone();
                     bridge.asked.set(true);
+                    let storage = bridge.window.local_storage().ok().flatten();
+                    bridge.test_panic.set(storage.and_then(|s| s.get_item("wordcraft.testPanic").ok().flatten()).as_deref() == Some("open"));
                     inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
                 }
                 Some("wordcraft:requestSave") => bridge.save_requested.set(true),
@@ -460,6 +490,12 @@ impl Bridge {
     fn send(&self, fields: &[(&str, JsValue)]) -> bool {
         message(fields).is_some_and(|m| self.parent.post_message(&m, &self.origin).is_ok())
     }
+}
+
+/// The test seam's panic (see `Bridge::sync`).
+#[allow(clippy::panic)]
+fn test_panic() -> ! {
+    panic!("test panic (localStorage wordcraft.testPanic)")
 }
 
 fn message(fields: &[(&str, JsValue)]) -> Option<js_sys::Object> {

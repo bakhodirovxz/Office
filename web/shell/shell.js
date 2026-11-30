@@ -132,6 +132,8 @@
   function show(a, file) {
     fail('');
     let f = S.frames[a.id];
+    // an editor that panicked is dead (wordcraft/0193): the next open starts a fresh one
+    if (f && f.dead) { f.el.remove(); delete S.frames[a.id]; f = null; }
     // a file replaces the document in the editor; a second New starts from the editor's own blank page
     if (f && (f.dirty || f.rec) && !confirm(t('ed.dirty'))) return;   // f.rec: a recovered copy is on its way in
     if (f && f.auto) { f.auto = null; recDrop(a.id); }   // the unsaved work is discarded
@@ -174,7 +176,8 @@
       case 'phone': f.phone = !!d.on; bars(); break;
       case 'back': home(); break;
       // while a file is opening, the editor's failure is that file's (wordcraft/0192: a refused open is answered, not left under the cover)
-      case 'failed': fail(t(f.opening ? 'err.open' : 'err.failed', { name: f.opening, error: String(d.error) })); f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; break;
+      // a panic (wordcraft/0193, d.panic) stops the editor for good: its message is shown for the user to report
+      case 'failed': fail(t(f.opening ? 'err.open' : d.panic ? 'err.crash' : 'err.failed', { name: f.opening, error: String(d.error) })); f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; f.dead = !!d.panic; break;
       case 'autosave':   // after a lost WebGL context too: the page is reloaded with it (revive)
         if (!(d.bytes instanceof ArrayBuffer)) return;
         f.auto = { name: baseName(d.name), bytes: d.bytes }; recPut(f.app.id, f.auto);

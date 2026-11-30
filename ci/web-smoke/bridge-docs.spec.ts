@@ -440,3 +440,15 @@ test('17 an open over unsaved changes is answered with opened while the editor a
   await waitFor(page, 'wordcraft:opened', 1, 30_000);
   expect(await count(page, 'wordcraft:failed')).toBe(0);
 });
+
+test('18 a panic in the editor is answered with failed: the panic message and where it happened (wordcraft/0193)', async ({ page }) => {
+  page.removeAllListeners('pageerror');   // the panic is this test's point (beforeEach fails on page errors)
+  // the test seam: the next open the parent sends panics in that frame
+  await page.evaluate(() => localStorage.setItem('wordcraft.testPanic', 'open'));
+  await sendFile(page, NAME, Array.from(fs.readFileSync(DOCX)));
+  await waitFor(page, 'wordcraft:failed', 1, 30_000);
+  const error = (await msgs(page)).find((m) => m.type === 'wordcraft:failed').error as string;
+  expect(error).toContain('test panic');
+  expect(error).toMatch(/host\.rs:\d+:\d+/);
+  expect(await count(page, 'wordcraft:opened')).toBe(0);
+});

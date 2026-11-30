@@ -60,6 +60,10 @@ pub fn start() {
         }
         let app_bridge = bridge.clone();
         let runner = eframe::WebRunner::new();
+        // After eframe's own panic handler (wordcraft/0193): the parent hears of a panic too.
+        if let Some(bridge) = &bridge {
+            bridge.report_panics();
+        }
         let result = runner
             .start(
                 canvas,
