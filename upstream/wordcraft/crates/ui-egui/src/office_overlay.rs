@@ -227,11 +227,14 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
         if on {
             *zoom = Some((app.session.view.zoom, app.session.view.fit.clone()));
             let _ = app.session.run("view.zoom", &serde_json::json!({ "value": 100 }));
-        } else if let Some((z, fit)) = zoom.take() {
-            (app.session.view.zoom, app.session.view.fit) = (z, fit);
-        } else if narrow(ui.ctx()) {
-            // The phone layout was chosen before this page load: no desktop zoom to give back, so the narrow window's Text Width.
-            let _ = app.session.run("view.zoom", &serde_json::json!({ "value": "textWidth" }));
+        } else {
+            // A narrow window gets Text Width back when there is no fit mode to restore (the phone layout was chosen before this page load).
+            let saved = zoom.take();
+            if narrow(ui.ctx()) && saved.as_ref().is_none_or(|(_, fit)| fit.is_empty()) {
+                let _ = app.session.run("view.zoom", &serde_json::json!({ "value": "textWidth" }));
+            } else if let Some((z, fit)) = saved {
+                (app.session.view.zoom, app.session.view.fit) = (z, fit);
+            }
         }
         // The finger that pressed the switch lifts on the other layout (wordcraft/0191): it must not land on the page there (a caret, the focus,
         // the soft keyboard), so the page stands aside until it is up.

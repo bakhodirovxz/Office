@@ -15,8 +15,8 @@ Follow-ups to 0190 found on the emulator in the Android app (owner decision 2026
 ---
  apps/wordcraft-web/src/web/host.rs   |  5 +++++
  crates/ui-egui/src/canvas.rs         |  9 +++++++++
- crates/ui-egui/src/office_overlay.rs | 19 +++++++++++++++++++
- 3 files changed, 33 insertions(+)
+ crates/ui-egui/src/office_overlay.rs | 22 ++++++++++++++++++++++
+ 3 files changed, 36 insertions(+)
 
 diff --git a/apps/wordcraft-web/src/web/host.rs b/apps/wordcraft-web/src/web/host.rs
 index 7fd12e3..5b9112d 100644
@@ -55,7 +55,7 @@ index cfbdcea..a0f4777 100644
      let show_ruler = app.session.view.ruler
          && app.session.view.mode == wordcraft_layout::ViewMode::Print
 diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
-index eb69022..4b70372 100644
+index eb69022..4757368 100644
 --- a/crates/ui-egui/src/office_overlay.rs
 +++ b/crates/ui-egui/src/office_overlay.rs
 @@ -160,6 +160,8 @@ static CHROME_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
@@ -67,7 +67,7 @@ index eb69022..4b70372 100644
  
  pub fn set_phone(active: PhoneActive, chrome: PhoneChrome, reading: PhoneReading) {
      let _ = PHONE.set((active, chrome, reading));
-@@ -221,6 +223,21 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
+@@ -221,6 +223,24 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
              }
          };
          let _ = app.session.run(go, &serde_json::json!({}));
@@ -75,11 +75,14 @@ index eb69022..4b70372 100644
 +        if on {
 +            *zoom = Some((app.session.view.zoom, app.session.view.fit.clone()));
 +            let _ = app.session.run("view.zoom", &serde_json::json!({ "value": 100 }));
-+        } else if let Some((z, fit)) = zoom.take() {
-+            (app.session.view.zoom, app.session.view.fit) = (z, fit);
-+        } else if narrow(ui.ctx()) {
-+            // The phone layout was chosen before this page load: no desktop zoom to give back, so the narrow window's Text Width.
-+            let _ = app.session.run("view.zoom", &serde_json::json!({ "value": "textWidth" }));
++        } else {
++            // A narrow window gets Text Width back when there is no fit mode to restore (the phone layout was chosen before this page load).
++            let saved = zoom.take();
++            if narrow(ui.ctx()) && saved.as_ref().is_none_or(|(_, fit)| fit.is_empty()) {
++                let _ = app.session.run("view.zoom", &serde_json::json!({ "value": "textWidth" }));
++            } else if let Some((z, fit)) = saved {
++                (app.session.view.zoom, app.session.view.fit) = (z, fit);
++            }
 +        }
 +        // The finger that pressed the switch lifts on the other layout (wordcraft/0191): it must not land on the page there (a caret, the focus,
 +        // the soft keyboard), so the page stands aside until it is up.
@@ -89,7 +92,7 @@ index eb69022..4b70372 100644
      }
      // The soft keyboard opening shrinks the window (`interactive-widget=resizes-content`, the app's `adjustResize`): keep the caret's line in view
      // (PLAN 5.3), in the desktop UI too (wordcraft/0190).
-@@ -234,6 +251,8 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
+@@ -234,6 +254,8 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
      let fresh = PHONE_DOC.swap(app.session.document_id(), std::sync::atomic::Ordering::Relaxed) != app.session.document_id();
      if !on {
          PHONE_READING.store(false, std::sync::atomic::Ordering::Relaxed);
