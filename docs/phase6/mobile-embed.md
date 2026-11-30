@@ -81,6 +81,31 @@ every run. Playwright `mobile-embed.spec.ts`: 7 of 7 over http and over https; t
 Recordings (on E:, SHA-256 in `docs/phase6/evidence/mobile-embed/SHA256SUMS`): `E:/office-target/p6-mobembed/run-http-2026-11-29T20-41-59/rec/`,
 `run-https-2026-11-29T20-57-40/rec/`, `run-http-2026-11-29T21-03-22/rec/` (opaque and file with the switch).
 
+### 3.1 Addendum 2026-12-01: the rehearsal again in the desktop UI (branch `p6-desk-check`)
+
+Why: item 1 and 2 of the survey changed on 2026-11-30 (desktop UI by default, `type: "mobile"` adds nothing). The table above was measured with the phone layout. Same driver, same emulator, now with the desktop UI.
+
+Setup: server image `hoshiya-docserver:p6-desk` (404 MB, `OFFICE_TARGET=E:/office-target/p6-desk TAG=p6-desk SKIP_FAKEHRM=1 packaging/docserver/build.sh`) built from this HEAD with the `p6-recheck` dists (p6-narrow + p6-openfix) copied into its own target;
+started fresh by `ci/mobile-host/run.mjs` with the README quick-start settings only. `run.mjs` now takes `MH_TARGET` (the directory for its run files; the default is unchanged). `HRM_Pixel_8` at `wm size 540x1200`, density 240 (360 dp, DPR 1.5),
+Chrome 158, Android System WebView 157 (the earlier run had 133), Gboard 15.1. Evidence: `docs/phase6/evidence/desktop/mobile-embed/` (`http/`, `https/`, `probes/`), recordings on `E:/office-target/p6-desk/mh/` with SHA-256 in `docs/phase6/evidence/SHA256SUMS`.
+
+| Run | docx | xlsx | pptx | pdf |
+|---|---|---|---|---|
+| http, page mode | Gboard edit (keyboard up: top page 457 CSS px, the typed word above it, desktop UI); callbacks 1, 6, 2; Export PDF via `DownloadListener` (31,779 B, `%PDF`); History copy = host bytes; reopen; rotation 360 to 800 to 360 CSS px, no `onError`; open 19.8 s | CDP keys (no keyboard at the tap point, as before); 1, 6, 2; copy; reopen; 12.4 s | new slide (CDP keys); 1, 6, 2; slides 1 to 2; copy; reopen; 14.8 s | rotate pages (palette, CDP keys); 1, 6, 2; copy; reopen; 15.1 s |
+| http, inline (`type: "mobile"`, `onRequestSaveAs`) | Gboard; 1, 6, 2; Export PDF via the event (31,801 B); copy; reopen; 17.3 s | Gboard in A1; 1, 6, 2; copy; reopen; 11.7 s | 1, 6, 2; slides 2 to 3; copy; reopen; 16.8 s | 1, 6, 2; copy; reopen; 20.3 s |
+| https, inline | Gboard; 1, 6, 2; export via the event (31,548 B); copy; reopen; 11.6 s | Gboard; 1, 6, 2; copy; reopen; 10.1 s | 1, 6, 2; copy; reopen; 12.4 s | 1, 6, 2; copy; reopen; 9.3 s |
+
+All 12 items: save callback 6 with the saved bytes, the copy the app received is byte-identical to what the host stored (SHA-256), close gives status 2, the reopen shows the edit with no error, **0 tokens in the server log** (http and https). In every frame `phone` is `null`:
+the editor got no `phone` parameter and showed the desktop UI (`http/page-docx-edited.png`, `https/inline-docx-edited.png`). Open to `onDocumentReady` 9-20 s on the emulator's software GL (indicative only), about the same as the phone-layout run (10-18 s).
+
+Playwright `ci/web-smoke/mobile-embed.spec.ts` against the same image through `packaging/docserver/rehearse-generic.sh` (`CONFIG=playwright.mobile-embed.config.ts`, `IMAGE=hoshiya-docserver:p6-desk`): **7 of 7 over http (54.6 s) and 7 of 7 over https (57.4 s)**, 0 tokens in the server log both times; the export PDF is 31,524 B in all three export cases.
+
+Probes (`ci/mobile-host/probes.mjs`, `docs/phase6/evidence/desktop/mobile-embed/probes/probes.json`), against the same image: DOM storage off: opens, `localStorage` null, no console error (same); no download listener: the app stays, the navigation is seen (same);
+`window_open`: the main frame navigates, the test app keeps the page (same); Back: statuses 1, 2 at once (same); app killed with unsaved edits: the idle close sent status 2 after 186 s (155 s before); print: no system dialog (same).
+**File chooser: not re-measured.** The probe taps the phone layout's bottom bar (Insert) to reach Insert > Picture; the desktop UI has no such bar, so the tap reached nothing (`chooser: []`). The ribbon route (Insert tab, Pictures) is not driven yet: survey item 9 stays "host code, works" from the phone-layout run and is **unverified in the desktop UI**.
+
+Not re-run: opaque and `file://` base cases (they do not depend on the layout), iOS. Containers (`mh-docserver`, `mh-app`, `qs-docserver`, `qs-app`), their volumes and networks were removed; the image tag `hoshiya-docserver:p6-desk` is kept.
+
 ## 4. What stays open
 
 - iOS WKWebView (no Mac), a real phone (B-10), OEM keyboards, older WebViews (WP4 ran 109 for the inline shape before these fixes).

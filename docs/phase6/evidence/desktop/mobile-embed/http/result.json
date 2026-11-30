@@ -1,0 +1,1048 @@
+{
+  "scheme": "http",
+  "image": "hoshiya-docserver:p6-desk",
+  "docserver": "http://10.0.2.2:18580",
+  "host": "http://10.0.2.2:13080",
+  "items": [
+    {
+      "mode": "page",
+      "ext": "docx",
+      "steps": {
+        "open": {
+          "ms": 19824,
+          "boot": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-docx-open.png"
+        },
+        "frames": [
+          {
+            "url": "http://10.0.2.2:13080/host",
+            "origin": "http://10.0.2.2:13080",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:13080"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 704,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/docs/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "http://10.0.2.2:13080"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 669,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "rotate": {
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-docx-landscape.png",
+          "w": 800,
+          "pages": 1,
+          "ready": true,
+          "back_w": 360,
+          "pages_after": 1,
+          "errors": 0
+        },
+        "edit": {
+          "how": "gboard",
+          "text": "salom",
+          "ime": true,
+          "innerHeight_keyboard": 457,
+          "innerHeight_note": "top page height with the keyboard up: 457 CSS px (457 measured after the keyboard rose)",
+          "dirty": true,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-docx-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "fa7b9e45b119fea22782391a72838e7ee31a0ef33a10c91af97d6467870f0a0e",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "export": {
+          "got": "downloaded",
+          "via": "listener",
+          "name": "sample.docx.pdf",
+          "size": 31779,
+          "sha256": "bf227216418ff77902699f08e23c957ccc967489d119e1eb3aaa6944d9d0e254",
+          "head": "255044462d312e37",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample.docx.pdf",
+          "via_event": null,
+          "pdf": true
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "listener",
+          "name": "sample-v2.docx",
+          "size": 10142,
+          "sha256": "fa7b9e45b119fea22782391a72838e7ee31a0ef33a10c91af97d6467870f0a0e",
+          "head": "504b030414000000",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.docx",
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-docx-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "fa7b9e45b119fea22782391a72838e7ee31a0ef33a10c91af97d6467870f0a0e",
+          "size": 10142,
+          "marker": false
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-docx-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-desk\\mh\\run-http-2026-11-30T21-49-14\\rec\\page-docx.mp4",
+        "bytes": 1372776,
+        "sha256": "eb9f49fe8aae2e108605e08d77facb769ce6c62d18e6c2dd20956d35aad7f7bf"
+      }
+    },
+    {
+      "mode": "page",
+      "ext": "xlsx",
+      "steps": {
+        "open": {
+          "ms": 12389,
+          "boot": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-xlsx-open.png"
+        },
+        "frames": [
+          {
+            "url": "http://10.0.2.2:13080/host",
+            "origin": "http://10.0.2.2:13080",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:13080"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 704,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/sheets/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "http://10.0.2.2:13080"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 704,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "cdp-keys (no soft keyboard came up)",
+          "text": "salom",
+          "ime": false,
+          "dirty": true,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-xlsx-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "dbcd62fceba992f61a9f309fbeb355323babc75a798513ba9445144b754129d0",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "listener",
+          "name": "sample-v2.xlsx",
+          "size": 4872,
+          "sha256": "dbcd62fceba992f61a9f309fbeb355323babc75a798513ba9445144b754129d0",
+          "head": "504b030414000000",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.xlsx",
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-xlsx-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "dbcd62fceba992f61a9f309fbeb355323babc75a798513ba9445144b754129d0",
+          "size": 4872,
+          "marker": true
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-xlsx-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-desk\\mh\\run-http-2026-11-30T21-49-14\\rec\\page-xlsx.mp4",
+        "bytes": 660088,
+        "sha256": "d3eafb83498cd3dba5b64bc3dcf067d294027d079cfe025861700af3265e300f"
+      }
+    },
+    {
+      "mode": "page",
+      "ext": "pptx",
+      "steps": {
+        "open": {
+          "ms": 14781,
+          "boot": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-pptx-open.png"
+        },
+        "frames": [
+          {
+            "url": "http://10.0.2.2:13080/host",
+            "origin": "http://10.0.2.2:13080",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:13080"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 704,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/slides/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "http://10.0.2.2:13080"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 704,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "cdp-keys Ctrl+Shift+N (no text target on a phone)",
+          "ime": false,
+          "dirty": true,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-pptx-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "5d730328a60d0cef445a385e1993a2801f506526d4eb51ee8c07244786fa3222",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "listener",
+          "name": "sample-v2.pptx",
+          "size": 30068,
+          "sha256": "5d730328a60d0cef445a385e1993a2801f506526d4eb51ee8c07244786fa3222",
+          "head": "504b030414000000",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.pptx",
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-pptx-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "5d730328a60d0cef445a385e1993a2801f506526d4eb51ee8c07244786fa3222",
+          "size": 30068,
+          "slides": [
+            1,
+            2
+          ]
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-pptx-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-desk\\mh\\run-http-2026-11-30T21-49-14\\rec\\page-pptx.mp4",
+        "bytes": 482706,
+        "sha256": "ed40206b5a252525630f82158f3928aed53583797e095af9f4aebac3d5122646"
+      }
+    },
+    {
+      "mode": "page",
+      "ext": "pdf",
+      "steps": {
+        "open": {
+          "ms": 15118,
+          "boot": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-pdf-open.png"
+        },
+        "frames": [
+          {
+            "url": "http://10.0.2.2:13080/host",
+            "origin": "http://10.0.2.2:13080",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:13080"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 704,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/pdf/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "http://10.0.2.2:13080"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 704,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "cdp-keys: palette, Rotate pages clockwise",
+          "ime": false,
+          "dirty": true,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-pdf-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "8f52eabf45567628ad7b57ba0079d48872ba949d37d2b2ae2542a134303c493d",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "listener",
+          "name": "sample-v2.pdf",
+          "size": 31564,
+          "sha256": "8f52eabf45567628ad7b57ba0079d48872ba949d37d2b2ae2542a134303c493d",
+          "head": "255044462d312e37",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.pdf",
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-pdf-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "8f52eabf45567628ad7b57ba0079d48872ba949d37d2b2ae2542a134303c493d",
+          "size": 31564
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/page-pdf-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-desk\\mh\\run-http-2026-11-30T21-49-14\\rec\\page-pdf.mp4",
+        "bytes": 791677,
+        "sha256": "24b04cadddef43caf2fc2523d6a40b25a91222f40d7c77f511865a81134de8fb"
+      }
+    },
+    {
+      "mode": "inline",
+      "ext": "docx",
+      "steps": {
+        "open": {
+          "ms": 17310,
+          "boot": {
+            "origin": "http://10.0.2.2:18580",
+            "href": "http://10.0.2.2:18580/",
+            "secure": false,
+            "api": "object"
+          },
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-docx-open.png"
+        },
+        "frames": [
+          {
+            "url": "http://10.0.2.2:18580/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/docs/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "http://10.0.2.2:18580"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 697,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "gboard",
+          "text": "salom",
+          "ime": true,
+          "innerHeight_keyboard": 457,
+          "innerHeight_note": "top page height with the keyboard up: 457 CSS px (457 measured after the keyboard rose)",
+          "dirty": true,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-docx-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "15d6648848c581e60c29de9c8e82c73f926a540012fc880aedfce197dae82445",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "export": {
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample.docx.pdf",
+          "size": 31801,
+          "sha256": "b21a810054f3adfd7519c474a1a90857533bf3b70fee0789a5330f187318c7a5",
+          "head": "255044462d312e37",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample.docx.pdf",
+          "via_event": {
+            "fileType": "pdf",
+            "title": "sample.docx.pdf"
+          },
+          "pdf": true
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample-v2.docx",
+          "size": 10142,
+          "sha256": "15d6648848c581e60c29de9c8e82c73f926a540012fc880aedfce197dae82445",
+          "head": "504b030414000000",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.docx",
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-docx-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "15d6648848c581e60c29de9c8e82c73f926a540012fc880aedfce197dae82445",
+          "size": 10142,
+          "marker": true
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-docx-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-desk\\mh\\run-http-2026-11-30T21-49-14\\rec\\inline-docx.mp4",
+        "bytes": 796902,
+        "sha256": "512002fa51f8adf4abbce400ce439642216c31bfa443d75e4ee248919d0ab0c9"
+      }
+    },
+    {
+      "mode": "inline",
+      "ext": "xlsx",
+      "steps": {
+        "open": {
+          "ms": 11675,
+          "boot": {
+            "origin": "http://10.0.2.2:18580",
+            "href": "http://10.0.2.2:18580/",
+            "secure": false,
+            "api": "object"
+          },
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-xlsx-open.png"
+        },
+        "frames": [
+          {
+            "url": "http://10.0.2.2:18580/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/sheets/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "http://10.0.2.2:18580"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "gboard",
+          "text": "salom",
+          "ime": true,
+          "innerHeight_keyboard": 732,
+          "innerHeight_note": "top page height with the keyboard up: 732 CSS px (457 measured after the keyboard rose)",
+          "dirty": true,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-xlsx-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "7cf804b9ce2ab366bf04567b48133e90d592f39760584e0ed237ee561915205b",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample-v2.xlsx",
+          "size": 4882,
+          "sha256": "7cf804b9ce2ab366bf04567b48133e90d592f39760584e0ed237ee561915205b",
+          "head": "504b030414000000",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.xlsx",
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-xlsx-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "7cf804b9ce2ab366bf04567b48133e90d592f39760584e0ed237ee561915205b",
+          "size": 4882,
+          "marker": true
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-xlsx-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-desk\\mh\\run-http-2026-11-30T21-49-14\\rec\\inline-xlsx.mp4",
+        "bytes": 806174,
+        "sha256": "bf6f992ad7cb3b7ea7cede565a772fef210d220274d72c4fc9be5976f0869cf0"
+      }
+    },
+    {
+      "mode": "inline",
+      "ext": "pptx",
+      "steps": {
+        "open": {
+          "ms": 16829,
+          "boot": {
+            "origin": "http://10.0.2.2:18580",
+            "href": "http://10.0.2.2:18580/",
+            "secure": false,
+            "api": "object"
+          },
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-pptx-open.png"
+        },
+        "frames": [
+          {
+            "url": "http://10.0.2.2:18580/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/slides/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "http://10.0.2.2:18580"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "cdp-keys Ctrl+Shift+N (no text target on a phone)",
+          "ime": false,
+          "dirty": true,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-pptx-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "5e06d375072cb6155d45207024886e8036ffeb9c8f3f35213df5c0f7f7162bde",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample-v2.pptx",
+          "size": 30810,
+          "sha256": "5e06d375072cb6155d45207024886e8036ffeb9c8f3f35213df5c0f7f7162bde",
+          "head": "504b030414000000",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.pptx",
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-pptx-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "5e06d375072cb6155d45207024886e8036ffeb9c8f3f35213df5c0f7f7162bde",
+          "size": 30810,
+          "slides": [
+            2,
+            3
+          ]
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-pptx-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-desk\\mh\\run-http-2026-11-30T21-49-14\\rec\\inline-pptx.mp4",
+        "bytes": 492753,
+        "sha256": "6cfef7535a3a954c9d832cb63cfe7d4e927a04d63bbecea2ed432c3cdf170330"
+      }
+    },
+    {
+      "mode": "inline",
+      "ext": "pdf",
+      "steps": {
+        "open": {
+          "ms": 20324,
+          "boot": {
+            "origin": "http://10.0.2.2:18580",
+            "href": "http://10.0.2.2:18580/",
+            "secure": false,
+            "api": "object"
+          },
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-pdf-open.png"
+        },
+        "frames": [
+          {
+            "url": "http://10.0.2.2:18580/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/ds/editor",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          },
+          {
+            "url": "http://10.0.2.2:18580/pdf/",
+            "origin": "http://10.0.2.2:18580",
+            "secure": false,
+            "ancestors": [
+              "http://10.0.2.2:18580",
+              "http://10.0.2.2:18580"
+            ],
+            "localStorage": "ok",
+            "indexedDB": "object",
+            "clipboardApi": false,
+            "phone": null,
+            "w": 360,
+            "h": 732,
+            "dpr": 1.5,
+            "coarse": true
+          }
+        ],
+        "edit": {
+          "how": "cdp-keys: palette, Rotate pages clockwise",
+          "ime": false,
+          "dirty": true,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-pdf-edited.png"
+        },
+        "save": {
+          "saved": {
+            "callback": "ok",
+            "dirty": false,
+            "sha256": "468068cf3588f3b55d1d5d4bd8c7f136f39951f26d62f8dfb24712beece6c1fc",
+            "version": 2
+          },
+          "warning": null,
+          "host": [
+            1,
+            6
+          ]
+        },
+        "copy": {
+          "panel": "clicked",
+          "got": "downloaded",
+          "via": "event",
+          "name": "sample-v2.pdf",
+          "size": 31865,
+          "sha256": "468068cf3588f3b55d1d5d4bd8c7f136f39951f26d62f8dfb24712beece6c1fc",
+          "head": "255044462d312e37",
+          "path": "/storage/emulated/0/Android/data/test.mobilehost/files/downloads/sample-v2.pdf",
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-pdf-copy.png"
+        },
+        "close": {
+          "closed": {
+            "callback": "ok",
+            "dirty": false,
+            "status": 2
+          },
+          "host_statuses": [
+            1,
+            6,
+            2
+          ],
+          "rejected": []
+        },
+        "host_copy": {
+          "changed": true,
+          "sha256": "468068cf3588f3b55d1d5d4bd8c7f136f39951f26d62f8dfb24712beece6c1fc",
+          "size": 31865
+        },
+        "reopen": {
+          "ready": true,
+          "error": null,
+          "shot": "docs/phase6/evidence/desktop/mobile-embed/http/inline-pdf-reopen.png"
+        }
+      },
+      "recording": {
+        "file": "E:\\office-target\\p6-desk\\mh\\run-http-2026-11-30T21-49-14\\rec\\inline-pdf.mp4",
+        "bytes": 778863,
+        "sha256": "bed9d182b90b7b51f61f3c4bab919be6276311a26966bc3bf43a994ccebce5d4"
+      }
+    }
+  ],
+  "probes": {},
+  "notes": [],
+  "versions": {
+    "avd_api": "36",
+    "size": "Physical size: 1080x2400\nOverride size: 540x1200",
+    "density": "Physical density: 420\nOverride density: 240",
+    "chrome": "158.0.8127.42",
+    "webview_package": "157.0.8103.50",
+    "webview_active": "com.google.android.webview, 157.0.8103.50",
+    "gboard": "15.1.08.726012951-preload-x86_64"
+  },
+  "docserver_start": [
+    "docserver internal listener on http://0.0.0.0:8780",
+    "hoshiya-serve listening on http://0.0.0.0:8787",
+    "docserver: warning: internal_listen 0.0.0.0:8780 listens on every interface; bind it to the Docker network address and never publish it with -p",
+    "docserver: warning: provider \"docsapi\": require_exp = false accepts config tokens that never expire",
+    "hoshiya-serve: warning: tls = \"none\": plain http. Editor tokens, session tokens and documents cross the network in cleartext; use https (a certificate, or a TLS proxy) in production",
+    "convert-api: note: store_dir /data/store is not on a RAM disk; it holds ciphertext only, which is fine, but size it for store_max_mb"
+  ],
+  "docserver_log_tokens": 0
+}
