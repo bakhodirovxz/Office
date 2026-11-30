@@ -245,3 +245,64 @@ physical rotation sensor, thermal and memory (WP14).
 ## WP16 needs
 a real-phone check of F4 (rows 4b and 6b passed on the emulator 2026-11-21); F3 decision; the same checklist for Sheets, Slides, PDF if O4 puts them in scope;
 a real-phone pass of the timing rows; WP14 numbers.
+
+
+## Desktop UI re-run 2026-12-01 (branch `p6-desk-check`, from `phase-6` 68ed36b6)
+
+Why: the owner made the desktop UI the default on phones (2026-11-30: "no phone layout", refined to "desktop by default, one button to the phone layout"). The rows above were last run in the
+phone layout. This run repeats every row that still applies in the **desktop UI**, in Chrome (C412, C360) and in the app (A412, A360). Docs only (O4 covers Docs).
+
+**Rig.** `HRM_Pixel_8` (API 36, **Chrome 158, Android System WebView 157, Gboard 15.1**: the AVD image updated since the 133 runs above) at `wm size 540x1200`, density 210 = 412 dp, 240 = 360 dp,
+`RIG_SCALE=0.5`, the AVD files on E:. Page: the p6-recheck dists (built from this code: p6-narrow + p6-openfix) served by `hoshiya-serve` through `scripts/mobile/session.mjs`. App: `E:/office-target/p6-openfix/hoshiya-openfix.apk`
+(id `io.github.bakhodirovxz.hoshiya`, SHA-256 `887ebcf0...397cb0`). Fixture `scripts/mobile/fixtures/wp13.docx` (3 pages, a wide 5-column table, a hard page break); bad files `bad-garbage.docx`, `bad-ole.docx` (p6-openfix, synthetic).
+Input: `touch.mjs` (console touch: press, drag, pinch), `adb shell input` taps and swipes, Gboard key taps and glide through `lib.mjs`; the keyboard was only dismissed with its own chevron, never a key event.
+Evidence: `docs/phase6/evidence/desktop/` (PNG composites and crops), recordings (0.4-4 MB each) on `E:/office-target/p6-desk/rig/rec/`, SHA-256 in `evidence/SHA256SUMS`. Still an emulator: frame timing, Gboard's swipe model and multi-touch are not a phone's.
+
+**What the desktop UI changes for these rows.** At Text Width (52 % at 360 dp, 60 % at 412 dp) all five columns of the fixture's table fit, so the table is no longer clipped on open; the wide-table row was therefore run in Web Layout at 100 % (the status bar's third button, then the Zoom dialog),
+where the table is wider than the screen as before. Pages are visible in Print Layout, so the page-break drag (2b, BLOCKED before) is possible. There is no bottom toolbar (row 11 of the first table, "contextual bottom toolbar", is a phone-layout item and does not apply).
+
+### Rows
+
+| # | Item | C412 | C360 | A412 | A360 | Evidence (`evidence/desktop/`) |
+|---|---|---|---|---|---|---|
+| 1 | Long press: word selected, handles and the Cut/Copy/Paste bar | PASS (2nd try; **the 1st long press after load did nothing**, F4 again) | PASS | PASS | PASS | `c412-1-longpress-bar.png`, `c360-2-3-handles-bar-4up.png`, `a412-1-longpress-bar.png`, `a360-2-handles-3up.png` |
+| 2 | Handle drag across lines/paragraphs (end handle down, start handle up into the heading) | PASS (5 of 6 drags; 1 on a heading word did not extend, a retry on another word did) | PASS | PASS | PASS | `c412-2-handles-2up.png`, `c360-2-3-handles-bar-4up.png`, `a412-2-handles-3up.png`, `a360-2-handles-3up.png`; `rec/c412-handles-bar.mp4` |
+| 2b | Handle drag across a page break | not run | not run | not run | PASS (end handle from page 1 into page 2, status bar says "Page 2 of 3") | `E:/office-target/p6-desk/rig/shots/a360-2b-3.png` (not copied) |
+| 3 | Copy then Paste over another word, Cut | PASS | PASS | PASS | PASS | `c412-3-paste-result.png`, `c412-3-cut-result.png`, `c360-3-*`, `a412-3-bar-paste-cut.png`, `a360-3-*` |
+| 4 | Gboard autocorrect at a caret (`teh adn ` becomes `the and `) | PASS | PASS | PASS | PASS | `c412-45-autocorrect-glide.png`, `c360-45-*`, `a412-4-autocorrect-teh-adn.png`, `a360-45-*`; `rec/*-kbd-rows.mp4`, `rec/a412-kbd-ac-glide.mp4` |
+| 4b | Autocorrect right after a handle move (`teh ` over a handle selection) | PASS | PASS | PASS | PASS | `*-4b-result-teh-the.png` (4 surfaces) |
+| 5 | Swipe typing (glide `hello`, `world`) | PASS | PASS | PASS | PASS | same composites as row 4 |
+| 6/6b | Cyrillic (RU layout, `привет`) over a selection made with a handle | PASS | PASS | PASS | PASS | `*-6b-result-cyrillic-after-handle.png` (4 surfaces) |
+| 7 | Pinch zoom, no selection, no keyboard | **BLOCKED** (F14) | **BLOCKED** (F14) | PASS (60 % to 300 % and back, keyboard stays down) | PASS (52 % to 260 % and back) | `a412-7-pinch-3up.png`, `a360-7-8-pinch-momentum.png`, `c412-7-pinch-anomaly-4up.png`; `rec/a412-pinch.mp4` |
+| 8 | Momentum scroll (a 600 px flick, 90 ms) | PASS (page keeps moving after lift-off) | PASS | PASS | PASS | `c412-8-momentum-3up.png`, `c360-8-9-momentum-rotation.png`, `a412-8-momentum-3up.png`, `a360-7-8-pinch-momentum.png` |
+| 9 | Rotation keeps the document | PASS (landscape 132 %, about 2 lines of page under Chrome's bar) | PASS **but 0 lines of page**: ribbon, ruler and status bar fill the screen (F13) | PASS (about 8 lines) | PASS (about 4 lines) | `c412-9-rotation-2up.png`, `c360-8-9-momentum-rotation.png`, `a412-9-rotation-2up.png`, `a360-9-rotation-2up.png` |
+| 10 | Wide table by finger (Web Layout, 100 %): a swipe pans the sheet to 1E, stops at the table edge, selects no cells | PASS | not run (F14: the emulator froze after setting 100 % in Chrome at 360 dp) | PASS | PASS | `c412-10-widepan-3up.png`, `a412-10-widepan-3up.png`, `a360-10-widepan-3up.png` |
+| 11 | Soft keyboard does not cover the caret (tap a low line, type) | PASS (page scrolls, caret and typed text above the keyboard) | PASS | PASS | PASS | `c412-11-caret-above-keyboard-2up.png`, `c360-45-autocorrect-glide.png` (caret at the end of the typed line), `a412-11-caret-above-keyboard-2up.png`, `a360-11-caret-and-phone-3up.png`; `rec/a412-caret-kbd.mp4` |
+| 12 | 360 dp, no overflow | n/a | PASS with finding F11 | n/a | PASS with finding F11; the Zoom dialog and the Backstage fit (the second template card is cut by the page edge) | `c360-0-opened-autosave-label-clipped.png`, `a360-0-opened-autosave-label-clipped.png`, `a360-13-backstage-360.png` |
+| 13 | Open a docx in the app (VIEW with a write grant; Files picker; SEND share) and save back | n/a (the shell's file input) | n/a | VIEW PASS; Save in the Backstage wrote the edits into the file (pulled, text checked) | VIEW PASS; Files picker PASS; SEND PASS (with the uri in `-d` for the grant, as `android-app.mjs send`); Save PASS (`salom` in the pulled file) | `a412-13-backstage-recovered.png`, `a360-13-files-picker.png`, `a360-13-opened-from-files-picker.png`, `a360-13-backstage-360.png` |
+| 14 | Phone button switches to the phone layout, Desktop button back, the choice kept after a restart | PASS (page reload) | **BLOCKED** (F14: froze right after the Phone tap) | PASS (force-stop and VIEW again: phone layout kept; Desktop, restart: desktop kept) | PASS (same) | `c412-12-phone-kept-2up.png`, `c412-12-desktop-back-kept-2up.png`, `a412-12-phone-kept-desktop-3up.png`, `a360-12-phone-kept-2up.png`, `a360-12-desktop-back-kept-2up.png` |
+| 15 | The open-error message for a bad file | not run (see below) | not run | PARTIAL: a message exists but is cut off (F10) | **FAIL**: message cut (F10) and the previous document stays under the bad file's name (F9) | `a412-14-bad-file-garbage-truncated-message.png`, `a360-14-bad-ole-stale-document.png` |
+
+Counts of the 68 cells (17 rows x 4 surfaces; 4, 4b, 5 and 6/6b separate): **PASS 50**, PASS with a finding 3, PARTIAL 1, **FAIL 1**, **BLOCKED 3** (pinch on C412 and C360, the Phone button on C360), not run 6 (2b x3, wide-pan C360, bad file C412 and C360), n/a 4.
+
+### Findings (this run; what happens, and the likely cause where found)
+
+- **F9 (medium) A refused open leaves the previous document in the editor under the bad file's name.** A360, Files picker, with `wp13.docx` open and edited: pick `bad-ole.docx`. The header turns to `bad-ole.docx` and the status line says the file could not be opened,
+  but the page under it is still the old document (`a360-14-bad-ole-stale-document.png`); a user can go on editing and saving under the new name. With a fresh app (no previous document) the same kind of file leaves a blank page
+  (`a412-14-bad-file-garbage-truncated-message.png`). Likely cause: `web/shell/shell.js:150` sets `#ed-title` to the new name when the open starts, and the `failed` case (`shell.js:180`) shows the message and lifts the cover but neither restores the title nor
+  clears or replaces the document the editor still holds (wordcraft/0192 answers the open, the shell does not act on it).
+- **F10 (low) The open-error text is unreadable on a phone.** The message ("bad-garbage.docx could not be opened: not a valid zip package: invalid Zip archive: Could not find EOCD", read from the accessibility tree) is shown only in the header's `#ed-status`,
+  one line with an ellipsis (`web/shell/shell.css:47`, `text-overflow: ellipsis; white-space: nowrap`): at 360-412 dp the user sees `bad-garbage.docx could...`. The reason is not reachable by touch (`#toast` is for the phone layout, `shell.css:40`).
+- **F11 (low) At 360 dp the Docs title bar's "AutoSave" label is covered by the search box ("AutoSav").** Chrome and app (`a360-0-opened-autosave-label-clipped.png`); at 412 dp it fits. Likely cause: `upstream/wordcraft/crates/ui-egui/src/chrome.rs:287` draws the label and the switch before the centred search box with no room check.
+- **F12 (info) After the app was killed with unsaved edits, opening a file by VIEW first asks "This document has unsaved changes. Leave it anyway?"** (A412, A360). The recovered document (header "Recovered unsaved changes: wp...", cut by the same ellipsis) is what Cancel returns to; OK opens the VIEW file.
+  This is crash recovery plus the walk step 6 prompt working as built, but the user has not edited in this session and the file they opened is not shown until they answer.
+- **F13 (known, open since `narrow.md`) Landscape leaves little or no page.** About 8 lines (A412), 4 (A360), 2 (C412), **0 lines (C360 in Chrome)**: ribbon, ruler and status bar fill the window. Not new.
+- **F14 (environment, unresolved) The emulator froze 6 times while Chrome (not the app) was in the foreground**, each time right after a heavy Docs change in the tab: a pinch-out (3 times: C412 twice, C360 once), the Phone button on C412 after a reload (that one recovered by itself after about 3 minutes), setting the zoom to 100 % at 360 dp, and the Phone button at 360 dp.
+  `adb shell` did not answer for 5 to over 10 minutes; 5 times (the last at the end of the run) the emulator had to be killed and cold booted. Host load was 3 % while it was frozen. The app's WebView ran the same gestures on both sizes with no freeze.
+  The one Chrome pinch that returned at 412 dp zoomed **out** to 12 % for fingers moving apart (`c412-7-pinch-anomaly-4up.png`), and the next three behaved as expected (apart: 12 to 60 %, together: 60 to 12 %). So Chrome pinch is **unproven** here (BLOCKED), not shown broken;
+  a real phone or another GPU mode would settle it. Chrome 158 here is newer than the 133 of the earlier runs. The emulator's log filled with `OleSetClipboard` warnings (host clipboard sync) around the first freeze; cause unknown.
+- **F4 again (low):** the first long press after the page loaded did nothing on C412 (the second worked); not seen on the other three surfaces. One handle drag of six on C412 (on a selected heading word) did not extend the selection.
+- Notes, not findings: Gboard on A412 typed `reci3ve` for `recieve` (the `e` key's long-press hint `3` arrived: rig key-tap noise), so autocorrect was shown with `teh adn ` instead; the first tap in text on C412 raised the keyboard after about 3 s (software GL);
+  the desktop UI in Chrome sits under the browser's address bar (74 px), the app has none.
+
+Rows not run and why: C360 wide-pan, Phone/Desktop persistence and pinch (F14); C412 and C360 bad file (`session.mjs`' `open` returns once the previous document's `wordcraft:opened` is already in its log, so the bad file never became the page under test; the app rows A412, A360 cover the shell's error path); 2b on three surfaces (time); a real phone (none).

@@ -21,7 +21,7 @@ const SCHEME = opt('--scheme', 'http'), IMAGE = opt('--image', 'hoshiya-docserve
 // over https a plain-http host page may not embed the server (only https or localhost origins), so the https run is the inline mode
 const MODES = opt('--modes', SCHEME === 'https' ? 'inline' : 'page,inline').split(','), DOCS = opt('--docs', 'docx,xlsx,pptx,pdf').split(',');
 const OUT = path.resolve(opt('--out', path.join(ROOT, 'docs/phase6/evidence/mobile-embed', SCHEME)));
-const RUN = `E:/office-target/p6-mobembed/run-${SCHEME}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
+const RUN = `${process.env.MH_TARGET ?? "E:/office-target/p6-mobembed"}/run-${SCHEME}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`;
 const BIG = path.join(RUN, 'rec');   // recordings: large, outside the repo, SHA-256 listed in the JSON
 const AVD = 'HRM_Pixel_8', S = L.serial(AVD), PKG = 'test.mobilehost', CDP_PORT = 9341;
 const DSPORT = SCHEME === 'https' ? 18543 : 18580, APPPORT = 13080;
