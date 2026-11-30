@@ -15,13 +15,17 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     if app.session.active().is_some_and(|d| d.selection.target.is_page_master()) {
         return;
     }
+    // A narrow window (a phone in the desktop UI, deckcraft/0190): a slim fixed rail, so the slide keeps the width.
+    let narrow = crate::office_overlay::narrow(ui.ctx());
     let panel = egui::Panel::left("thumbs")
-        .resizable(true)
-        .default_size(app.ui.thumbs_width)
-        .size_range(150.0..=420.0)
+        .resizable(!narrow)
+        .default_size(if narrow { 84.0 } else { app.ui.thumbs_width })
+        .size_range(if narrow { 84.0..=84.0 } else { 150.0..=420.0 })
         .frame(egui::Frame::NONE.fill(t.chrome))
         .show(ui, |ui| {
-            app.ui.thumbs_width = ui.available_width();
+            if !narrow {
+                app.ui.thumbs_width = ui.available_width();
+            }
             if in_master {
                 master_list(app, ui);
                 return;

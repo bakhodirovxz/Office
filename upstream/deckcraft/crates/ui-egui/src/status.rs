@@ -15,7 +15,10 @@ pub fn slide_of(cur: usize, n: usize) -> String {
 
 pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
-    egui::Panel::bottom("status").exact_size(28.0).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
+    // A narrow window (a phone in the desktop UI, deckcraft/0190): a touch-sized bar that drops the language,
+    // the slider and the text buttons, as Word does, so nothing overlaps.
+    let narrow = crate::office_overlay::narrow(ui.ctx());
+    egui::Panel::bottom("status").exact_size(if narrow { 40.0 } else { 28.0 }).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let rect = ui.max_rect();
         let Some(st) = app.session.active() else { return };
         let n = st.doc.slides.len();
@@ -28,18 +31,23 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
         // The selection's proofing language; a click opens Review › Language.
         let (lang, no_proof) = crate::dialogs::selected_language(app);
         let name = crate::squiggles::lang_name(&lang) + if no_proof { crate::i18n::t(" (not checked)") } else { "" };
-        let lr = p.text(pos2(rect.min.x + 120.0, rect.center().y), Align2::LEFT_CENTER, &name, theme::font(12.0), t.text_dim);
-        if ui.interact(lr.expand(3.0), ui.id().with("status_lang"), Sense::click()).on_hover_text(crate::i18n::t("Language")).clicked() {
-            app.dialog = Some(crate::dialogs::Dialog::new("language"));
+        if !narrow {
+            let lr = p.text(pos2(rect.min.x + 120.0, rect.center().y), Align2::LEFT_CENTER, &name, theme::font(12.0), t.text_dim);
+            if ui.interact(lr.expand(3.0), ui.id().with("status_lang"), Sense::click()).on_hover_text(crate::i18n::t("Language")).clicked() {
+                app.dialog = Some(crate::dialogs::Dialog::new("language"));
+            }
         }
         // Transient status message.
-        if let Some(msg) = app.fresh_status() {
+        if !narrow && let Some(msg) = app.fresh_status() {
             p.text(pos2(rect.min.x + 290.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::t(&msg), theme::font(12.0), t.accent);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
         let mut right = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(pos2(rect.max.x - 560.0, rect.min.y), pos2(rect.max.x - 8.0, rect.max.y)))
+                .max_rect(Rect::from_min_max(
+                    pos2(if narrow { rect.min.x + 90.0 } else { rect.max.x - 560.0 }, rect.min.y),
+                    pos2(rect.max.x - 8.0, rect.max.y),
+                ))
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         right.spacing_mut().item_spacing.x = 4.0;
@@ -57,10 +65,12 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
         // Slider 10%–400% (log scale).
         let mut z = app.ui.zoom.unwrap_or(app.canvas_scale).clamp(0.1, 4.0);
         let mut lz = z.ln();
-        let s = right.add_sized(vec2(110.0, 18.0), egui::Slider::new(&mut lz, (0.1f32).ln()..=(4.0f32).ln()).show_value(false));
-        if s.changed() {
-            z = lz.exp();
-            app.ui.zoom = Some(z);
+        if !narrow {
+            let s = right.add_sized(vec2(110.0, 18.0), egui::Slider::new(&mut lz, (0.1f32).ln()..=(4.0f32).ln()).show_value(false));
+            if s.changed() {
+                z = lz.exp();
+                app.ui.zoom = Some(z);
+            }
         }
         if small_icon(&mut right, Icon::ZoomOut, "Zoom Out", false).clicked() {
             let _ = app.run("view.zoomOut", json!({}));
@@ -82,11 +92,11 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
         }
         right.add_space(8.0);
         let c_on = app.ui.pane.as_deref() == Some("comments");
-        if labeled(&mut right, Icon::CommentsSmall, "Comments", c_on).clicked() {
+        if !narrow && labeled(&mut right, Icon::CommentsSmall, "Comments", c_on).clicked() {
             let _ = app.run("view.pane", json!({"pane": "comments", "toggle": true}));
         }
         let n_on = app.ui.notes;
-        if labeled(&mut right, Icon::NotesSmall, "Notes", n_on).clicked() {
+        if !narrow && labeled(&mut right, Icon::NotesSmall, "Notes", n_on).clicked() {
             app.ui.notes = !n_on;
         }
         let _ = Stroke::NONE;
