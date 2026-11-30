@@ -370,10 +370,9 @@
     status.textContent = t('ed.loading', { app: app.names[S.lang] || app.names.en });
     S.frame = document.createElement('iframe');
     // read once by the editor at start; the full ribbon is the default here (a user's own saved choice in the app wins)
-    // the DocsAPI `type: "mobile"` (an outer field, signed or not) asks for the phone layout; it changes the layout only, never a right.
-    // Without it the editor decides by the window and the pointer (a phone gets the phone layout anyway). Only Docs has one today.
-    var phone = cfg.type === 'mobile' ? '&phone=on' : '';
-    S.frame.src = app.route + '?host=parent&theme=' + (th === 'dark' || th === 'light' ? th : 'system') + '&lang=' + S.lang + '&toolbar=full' + phone;
+    // the DocsAPI `type: "mobile"` gets the desktop UI like every other type (owner 2026-11-30: no phone layout unless the user picks it with the
+    // editor's own switch, which the editor keeps per device); it never changes a right. `?phone=on` on the editor URL remains a developer override.
+    S.frame.src = app.route + '?host=parent&theme=' + (th === 'dark' || th === 'light' ? th : 'system') + '&lang=' + S.lang + '&toolbar=full';
     S.frame.title = s.title;
     S.frame.allow = 'clipboard-read; clipboard-write; fullscreen';
     S.frame.style.cssText = 'border:0;display:block;width:100%;flex:1 1 auto;min-height:0';
