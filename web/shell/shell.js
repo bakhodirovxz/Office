@@ -135,7 +135,8 @@
     // a file replaces the document in the editor; a second New starts from the editor's own blank page
     if (f && (f.dirty || f.rec) && !confirm(t('ed.dirty'))) return;   // f.rec: a recovered copy is on its way in
     if (f && f.auto) { f.auto = null; recDrop(a.id); }   // the unsaved work is discarded
-    if (f && !file && f.ready) { f.ready = false; f.dirty = false; f.phone = false; f.el.contentWindow.location.reload(); }
+    // a file over unsaved work the user just chose to leave: start the editor clean too, else it asks "Save changes?" again under the cover (2026-11-30)
+    if (f && (!file || f.dirty) && f.ready) { f.ready = false; f.dirty = false; f.phone = false; f.el.contentWindow.location.reload(); }
     f = frameOf(a);
     f.opening = file && SAYS_OPENED.includes(a.id) ? file.name : '';
     if (file) {

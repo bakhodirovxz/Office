@@ -98,10 +98,10 @@ index a0f4777..a225fc6 100644
      if focus_click || (app.canvas.want_focus && !resp.has_focus()) {
          resp.request_focus();
 diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
-index 9b426d2..a0bc2cb 100644
+index 4b70372..d52cbbd 100644
 --- a/crates/ui-egui/src/office_overlay.rs
 +++ b/crates/ui-egui/src/office_overlay.rs
-@@ -280,7 +280,9 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
+@@ -283,7 +283,9 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
      // The Edit button floats over the page: the extension leaves its rectangle in the context.
      let extra = ctx.data(|d| d.get_temp::<Option<egui::Rect>>(egui::Id::new("docs-office-phone-extra"))).flatten();
      let (pressed_on_bar, active) = ui.input(|i| {
