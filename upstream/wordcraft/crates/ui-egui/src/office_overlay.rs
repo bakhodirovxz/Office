@@ -165,6 +165,31 @@ pub fn set_phone(active: PhoneActive, chrome: PhoneChrome, reading: PhoneReading
     let _ = PHONE.set((active, chrome, reading));
 }
 
+/// The desktop UI on a phone (wordcraft/0190, owner 2026-11-30: no phone layout unless the user picks it): the extension draws the status bar's
+/// switch to the phone layout (`phone_switch`) and says whether the device's main pointer is a finger (`touch_first`). Only the web app sets it.
+type PhoneSwitch = fn(&mut egui::Ui, &[egui::Color32; 3], &dyn Fn(&str) -> String);
+static SWITCH: std::sync::OnceLock<(PhoneSwitch, fn() -> bool)> = std::sync::OnceLock::new();
+
+pub fn set_phone_switch(switch: PhoneSwitch, touch_first: fn() -> bool) {
+    let _ = SWITCH.set((switch, touch_first));
+}
+
+/// The status bar's switch to the phone layout, where the extension offers it (a finger device or a phone-narrow window).
+pub fn phone_switch(ui: &mut egui::Ui) {
+    if let Some((switch, _)) = SWITCH.get() {
+        let t = crate::theme::Tokens::get(ui.ctx());
+        switch(ui, &[t.icon, t.text_dim, t.hover], &|k| crate::i18n::t(k).to_string());
+    }
+}
+
+/// A window this narrow (points) gets the compact desktop UI (wordcraft/0190): the status bar drops its lower-priority items, the Backstage
+/// rail shows icons only, dialogs fit the width and scroll.
+pub const NARROW: f32 = 640.0;
+
+pub fn narrow(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < NARROW
+}
+
 /// The phone layout shows the document for reading (wordcraft/0143): a tap does not put a caret in it and the soft keyboard stays down.
 pub fn phone_reading() -> bool {
     PHONE_READING.load(std::sync::atomic::Ordering::Relaxed)
@@ -197,14 +222,23 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
         };
         let _ = app.session.run(go, &serde_json::json!({}));
     }
-    if !on {
-        PHONE_READING.store(false, std::sync::atomic::Ordering::Relaxed);
-        return false;
-    }
-    // The soft keyboard opening shrinks the window (`interactive-widget=resizes-content`): keep the caret's line in view (PLAN 5.3).
+    // The soft keyboard opening shrinks the window (`interactive-widget=resizes-content`, the app's `adjustResize`): keep the caret's line in view
+    // (PLAN 5.3), in the desktop UI too (wordcraft/0190).
     let h = ui.ctx().content_rect().height();
     if f32::from_bits(PHONE_H.swap(h.to_bits(), std::sync::atomic::Ordering::Relaxed)) > h + 2.0 {
         app.canvas.scroll_to_caret = true;
+    }
+    // A document that has just opened (or replaced the open one) waits for the user's tap before it takes the keyboard (wordcraft/0145); in the
+    // desktop UI too on a device whose main pointer is a finger (0190), where the focus would raise the soft keyboard over half the page.
+    static PHONE_DOC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+    let fresh = PHONE_DOC.swap(app.session.document_id(), std::sync::atomic::Ordering::Relaxed) != app.session.document_id();
+    if !on {
+        PHONE_READING.store(false, std::sync::atomic::Ordering::Relaxed);
+        if fresh && SWITCH.get().is_some_and(|(_, touch_first)| touch_first()) {
+            app.canvas.want_focus = false;
+            app.canvas.focused = false;
+        }
+        return false;
     }
     let t = crate::theme::Tokens::get(ui.ctx());
     let colors = [t.ribbon, t.border, t.text, t.text_dim, t.accent, t.on_accent, t.pressed, t.menu];
@@ -217,9 +251,6 @@ pub fn phone_chrome(app: &mut crate::WordApp, ui: &mut egui::Ui) -> bool {
     let ctx = ui.ctx().clone();
     let read = reading(&ctx);
     PHONE_READING.store(read, std::sync::atomic::Ordering::Relaxed);
-    // A document that has just opened (or replaced the open one) waits for the user's tap before it takes the keyboard (wordcraft/0145).
-    static PHONE_DOC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-    let fresh = PHONE_DOC.swap(app.session.document_id(), std::sync::atomic::Ordering::Relaxed) != app.session.document_id();
     if read || fresh {
         app.canvas.want_focus = false;
         app.canvas.focused = false;

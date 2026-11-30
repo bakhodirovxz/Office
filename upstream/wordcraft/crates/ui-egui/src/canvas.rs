@@ -674,6 +674,12 @@ pub fn geometry(app: &WordApp, l: &DocLayout, avail: egui::Vec2) -> Geometry {
         "pageWidth" => scale = ((avail.x - 2.0 * GAP - 20.0) / maxw).clamp(0.1, 6.0),
         "onePage" => scale = ((avail.y - 2.0 * GAP) / maxh).min((avail.x - 2.0 * GAP) / maxw).clamp(0.05, 6.0),
         "multiplePages" => scale = ((avail.y - 2.0 * GAP) / maxh).min((avail.x - 3.0 * GAP) / (2.0 * maxw)).clamp(0.05, 6.0),
+        // Text Width (wordcraft/0190): the widest body (the text between the margins) fills the view; the page is shifted below so its
+        // left margin is off the view's left edge, as in Word.
+        "textWidth" => {
+            let tw = l.pages.iter().map(|p| sane_dim(p.body.w, 1e5)).fold(0.0f32, f32::max).max(72.0);
+            scale = ((avail.x - 2.0 * GAP) / tw).clamp(0.1, 6.0);
+        }
         _ => {}
     }
     if web {
@@ -684,7 +690,7 @@ pub fn geometry(app: &WordApp, l: &DocLayout, avail: egui::Vec2) -> Geometry {
     }
     // Pages flow side by side in Print Layout whenever more than one fits across; One Page and
     // Page Width show one per row (and so does a zoom after One Page, #768), Web Layout has no pages. Reading Mode is handled above.
-    let (min_cols, auto) = if web || v.fit == "onePage" || v.fit == "pageWidth" || v.single_column {
+    let (min_cols, auto) = if web || v.fit == "onePage" || v.fit == "pageWidth" || v.fit == "textWidth" || v.single_column {
         (1, false)
     } else if v.multi_page {
         (2, true)
@@ -708,6 +714,15 @@ pub fn geometry(app: &WordApp, l: &DocLayout, avail: egui::Vec2) -> Geometry {
         return Geometry { rects, size, scale, cols: 1, bands };
     }
     let (mut rects, mut size) = place_pages(&sizes, markup, scale, cols, avail);
+    if v.fit == "textWidth"
+        && let Some(first) = l.pages.first()
+    {
+        let dx = (GAP - first.body.x * scale - rects.first().map_or(0.0, |r| r.min.x)).min(0.0);
+        for r in &mut rects {
+            *r = r.translate(vec2(dx, 0.0));
+        }
+        size.x = (size.x + dx).max(avail.x);
+    }
     let mut bands: Vec<(f32, f32)> = rects.iter().map(|r| (0.0, r.height())).collect();
     let editing_part = matches!(app.session.sel.focus.story, StoryRef::Part(_));
     if v.hide_white_space && v.mode == wordcraft_layout::ViewMode::Print && !v.read_mode && cols == 1 && !editing_part && rects.len() > 1 {
@@ -977,7 +992,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     // View › Switch Modes: dark paper, inverted document colours.
     let dark_page = app.session.view.dark_mode;
     let dark_paper = wordcraft_render::DARK_PAPER;
-    let show_ruler = app.session.view.ruler && app.session.view.mode == wordcraft_layout::ViewMode::Print && !app.session.view.read_mode;
+    // A narrow window (a phone in the desktop UI, wordcraft/0190) gives the rulers' room to the page.
+    let show_ruler = app.session.view.ruler
+        && app.session.view.mode == wordcraft_layout::ViewMode::Print
+        && !app.session.view.read_mode
+        && !crate::office_overlay::narrow(ui.ctx());
     let (hruler, vruler, area) = if show_ruler {
         let h = Rect::from_min_max(pos2(full.min.x + RULER, full.min.y), pos2(full.max.x, full.min.y + RULER));
         let v = Rect::from_min_max(pos2(full.min.x, full.min.y + RULER), pos2(full.min.x + RULER, full.max.y));

@@ -208,7 +208,9 @@ impl Bridge {
                 && page.width() / app.canvas.scale * wordcraft_ui_egui::canvas::PX_PER_PT > view.width() - FIT_MARGIN
             {
                 let dirty = app.session.dirty;
-                let _ = app.run("view.pageWidth", json!({}));
+                // A phone-narrow window (wordcraft/0190): Text Width, so the text is as large as the width allows (Page Width shows 12 pt at about 5 px).
+                let fit = if wordcraft_ui_egui::office_overlay::narrow(ctx) { "textWidth" } else { "pageWidth" };
+                let _ = app.run("view.zoom", json!({ "value": fit }));
                 app.session.dirty = dirty;
             }
             ctx.request_repaint();
