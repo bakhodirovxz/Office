@@ -193,6 +193,44 @@ test('Docs on a phone: a file the editor refuses lifts the Opening cover and nam
   await ctx.close();
 });
 
+// F9/F10 (checklist 2026-12-01): a refused open keeps the name of the document that stays on screen (Save writes that one), and the
+// error is read in full on a phone: the status line wraps instead of ending in an ellipsis.
+const BAD = { name: 'bad-garbage.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('PK not a Word document') };
+for (const [label, vp, touch] of [['phone 412x915', { width: 412, height: 915 }, true], ['desktop 1280x800', { width: 1280, height: 800 }, false], ['narrow 360x740', { width: 360, height: 740 }, true]] as const) {
+  test(`Docs ${label}: a refused open keeps the shown document's name and Save writes it (F9)`, async ({ browser }) => {
+    test.skip(!have('docs'), 'docs-web is not built');
+    const ctx = await browser.newContext({ viewport: vp, hasTouch: touch, isMobile: touch });
+    const page = await ctx.newPage();
+    await page.goto(base + '/');
+    const good = path.basename(DOCX);
+    await page.setInputFiles('#file', DOCX);
+    await expect(page.locator('#ed-cover')).toBeHidden({ timeout: 120_000 });
+    await editorUp(page, '/docs/');
+    await expect(page.locator('#ed-title')).toHaveText(good);
+    await page.setInputFiles('#file', BAD);
+    await expect(page.locator('#error')).toContainText(txt('en', 'err.open').replace('{name}', BAD.name).split('{error}')[0], { timeout: 120_000 });
+    await expect(page.locator('#ed-title')).toHaveText(good);
+    // F10: the whole message is on screen, not cut by the line's ellipsis
+    const st = page.locator('#ed-status');
+    await expect(st).toContainText(BAD.name);
+    const box = (await st.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+    expect(await st.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1)).toBe(true);
+    await page.frameLocator('iframe[src^="/docs/"]').locator('canvas').click({ position: { x: 200, y: 300 } });
+    const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60_000 }), page.keyboard.press('Control+s')]);
+    expect(dl.suggestedFilename()).toBe(good);
+    await ctx.close();
+  });
+}
+
+test('Docs: a refused first open shows the blank state, not the bad file name (F9)', async ({ page }) => {
+  test.skip(!have('docs'), 'docs-web is not built');
+  await page.goto(base + '/');
+  await page.setInputFiles('#file', BAD);
+  await expect(page.locator('#error')).toContainText(BAD.name, { timeout: 120_000 });
+  await expect(page.locator('#ed-title')).toHaveText(appName('docs'));
+});
+
 // A panic in the editor (wordcraft/0193) also lifts the cover and says what happened; the dead editor is replaced at the next open, and a
 // panic later on (no file opening) reads "The editor stopped working".
 test('Docs on a phone: an editor panic lifts the Opening cover with its message, the next open starts a fresh editor', async ({ browser }) => {
