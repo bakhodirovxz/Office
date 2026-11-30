@@ -138,8 +138,10 @@
     if (f && (f.dirty || f.rec) && !confirm(t('ed.dirty'))) return;   // f.rec: a recovered copy is on its way in
     if (f && f.auto) { f.auto = null; recDrop(a.id); }   // the unsaved work is discarded
     // a file over unsaved work the user just chose to leave: start the editor clean too, else it asks "Save changes?" again under the cover (2026-11-30)
-    if (f && (!file || f.dirty) && f.ready) { f.ready = false; f.dirty = false; f.phone = false; f.el.contentWindow.location.reload(); }
+    let was = f ? f.title || '' : '';   // the name the frame shows until this open succeeds (F9)
+    if (f && (!file || f.dirty) && f.ready) { was = ''; f.ready = false; f.dirty = false; f.phone = false; f.el.contentWindow.location.reload(); }
     f = frameOf(a);
+    f.was = was; f.title = file ? file.name : '';
     f.opening = file && SAYS_OPENED.includes(a.id) ? file.name : '';
     if (file) {
       f.pending = file; clearTimeout(f.timer);
@@ -178,7 +180,7 @@
       case 'back': home(); break;
       // while a file is opening, the editor's failure is that file's (wordcraft/0192: a refused open is answered, not left under the cover)
       // a panic (wordcraft/0193, d.panic) stops the editor for good: its message is shown for the user to report
-      case 'failed': fail(t(f.opening ? 'err.open' : d.panic ? 'err.crash' : 'err.failed', { name: f.opening, error: String(d.error) })); f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; f.dead = !!d.panic; break;
+      case 'failed': fail(t(f.opening ? 'err.open' : d.panic ? 'err.crash' : 'err.failed', { name: f.opening, error: String(d.error) })); if (f.opening) { f.title = f.was; $('ed-title').textContent = f.title || appName(f.app); } f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; f.dead = !!d.panic; break;
       case 'autosave':   // after a lost WebGL context too: the page is reloaded with it (revive)
         if (!(d.bytes instanceof ArrayBuffer)) return;
         f.auto = { name: baseName(d.name), bytes: d.bytes }; recPut(f.app.id, f.auto);

@@ -47,6 +47,8 @@ input[type=search], select { font: inherit; padding: 6px 8px; border: 1px solid 
   #ed-title, #ed-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #ed-title { flex: 0 1 auto; font-size: .95rem; }
   #ed-status { flex: 1 1 0; }
+  /* an error is read in full (F10): the line wraps instead of ending in an ellipsis */
+  body:has(#error:not([hidden])) #ed-status { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   /* the cover already says "Opening <name>…" in the middle: the header line stays for screen readers only */
   #editor:has(#ed-cover:not([hidden])) #ed-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   /* Home: two cards a row, so Open a file and Recent are not four screens down */

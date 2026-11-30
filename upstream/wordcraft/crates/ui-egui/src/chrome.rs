@@ -253,6 +253,9 @@ impl MacTitleBar {
     }
 }
 
+/// The title bar width (points) from which the "AutoSave" label has room beside the switch.
+const AUTOSAVE_LABEL_MIN_W: f32 = 370.0;
+
 pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     // macOS: shorter, so the system's traffic lights are centred in it; the tallest controls
@@ -284,13 +287,17 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
                 let block = app.autosave_block();
                 let on = app.autosaves();
                 let label = if block.is_some() { t.text_dim.gamma_multiply(0.6) } else { t.text_dim };
-                ui.label(egui::RichText::new(tl!("AutoSave")).font(regular(11.5)).color(label));
+                // The search box takes 260 points from the right: below this width the label would sit under it (F11), so only the switch stays.
+                if full.width() >= AUTOSAVE_LABEL_MIN_W {
+                    ui.label(egui::RichText::new(tl!("AutoSave")).font(regular(11.5)).color(label));
+                }
                 let (r, resp) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
                 let (fill, stroke, knob_fill) = match (&block, on) {
                     (Some(_), _) => (t.input.gamma_multiply(0.5), t.border.gamma_multiply(0.7), t.text_dim.gamma_multiply(0.45)),
                     (None, true) => (t.accent, t.accent, t.on_accent),
                     (None, false) => (t.input, t.border_strong, t.text_dim),
                 };
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, block.is_none(), on, tl!("AutoSave")));
                 ui.painter().rect(r, 8.0, fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
                 let knob = if on { r.max.x - 8.0 } else { r.min.x + 8.0 };
                 ui.painter().circle_filled(pos2(knob, r.center().y), 5.0, knob_fill);
@@ -840,6 +847,33 @@ mod tests {
             assert!(drawn(&h, id), "{id} is back");
         }
         assert!(h.ctx.read_response(qat_menu_button_id()).is_some());
+    }
+
+    /// F11: at 360 points the search box leaves no room for the "AutoSave" label (it was drawn under the box, cut to "AutoSav"): the label
+    /// goes, the switch stays with its accessible name.
+    #[test]
+    fn autosave_label_yields_to_the_search_box_on_a_narrow_title_bar() {
+        use egui_kittest::kittest::Queryable;
+        let count = |width: f32| {
+            let a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 300.0)).build_ui_state(
+                |ui, app: &mut WordApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    if app.fonts_frames < 2 {
+                        app.fonts_frames += 1;
+                        return;
+                    }
+                    title_bar(app, ui);
+                },
+                a,
+            );
+            h.run_steps(4);
+            h.query_all_by_label("AutoSave").count()
+        };
+        assert_eq!(count(1440.0), 2, "label and switch");
+        assert_eq!(count(412.0), 2, "412 points still has room");
+        assert_eq!(count(360.0), 1, "only the switch");
     }
 
     /// #3040: clicking a row in the Undo list hands the keyboard back to the document.
