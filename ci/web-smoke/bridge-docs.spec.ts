@@ -416,3 +416,27 @@ test('15 readOnly: Ctrl+S saves nothing, posts no save or failure to the host an
   expect(await count(page, 'wordcraft:failed')).toBe(0);
   expect(downloaded).toBe(false);
 });
+
+// Every open is answered with `opened` or `failed` (docs/phase5/r6.md, wordcraft/0192). Before, an open that left the document shown had no
+// answer at all, and a host's "Opening" cover stayed up for good (owner report 2026-12-01, Android app).
+async function sendFile(page: Page, name: string, bytes: number[]) {
+  await page.evaluate(([nm, b]) => {
+    const buf = new Uint8Array(b as number[]).buffer;
+    (window as any).__toEditor({ type: 'wordcraft:open', name: nm, bytes: buf }, [buf]);
+  }, [name, bytes] as const);
+}
+
+test('16 an open the editor refuses (not a Word document) is answered with failed and the reason', async ({ page }) => {
+  await sendFile(page, 'broken.docx', Array.from(Buffer.from('PK\x03\x04 this is not a Word document')));
+  await waitFor(page, 'wordcraft:failed', 1, 30_000);
+  expect((await msgs(page)).find((m) => m.type === 'wordcraft:failed').error).toBeTruthy();
+  expect(await count(page, 'wordcraft:opened')).toBe(0);
+});
+
+test('17 an open over unsaved changes is answered with opened while the editor asks about them', async ({ page }) => {
+  await type(page);
+  await expect.poll(() => lastDirty(page)).toBe(true);
+  await sendFile(page, NAME, Array.from(fs.readFileSync(DOCX)));
+  await waitFor(page, 'wordcraft:opened', 1, 30_000);
+  expect(await count(page, 'wordcraft:failed')).toBe(0);
+});

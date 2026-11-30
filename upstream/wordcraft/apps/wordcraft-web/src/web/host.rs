@@ -12,7 +12,8 @@
 //!   can't be blocked from a page, so this only removes the editor's own entries.
 //!   `dirty: true` (office overlay, wordcraft/0146) opens it with unsaved changes: the parent hands back a
 //!   `wordcraft:autosave` it kept (the page died), so it stays marked unsaved and keeps being autosaved.
-//! - `wordcraft:opened` (to the parent): `{ name }`, a document has replaced the one shown.
+//! - `wordcraft:opened` (to the parent): `{ name }`, a document has replaced the one shown, or the editor first asks about the
+//!   one the parent sent (its password, or the unsaved changes it would replace: wordcraft/0192). Every `open` gets this or `failed`.
 //! - `wordcraft:requestSave` (from the parent): save now, as File › Save does.
 //! - `wordcraft:save` (to the parent): `{ name, bytes }` (a transferred `ArrayBuffer`) for every
 //!   file WordCraft would otherwise download: Save, Save As and the exports. The parent stores it
@@ -40,8 +41,8 @@
 //! - `wordcraft:focusOut` (to the parent): `{ palette }`, the user pressed F6 (leave the editor, `palette`
 //!   false) or F1 (open the command palette, `palette` true); a canvas swallows Tab, so these are the
 //!   keyboard way out.
-//! - `wordcraft:failed` (to the parent): `{ error }` when the app couldn't start or save, or lost
-//!   its WebGL context (`webglcontextlost`: the page can't be drawn again, reload it).
+//! - `wordcraft:failed` (to the parent): `{ error }` when the app couldn't start, open the file the parent sent (wordcraft/0192)
+//!   or save, or lost its WebGL context (`webglcontextlost`: the page can't be drawn again, reload it).
 //!
 //! Only the parent window is heard or answered, and only on its origin: the page's own unless
 //! `&parent_origin=` names another. In host mode the page starts with an empty document and the
@@ -96,6 +97,8 @@ pub struct Bridge {
     name: Rc<RefCell<String>>,
     /// Frames left before the zoom of a document just opened is judged (see `sync`).
     zoom_check: Rc<Cell<u8>>,
+    /// The parent sent `wordcraft:open` and has had no `opened` or `failed` for it yet (wordcraft/0192).
+    asked: Rc<Cell<bool>>,
 }
 
 impl Bridge {
@@ -129,6 +132,7 @@ impl Bridge {
             document: Rc::default(),
             name: Rc::new(RefCell::new(DEFAULT_NAME.to_string())),
             zoom_check: Rc::default(),
+            asked: Rc::default(),
         })
     }
 
@@ -195,13 +199,28 @@ impl Bridge {
         if !warming && self.document.get().is_none() && wordcraft_ui_egui::office_overlay::narrow(ctx) {
             self.zoom_check.set(3);
         }
-        if !warming && self.document.replace(Some(id)).is_some_and(|shown| shown != id) {
+        let shown = (!warming).then(|| self.document.replace(Some(id)));
+        let replaced = shown.is_some_and(|shown| shown.is_some_and(|shown| shown != id));
+        if replaced {
             self.send(&[("type", "wordcraft:opened".into()), ("name", self.name.borrow().as_str().into())]);
             // A host-opened document starts at 100 %, whatever zoom or fit mode the file was saved with.
             let dirty = app.session.dirty;
             let _ = app.run("view.zoom", json!({"value": 100}));
             app.session.dirty = dirty;
             self.zoom_check.set(3);
+        }
+        // Every open the parent sends is answered (docs/phase5/r6.md, wordcraft/0192): an open that left the document shown (the file
+        // was refused, or the editor first asks for its password or about unsaved changes) had no answer, and the host's "Opening"
+        // cover stayed up over the editor's message for good. Asking is `opened` (the question is on the page); a refusal is `failed`.
+        // (The first document seen, `Some(None)`, may already be the parent's file: it counts as opened.)
+        if shown.is_some() && self.asked.replace(false) && !replaced {
+            let refused = shown.is_some_and(|shown| shown.is_some()) && app.dialog.is_none();
+            match app.status_msg.as_ref().filter(|_| refused) {
+                Some((error, _)) => self.post_failed(error),
+                None => {
+                    self.send(&[("type", "wordcraft:opened".into()), ("name", self.name.borrow().as_str().into())]);
+                }
+            }
         }
         // Once the page is laid out (a frame or two later): fit the width only when the page at
         // 100 % is wider than the view.
@@ -410,6 +429,7 @@ impl Bridge {
                     bridge.can_download.set(flag(&data, "canDownload"));
                     bridge.can_print.set(flag(&data, "canPrint"));
                     *bridge.name.borrow_mut() = name.clone();
+                    bridge.asked.set(true);
                     inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
                 }
                 Some("wordcraft:requestSave") => bridge.save_requested.set(true),

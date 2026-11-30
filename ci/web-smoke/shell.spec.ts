@@ -179,6 +179,20 @@ test('opening Docs fetches only the Docs bundle, under its own CSP', async ({ pa
   expect(wasm(w.urls).every((u) => u === w2[0])).toBe(true);
 });
 
+// A file the editor cannot open (owner report 2026-12-01, Android app: "Opening…" for good): on a phone in the desktop UI the cover
+// goes away and the shell says which file and why (wordcraft/0192 answers every open with opened or failed).
+test('Docs on a phone: a file the editor refuses lifts the Opening cover and names the file', async ({ browser }) => {
+  test.skip(!have('docs'), 'docs-web is not built');
+  const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, hasTouch: true, isMobile: true });
+  const page = await ctx.newPage();
+  await page.goto(base + '/');
+  await page.setInputFiles('#file', { name: 'old.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from('PK\x03\x04 not a Word document') });
+  await expect(page.locator('#ed-cover')).toHaveText(txt('en', 'ed.opening').replace('{name}', 'old.docx'));
+  await expect(page.locator('#ed-cover')).toBeHidden({ timeout: 120_000 });
+  await expect(page.locator('#error')).toContainText(txt('en', 'err.open').replace('{name}', 'old.docx').split('{error}')[0]);
+  await ctx.close();
+});
+
 test('Docs round trip: open a file from the shell, save it, find it in Recent, reopen it', async ({ page }) => {
   test.skip(!have('docs'), 'docs-web is not built');
   const w = watch(page);

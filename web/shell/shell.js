@@ -173,7 +173,8 @@
       case 'focusOut': if (d.palette) pal.open(); else $('back').focus(); break;
       case 'phone': f.phone = !!d.on; bars(); break;
       case 'back': home(); break;
-      case 'failed': f.opening = ''; cover(); fail(t('err.failed', { error: String(d.error) })); f.lost = d.error === 'webglcontextlost'; break;
+      // while a file is opening, the editor's failure is that file's (wordcraft/0192: a refused open is answered, not left under the cover)
+      case 'failed': fail(t(f.opening ? 'err.open' : 'err.failed', { name: f.opening, error: String(d.error) })); f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; break;
       case 'autosave':   // after a lost WebGL context too: the page is reloaded with it (revive)
         if (!(d.bytes instanceof ArrayBuffer)) return;
         f.auto = { name: baseName(d.name), bytes: d.bytes }; recPut(f.app.id, f.auto);
