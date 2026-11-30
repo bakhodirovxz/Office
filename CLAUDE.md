@@ -39,6 +39,8 @@ Progress, measurements and risks live in [docs/STATUS.md](docs/STATUS.md) — ke
   is confusing and uncomfortable, and the desktop UI is familiar to everyone. Phones (our app, browsers, integrator WebViews,
   DocsAPI `type:"mobile"` included) get the desktop UI, made to work on a narrow touch screen. This replaces the phone-layout
   direction of WP6 (PLAN D5); the touch features that are not layout (handles, long press, keyboard and IME fixes) stay.
+  Refined the same day: the desktop UI is the default, and one visible button switches to the phone layout and back (the
+  choice is remembered per device).
 - **Priority:** fidelity → mobile → co-editing.
 - **Accounts are optional** (owner, 2026-10-21): fully open source, most users have no HRM. Local mode needs no login; connecting to a server is optional; the HRM is one configured token issuer or SSO provider, never required or hard-coded.
 - **Phase 7 plugins** (owner, 2026-11-06, all recommendations accepted; docs/phase7/PLAN.md 13.4): Docs + Sheets + Slides (PDF later);
