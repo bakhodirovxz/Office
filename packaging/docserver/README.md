@@ -170,8 +170,9 @@ Your own Android or iOS app can embed the editor in a WebView with the same Docs
   `DOCSERVER_ALLOW_OPAQUE_ORIGIN=1` (it removes the frame check for everyone, see dropin.md D3b). Otherwise the editor never opens and
   `onError` arrives after 30 s.
 
-Add `"type": "mobile"` to the config to always get the phone layout (Docs; Sheets, Slides and PDF use their desktop layout for now).
-Without it a phone gets the phone layout anyway; `type` changes the layout only, never what the user may do.
+A phone gets the desktop UI of every editor, made to work on a narrow touch screen, with or without `"type": "mobile"` in the
+config. In Docs the user can switch to the phone layout with the status bar's Phone button and back; the choice is kept per device.
+`type` never changes what the user may do.
 
 What the app must set (a WebView does none of it by default):
 
