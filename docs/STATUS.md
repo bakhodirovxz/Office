@@ -2,11 +2,13 @@
 
 **Current phase:** 6 (branch `phase-6`, plan `docs/phase6/PLAN.md`; phase 7 runs in parallel). **Phase 5 closed on 2026-11-27** (owner "Go"; close-out in `docs/phase5/gate-review.md` §10: plain http allowed as ONLYOFFICE does (overruling https-only), L1-L5 fixed now (L2 done, 42cadb0e), WP13 after the gate; section 8 and the Phase 4 carry-over not run, carried to Phase 6). **Phase 4 closed on 2026-11-23** (owner "go"; close-out in `docs/phase4/gate-review.md` §11: WP23 staff sessions, the Narrator walk, Windows 11 and domain rows closed without being run, carried to Phase 5). **Phase 3 closed on 2026-10-22** (owner "go"): `ci.sh full` 28/28, the silent-loss ratchet 0 new, gate review and close-out in `docs/phase3/gate-review.md` (§10 carry-forward list). O8 not answered: the code default stays the native PDF → DOCX engine with the D5 fallback.
 
-**2026-12-02: F13 landscape page room, Docs (branch `p6-landscape` from `phase-6` d53bc6a1; owner approved 2026-12-01; checklist F13).** Under 500 points of window
+**2026-12-02/03: F13 landscape page room, Docs (branch `p6-landscape` from `phase-6` d53bc6a1; owner approved 2026-12-01; checklist F13).** Under 500 points of window
 height the Docs ribbon is its tab row only; a tap on a tab drops its ribbon over the page until a command, Esc, a tap outside or the same tab again (wordcraft/0195,
 `office_overlay.rs` `ribbon_drop_down`); no rulers there; under 220 points (the soft keyboard up) no title bar or status bar either; the shell header is 41 px under
-500 px and hides under 260 px. Chrome 210 to 94 points: about 8 to 13 lines at 412 dp in the app, 0 to about 6 in Chrome at 360 dp (computed; device shots, sizes and
-Playwright pending the CI window). 3 kittests (fail without the change). Sheets, Slides, PDF: follow-ups.
+500 px and hides under 260 px. Emulator (11 pt lines at Text Width): app 412 dp 3 to 8, 360 dp 1 to 7, Chrome 360 dp 0 to 7; keyboard up 0 to 2-4 lines, caret line
+shown (two emulator findings fixed in the patch: a tab tap raised the keyboard, the caret line stayed under the keyboard at 360 dp). `ci.sh sizes` ok (Docs headroom
+34,030 B); Playwright shell 34, a11y 6, bridge-docs 19 pass; 4 kittests. APK `E:/office-target/p6-landscape/hoshiya-landscape.apk` (SHA-256 `e423039e...b2f150`).
+Sheets, Slides, PDF: follow-ups.
 
 **2026-12-01: F9, F10, F11 of the desktop-UI re-run fixed (branch `p6-f9`, from `phase-6` 8184c640).** F9: a refused open keeps the shown document's name (blank state: the app name) and Save writes the shown document (`web/shell/shell.js` `show`, `failed`); F10: the open error wraps in the header on narrow windows (`shell.css`); F11: the Docs title bar drops the "AutoSave" label below 370 points, the switch stays with its accessible name (wordcraft/0194). Tests: `shell.spec.ts` 34/34 (4 new F9/F10 cases fail on the old shell), `bridge-docs.spec.ts` 19/19, `a11y-palette.spec.ts` 6/6, ui-egui `chrome` kittest; `ci.sh sizes` ok (Docs headroom 36,993 B, shell 15,203 B); `verify-queue.sh wordcraft` 69 patches OK; `register check` 231/231; `i18n check-stale` ok. Build output: shared `E:/office-target/p6-recheck`.
 

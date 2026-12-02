@@ -443,6 +443,11 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                                 // office overlay (wordcraft/0195): on a short window a tab drops its ribbon down; the same tab again puts it away.
                                 let peek = crate::office_overlay::ribbon_peek(ui.ctx());
                                 crate::office_overlay::set_ribbon_peek(ui.ctx(), tab != "File" && !(peek && active));
+                                // A tab tap on a short window does not hand the page the keyboard it did not have: the soft keyboard would cover the
+                                // dropped-down ribbon (emulator, 412 dp landscape). The focused tab keeps `refocus_after_chrome_click` away.
+                                if crate::office_overlay::short(ui.ctx()) && !app.canvas.focused {
+                                    resp.request_focus();
+                                }
                                 let _ = app.run("ui.tab", json!({"tab": tab}));
                             }
                             if resp.double_clicked() && tab != "File" {

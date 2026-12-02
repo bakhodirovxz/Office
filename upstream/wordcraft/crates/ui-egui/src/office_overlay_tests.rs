@@ -304,8 +304,20 @@ fn a_short_window_shows_the_ribbon_tabs_and_drops_a_tab_down_on_a_tap() {
         assert!(count(&h, "Insert") > 0, "{w}x{hgt}: the tab row is shown");
         assert_eq!(count(&h, "Paste (⌘V)"), 0, "{w}x{hgt}: the ribbon body is not");
         let page = h.state().canvas.viewport.expect("the page is drawn");
+        // A phone opens a document without the keyboard (wordcraft/0145, 0190): the page has no focus until the user taps it.
+        h.ctx.memory_mut(|m| m.stop_text_input());
+        (h.state_mut().canvas.focused, h.state_mut().canvas.want_focus) = (false, false);
+        if let Some((id, _)) = h.state().canvas.widget_id {
+            h.ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        h.run_steps(2);
+        assert!(!h.state().canvas.focused, "{w}x{hgt}: the page has no keyboard focus");
         tap_tab(&mut h, "Home");
         assert!(count(&h, "Paste (⌘V)") > 0, "{w}x{hgt}: a tap on Home drops its ribbon down");
+        assert!(
+            !h.state().canvas.focused && !h.state().canvas.want_focus,
+            "{w}x{hgt}: and does not raise the soft keyboard (the page stays unfocused)"
+        );
         assert_eq!(h.state().canvas.viewport, Some(page), "{w}x{hgt}: over the page, which does not move");
         {
             use egui_kittest::kittest::Queryable;
@@ -352,4 +364,23 @@ fn a_tiny_window_keeps_its_height_for_the_page() {
     assert!(count(&h, "Insert") > 0, "the tab row stays");
     let page = h.state().canvas.viewport.expect("the page is drawn");
     assert!(page.height() >= 150.0, "the page gets all but the tab row: {page:?}");
+}
+
+/// The soft keyboard up at 360 dp in landscape leaves about 100 points of page: the caret's line is scrolled fully into it (emulator, 2026-12-03:
+/// the caret line stayed just under the keyboard, because the caret rectangle with its margins was taller than the page).
+#[test]
+fn the_caret_line_is_scrolled_into_a_tiny_page() {
+    // 110 points: the 30-point tab row and a page of about 64 points, as at 360 dp with Gboard up.
+    let mut h = editor(800.0, 110.0);
+    for n in 0..40 {
+        h.state_mut().run("text.insert", serde_json::json!({"text": format!("Line {n}")})).unwrap();
+        h.state_mut().execute("text.newParagraph", serde_json::json!({})).unwrap();
+        h.run_steps(2);
+    }
+    h.state_mut().canvas.scroll_to_caret = true;
+    h.run_steps(3);
+    let page = h.state().canvas.viewport.expect("the page is drawn");
+    let caret = h.output().platform_output.ime.expect("the page has the caret").cursor_rect;
+    assert!(page.height() < 70.0, "a tiny page: {page:?}");
+    assert!(page.contains_rect(caret), "the caret {caret:?} is inside the page {page:?}");
 }

@@ -12,17 +12,21 @@ tab again, or when the window is no longer short. The rulers give their room to 
 keyboard up in landscape) the title bar and the status bar step aside as well, so the caret's line has room. Taller windows are
 unchanged. Most of the ribbon.rs lines are re-indentation: the ribbon body became a closure shown either as the panel or in the
 drop-down.
+On the emulator (412 dp landscape) a tap on a tab gave the page the keyboard focus, and Gboard covered the dropped-down ribbon: a tab
+tap on a short window now keeps the focus on the tab when the page did not have it. With the keyboard up at 360 dp the caret line
+stayed just under it: the caret-follow margins (40 and 60 points) made the scroll target taller than the page, which egui then
+counts as in view; the margins are now at most what fits.
 ---
- crates/ui-egui/src/canvas.rs               |   5 ++--
+ crates/ui-egui/src/canvas.rs               |  10 +++++--
  crates/ui-egui/src/chrome.rs               |   7 +++++
  crates/ui-egui/src/lib.rs                  |   1 +
- crates/ui-egui/src/office_overlay.rs       |  60 ++++++++++++++++++++++++++++++++++++++
- crates/ui-egui/src/office_overlay_tests.rs |  86 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
- crates/ui-egui/src/ribbon.rs               | 173 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++-------------------------------------------------
- 6 files changed, 252 insertions(+), 80 deletions(-)
+ crates/ui-egui/src/office_overlay.rs       |  60 +++++++++++++++++++++++++++++++++++++
+ crates/ui-egui/src/office_overlay_tests.rs | 117 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ crates/ui-egui/src/ribbon.rs               | 178 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++------------------------------------------------
+ 6 files changed, 292 insertions(+), 81 deletions(-)
 
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index a0f4777c..55fd588a 100644
+index a0f4777c..de9e0b7a 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
 @@ -1001,11 +1001,12 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
@@ -40,6 +44,18 @@ index a0f4777c..55fd588a 100644
      let (hruler, vruler, area) = if show_ruler {
          let h = Rect::from_min_max(pos2(full.min.x + RULER, full.min.y), pos2(full.max.x, full.min.y + RULER));
          let v = Rect::from_min_max(pos2(full.min.x, full.min.y + RULER), pos2(full.min.x + RULER, full.max.y));
+@@ -1116,7 +1117,10 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+             pos2(pr.min.x + c.x * geo.scale, pr.min.y + c.top * geo.scale),
+             vec2((c.width * geo.scale).max(2.0), c.height * geo.scale),
+         );
+-        scroll_target = Some(r.expand2(vec2(40.0, 60.0)));
++        // office overlay (wordcraft/0195): the margins around the caret never make the target taller (or wider) than the page, or the scroll
++        // leaves a caret just outside a tiny page "in view" (the soft keyboard up in landscape).
++        let fit = |pad: f32, room: f32, size: f32| pad.min(((room - size) / 2.0).max(0.0));
++        scroll_target = Some(r.expand2(vec2(fit(40.0, area.width(), r.width()), fit(60.0, area.height(), r.height()))));
+     }
+     app.canvas.scroll_to_caret = false;
+     let mut origin = area.min;
 diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
 index 7598db86..df085611 100644
 --- a/crates/ui-egui/src/chrome.rs
@@ -149,10 +165,10 @@ index 47573680..8a09fe82 100644
  pub fn phone_reading() -> bool {
      PHONE_READING.load(std::sync::atomic::Ordering::Relaxed)
 diff --git a/crates/ui-egui/src/office_overlay_tests.rs b/crates/ui-egui/src/office_overlay_tests.rs
-index 9d154f5a..13e9bbb5 100644
+index 9d154f5a..123dfa39 100644
 --- a/crates/ui-egui/src/office_overlay_tests.rs
 +++ b/crates/ui-egui/src/office_overlay_tests.rs
-@@ -267,3 +267,89 @@ fn autosave_and_save_keep_the_picture_of_an_opened_document() {
+@@ -267,3 +267,120 @@ fn autosave_and_save_keep_the_picture_of_an_opened_document() {
      b.run("text.insert", json!({"text": "E"})).unwrap();
      assert!(media_parts(&o::autosave_bytes(&b, "phone-ux.docx").unwrap()).is_empty(), "the picture was replaced");
  }
@@ -193,8 +209,20 @@ index 9d154f5a..13e9bbb5 100644
 +        assert!(count(&h, "Insert") > 0, "{w}x{hgt}: the tab row is shown");
 +        assert_eq!(count(&h, "Paste (⌘V)"), 0, "{w}x{hgt}: the ribbon body is not");
 +        let page = h.state().canvas.viewport.expect("the page is drawn");
++        // A phone opens a document without the keyboard (wordcraft/0145, 0190): the page has no focus until the user taps it.
++        h.ctx.memory_mut(|m| m.stop_text_input());
++        (h.state_mut().canvas.focused, h.state_mut().canvas.want_focus) = (false, false);
++        if let Some((id, _)) = h.state().canvas.widget_id {
++            h.ctx.memory_mut(|m| m.surrender_focus(id));
++        }
++        h.run_steps(2);
++        assert!(!h.state().canvas.focused, "{w}x{hgt}: the page has no keyboard focus");
 +        tap_tab(&mut h, "Home");
 +        assert!(count(&h, "Paste (⌘V)") > 0, "{w}x{hgt}: a tap on Home drops its ribbon down");
++        assert!(
++            !h.state().canvas.focused && !h.state().canvas.want_focus,
++            "{w}x{hgt}: and does not raise the soft keyboard (the page stays unfocused)"
++        );
 +        assert_eq!(h.state().canvas.viewport, Some(page), "{w}x{hgt}: over the page, which does not move");
 +        {
 +            use egui_kittest::kittest::Queryable;
@@ -242,8 +270,27 @@ index 9d154f5a..13e9bbb5 100644
 +    let page = h.state().canvas.viewport.expect("the page is drawn");
 +    assert!(page.height() >= 150.0, "the page gets all but the tab row: {page:?}");
 +}
++
++/// The soft keyboard up at 360 dp in landscape leaves about 100 points of page: the caret's line is scrolled fully into it (emulator, 2026-12-03:
++/// the caret line stayed just under the keyboard, because the caret rectangle with its margins was taller than the page).
++#[test]
++fn the_caret_line_is_scrolled_into_a_tiny_page() {
++    // 110 points: the 30-point tab row and a page of about 64 points, as at 360 dp with Gboard up.
++    let mut h = editor(800.0, 110.0);
++    for n in 0..40 {
++        h.state_mut().run("text.insert", serde_json::json!({"text": format!("Line {n}")})).unwrap();
++        h.state_mut().execute("text.newParagraph", serde_json::json!({})).unwrap();
++        h.run_steps(2);
++    }
++    h.state_mut().canvas.scroll_to_caret = true;
++    h.run_steps(3);
++    let page = h.state().canvas.viewport.expect("the page is drawn");
++    let caret = h.output().platform_output.ime.expect("the page has the caret").cursor_rect;
++    assert!(page.height() < 70.0, "a tiny page: {page:?}");
++    assert!(page.contains_rect(caret), "the caret {caret:?} is inside the page {page:?}");
++}
 diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
-index d9d63e90..5c23d313 100644
+index d9d63e90..e335905d 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
 @@ -302,7 +302,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
@@ -255,17 +302,22 @@ index d9d63e90..5c23d313 100644
          .exact_size(30.0)
          .frame(egui::Frame::NONE.fill(t.tab_strip).inner_margin(egui::Margin { left: 8, right: 10, top: 0, bottom: 0 }))
          .show(ui, |ui| {
-@@ -440,6 +440,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+@@ -440,6 +440,14 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                                  ui.painter().rect_filled(u, 2.0, t.accent);
                              }
                              if resp.clicked() {
 +                                // office overlay (wordcraft/0195): on a short window a tab drops its ribbon down; the same tab again puts it away.
 +                                let peek = crate::office_overlay::ribbon_peek(ui.ctx());
 +                                crate::office_overlay::set_ribbon_peek(ui.ctx(), tab != "File" && !(peek && active));
++                                // A tab tap on a short window does not hand the page the keyboard it did not have: the soft keyboard would cover the
++                                // dropped-down ribbon (emulator, 412 dp landscape). The focused tab keeps `refocus_after_chrome_click` away.
++                                if crate::office_overlay::short(ui.ctx()) && !app.canvas.focused {
++                                    resp.request_focus();
++                                }
                                  let _ = app.run("ui.tab", json!({"tab": tab}));
                              }
                              if resp.double_clicked() && tab != "File" {
-@@ -471,6 +474,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+@@ -471,6 +479,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                              egui::Popup::menu(&resp).show(|ui| {
                                  for (tab, shown) in left_out {
                                      if ui.selectable_label(app.ui.tab == tab, shown).clicked() {
@@ -273,7 +325,7 @@ index d9d63e90..5c23d313 100644
                                          let _ = app.run("ui.tab", json!({"tab": tab}));
                                          ui.close();
                                      }
-@@ -480,89 +484,102 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+@@ -480,89 +489,102 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                      });
                  });
              });

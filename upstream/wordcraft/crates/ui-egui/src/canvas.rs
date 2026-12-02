@@ -1117,7 +1117,10 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             pos2(pr.min.x + c.x * geo.scale, pr.min.y + c.top * geo.scale),
             vec2((c.width * geo.scale).max(2.0), c.height * geo.scale),
         );
-        scroll_target = Some(r.expand2(vec2(40.0, 60.0)));
+        // office overlay (wordcraft/0195): the margins around the caret never make the target taller (or wider) than the page, or the scroll
+        // leaves a caret just outside a tiny page "in view" (the soft keyboard up in landscape).
+        let fit = |pad: f32, room: f32, size: f32| pad.min(((room - size) / 2.0).max(0.0));
+        scroll_target = Some(r.expand2(vec2(fit(40.0, area.width(), r.width()), fit(60.0, area.height(), r.height()))));
     }
     app.canvas.scroll_to_caret = false;
     let mut origin = area.min;
