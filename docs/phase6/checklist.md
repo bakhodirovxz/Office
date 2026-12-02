@@ -300,6 +300,31 @@ Counts of the 68 cells (17 rows x 4 surfaces; 4, 4b, 5 and 6/6b separate): **PAS
 - **F12 (info) After the app was killed with unsaved edits, opening a file by VIEW first asks "This document has unsaved changes. Leave it anyway?"** (A412, A360). The recovered document (header "Recovered unsaved changes: wp...", cut by the same ellipsis) is what Cancel returns to; OK opens the VIEW file.
   This is crash recovery plus the walk step 6 prompt working as built, but the user has not edited in this session and the file they opened is not shown until they answer.
 - **F13 (known, open since `narrow.md`) Landscape leaves little or no page.** About 8 lines (A412), 4 (A360), 2 (C412), **0 lines (C360 in Chrome)**: ribbon, ruler and status bar fill the window. Not new.
+  **Fixed 2026-12-02/03 (`p6-landscape`, wordcraft/0195; owner approved 2026-12-01).** Below 500 points of window height the ribbon is its tab row only (Word's "Show Tabs");
+  a tap on a tab drops that tab's ribbon over the page (the page does not move) and it goes away after a command, on Esc, on a tap outside it, on the same tab again or on a turn to
+  portrait; no rulers there. Below 220 points (the soft keyboard up) the title bar and status bar step aside too; the shell's header is 41 px under 500 px and hides under 260 px
+  (`web/shell/shell.css`; still in the accessibility tree, shown while focused). Two problems found on the emulator and fixed in the same patch: a tab tap gave the page the keyboard
+  focus, so Gboard covered the dropped-down ribbon (`evidence/landscape/app-412-first-build-tab-raised-keyboard.png`); with the keyboard up at 360 dp the caret line stayed under it
+  (the caret-follow margins were taller than the page).
+  **Measured** (synthetic `scripts/mobile/fixtures/lines.docx`, 80 numbered 11 pt lines; full lines visible, opened in portrait at Text Width and turned; `HRM_Pixel_8`, Chrome 158,
+  WebView 157, Gboard 15.1; APK `E:/office-target/p6-landscape/hoshiya-landscape.apk` 53,413,506 B, SHA-256 `e423039e09539cf2f0af7c963f83b75b4627eec038d56f40f9733583e6b2f150`, debug-signed;
+  before = `p6-openfix` APK and the phase-6 CI dist):
+
+  | Surface | Before | After | Evidence (`evidence/landscape/`) |
+  |---|---|---|---|
+  | App 412 dp (Text Width 132 / 135 %) | 3 | 8 | `app-412-before.png`, `app-412-after.png` |
+  | App 360 dp (114 / 117 %) | 1 | 7 | `app-360-before.png`, `app-360-after.png` |
+  | Chrome 412 dp (135 %) | about 2 (row 9 above) | 6 | `chrome-412-after.png` |
+  | Chrome 360 dp (117 %) | 0 (row 9 above) | 7 (the shell header hides: the window is 251 px) | `chrome-360-after.png` |
+  | App 412 dp, keyboard up | 0 (typing blind) | 4 at 100 %, caret line shown | `app-412-before-keyboard.png`, `app-412-after-keyboard.png` |
+  | App 360 dp, keyboard up (117 %) | 0 | 2, caret line shown | `app-360-after-keyboard.png` |
+  | Chrome 360 dp, keyboard up | not run | 2, caret line shown (Chrome pans the tab row out of view) | `chrome-360-after-keyboard.png` |
+  | Desktop Chromium 915x412 / 800x360 / 915x200, touch | 5 / 4 / 0 | 9 / 8 / 5 | `before-docs-l*-editor.png`, `after-docs-l*-{editor,tab-tapped,command-ran}.png` |
+
+  Tab tap and command: `app-412-after-tab-tapped.png` (ribbon over the page, no keyboard), `app-412-after-command-ran.png` (closed; Format Painter's own focus raises the keyboard, as with
+  the full ribbon: upstream `widgets::run_from_ribbon`), `app-360-after-tab-tapped.png`. Tests: `office_overlay_tests::a_short_window_shows_the_ribbon_tabs_and_drops_a_tab_down_on_a_tap`,
+  `a_tall_window_keeps_its_ribbon`, `a_tiny_window_keeps_its_height_for_the_page`, `the_caret_line_is_scrolled_into_a_tiny_page`.
+  Docs only: Sheets and Slides draw tabs and ribbon in one panel and expand it inline on a tap (gridcraft `ribbon.rs:170`, deckcraft `ribbon.rs:174`), PDF has its own chrome: follow-ups.
 - **F14 (environment, unresolved) The emulator froze 6 times while Chrome (not the app) was in the foreground**, each time right after a heavy Docs change in the tab: a pinch-out (3 times: C412 twice, C360 once), the Phone button on C412 after a reload (that one recovered by itself after about 3 minutes), setting the zoom to 100 % at 360 dp, and the Phone button at 360 dp.
   `adb shell` did not answer for 5 to over 10 minutes; 5 times (the last at the end of the run) the emulator had to be killed and cold booted. Host load was 3 % while it was frozen. The app's WebView ran the same gestures on both sizes with no freeze.
   The one Chrome pinch that returned at 412 dp zoomed **out** to 12 % for fingers moving apart (`c412-7-pinch-anomaly-4up.png`), and the next three behaved as expected (apart: 12 to 60 %, together: 60 to 12 %). So Chrome pinch is **unproven** here (BLOCKED), not shown broken;
