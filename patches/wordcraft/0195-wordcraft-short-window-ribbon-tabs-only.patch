@@ -1,0 +1,455 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Wed, 2 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: a short window shows the ribbon's tab row only, a
+ tapped tab drops its ribbon over the page
+
+F13 (checklist 2026-12-01, owner approved 2026-12-01): a phone in landscape in the desktop UI had 0-8 lines of page under the title bar,
+tab row, ribbon, ruler and status bar. Below 500 points of height the ribbon is its tab row only (Word's "Show Tabs"); a tap on a tab
+drops that tab's ribbon over the page (an Order::Middle area under the tab row, the page does not move), and it goes away once a
+command ran in it (`WordApp::run` counts runs), on Esc, on a press outside it and the tab row (not on a menu it opened), on the same
+tab again, or when the window is no longer short. The rulers give their room to the page there too. Below 220 points (the soft
+keyboard up in landscape) the title bar and the status bar step aside as well, so the caret's line has room. Taller windows are
+unchanged. Most of the ribbon.rs lines are re-indentation: the ribbon body became a closure shown either as the panel or in the
+drop-down.
+---
+ crates/ui-egui/src/canvas.rs               |   5 ++--
+ crates/ui-egui/src/chrome.rs               |   7 +++++
+ crates/ui-egui/src/lib.rs                  |   1 +
+ crates/ui-egui/src/office_overlay.rs       |  60 ++++++++++++++++++++++++++++++++++++++
+ crates/ui-egui/src/office_overlay_tests.rs |  86 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ crates/ui-egui/src/ribbon.rs               | 173 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++-------------------------------------------------
+ 6 files changed, 252 insertions(+), 80 deletions(-)
+
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index a0f4777c..55fd588a 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -1001,11 +1001,12 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+             app.canvas.scroll_request = Some(vec2(0.0, app.canvas.scroll_offset.y));
+         }
+     }
+-    // A narrow window (a phone in the desktop UI, wordcraft/0190) gives the rulers' room to the page.
++    // A narrow window (a phone in the desktop UI, wordcraft/0190) or a short one (landscape, 0195) gives the rulers' room to the page.
+     let show_ruler = app.session.view.ruler
+         && app.session.view.mode == wordcraft_layout::ViewMode::Print
+         && !app.session.view.read_mode
+-        && !crate::office_overlay::narrow(ui.ctx());
++        && !crate::office_overlay::narrow(ui.ctx())
++        && !crate::office_overlay::short(ui.ctx());
+     let (hruler, vruler, area) = if show_ruler {
+         let h = Rect::from_min_max(pos2(full.min.x + RULER, full.min.y), pos2(full.max.x, full.min.y + RULER));
+         let v = Rect::from_min_max(pos2(full.min.x, full.min.y + RULER), pos2(full.min.x + RULER, full.max.y));
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 7598db86..df085611 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -257,6 +257,10 @@ impl MacTitleBar {
+ const AUTOSAVE_LABEL_MIN_W: f32 = 370.0;
+ 
+ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
++    // office overlay (wordcraft/0195): a phone in landscape with the soft keyboard up keeps its few lines for the page.
++    if crate::office_overlay::tiny(ui.ctx()) {
++        return;
++    }
+     let t = Tokens::get(ui.ctx());
+     // macOS: shorter, so the system's traffic lights are centred in it; the tallest controls
+     // shrink to keep a margin above and below them.
+@@ -438,6 +442,9 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
+ }
+ 
+ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
++    if crate::office_overlay::tiny(ui.ctx()) {
++        return;
++    }
+     let t = Tokens::get(ui.ctx());
+     // A narrow window (a phone in the desktop UI, wordcraft/0190): a taller bar for a finger, no zoom slider and no Focus button; the items
+     // on the left give way (the last first) before they would run under the controls on the right, as Word drops them on a narrow window.
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 79f74f17..a746de2c 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -879,6 +879,7 @@ impl WordApp {
+     /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
+     /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).
+     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
++        office_overlay::ran();
+         // Comment text still being typed is written first, so a save or export has it and a
+         // close, New or Open counts it as a change (#1348). A draft the document refuses is not
+         // part of it: saving and exporting go on without it (the refusal stays on the status
+diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
+index 47573680..8a09fe82 100644
+--- a/crates/ui-egui/src/office_overlay.rs
++++ b/crates/ui-egui/src/office_overlay.rs
+@@ -192,6 +192,66 @@ pub fn narrow(ctx: &egui::Context) -> bool {
+     ctx.content_rect().width() < NARROW
+ }
+ 
++/// A window this short (points; a phone in landscape, wordcraft/0195, F13) shows the ribbon as its tab row only (Word's "Show Tabs"): a tap on
++/// a tab drops that tab's ribbon over the page (`ribbon_drop_down`), and the rulers give their room to the page.
++pub const SHORT: f32 = 500.0;
++/// Shorter still (a phone in landscape with the soft keyboard up): the title bar and the status bar step aside too, so the caret's line has room.
++pub const TINY: f32 = 220.0;
++
++pub fn short(ctx: &egui::Context) -> bool {
++    ctx.content_rect().height() < SHORT
++}
++
++pub fn tiny(ctx: &egui::Context) -> bool {
++    ctx.content_rect().height() < TINY
++}
++
++thread_local! {
++    static RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
++}
++
++/// Counts `WordApp::run` calls (per thread: one app per thread, the tests run in parallel): the dropped-down ribbon closes once a command ran in it.
++pub fn ran() {
++    RUNS.with(|r| r.set(r.get() + 1));
++}
++
++const PEEK: &str = "office-ribbon-peek";
++
++/// Whether a short window's ribbon is dropped down over the page; a window that is no longer short puts it away (a turn to portrait).
++pub fn ribbon_peek(ctx: &egui::Context) -> bool {
++    let on = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PEEK))).unwrap_or(false);
++    if on && !short(ctx) {
++        set_ribbon_peek(ctx, false);
++    }
++    on && short(ctx)
++}
++
++pub fn set_ribbon_peek(ctx: &egui::Context, on: bool) {
++    ctx.data_mut(|d| d.insert_temp(egui::Id::new(PEEK), on));
++}
++
++/// Draw the ribbon (`show`) dropped down over the page under the tab row `strip`. It closes once a command ran in it, on Esc, or on a press
++/// outside it and the tab row (not on a menu it opened). Returns true when a command closed it.
++pub fn ribbon_drop_down(ctx: &egui::Context, strip: egui::Rect, show: impl FnOnce(&mut egui::Ui)) -> bool {
++    let (runs, popup) = (RUNS.with(std::cell::Cell::get), egui::Popup::is_any_open(ctx));
++    let rect = egui::Rect::from_min_size(strip.left_bottom(), egui::vec2(strip.width(), crate::widgets::CONTENT_H + crate::widgets::LABEL_H + 10.0));
++    egui::Area::new(egui::Id::new(PEEK)).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
++        show(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)));
++        ui.allocate_rect(rect, egui::Sense::hover());
++    });
++    let ran = RUNS.with(std::cell::Cell::get) != runs;
++    let esc = !popup && !egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
++    let presses: Vec<egui::Pos2> = ctx.input(|i| {
++        i.events.iter().filter_map(|e| if let egui::Event::PointerButton { pos, pressed: true, .. } = e { Some(*pos) } else { None }).collect()
++    });
++    let outside =
++        presses.into_iter().any(|p| !rect.contains(p) && !strip.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
++    if ran || esc || outside {
++        set_ribbon_peek(ctx, false);
++    }
++    ran
++}
++
+ /// The phone layout shows the document for reading (wordcraft/0143): a tap does not put a caret in it and the soft keyboard stays down.
+ pub fn phone_reading() -> bool {
+     PHONE_READING.load(std::sync::atomic::Ordering::Relaxed)
+diff --git a/crates/ui-egui/src/office_overlay_tests.rs b/crates/ui-egui/src/office_overlay_tests.rs
+index 9d154f5a..13e9bbb5 100644
+--- a/crates/ui-egui/src/office_overlay_tests.rs
++++ b/crates/ui-egui/src/office_overlay_tests.rs
+@@ -267,3 +267,89 @@ fn autosave_and_save_keep_the_picture_of_an_opened_document() {
+     b.run("text.insert", json!({"text": "E"})).unwrap();
+     assert!(media_parts(&o::autosave_bytes(&b, "phone-ux.docx").unwrap()).is_empty(), "the picture was replaced");
+ }
++
++/// The whole editor in a window of `w` x `h` points, a blank document open (wordcraft/0195 tests).
++fn editor(w: f32, h: f32) -> egui_kittest::Harness<'static, crate::WordApp> {
++    let a = crate::WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
++    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(w, h)).build_ui_state(
++        |ui, app: &mut crate::WordApp| {
++            let ctx = ui.ctx().clone();
++            app.logic(&ctx);
++            app.ui(ui);
++        },
++        a,
++    );
++    h.run_steps(4);
++    h
++}
++
++fn count(h: &egui_kittest::Harness<'static, crate::WordApp>, label: &str) -> usize {
++    use egui_kittest::kittest::Queryable;
++    h.query_all_by_label(label).count()
++}
++
++fn tap_tab(h: &mut egui_kittest::Harness<'static, crate::WordApp>, tab: &str) {
++    use egui_kittest::kittest::Queryable;
++    // The tab row is drawn first: its button comes before any of the ribbon's with the same name.
++    h.query_all_by_role_and_label(egui::accesskit::Role::Button, tab).next().expect("the tab").click();
++    h.run_steps(3);
++}
++
++/// F13: a phone in landscape (915 x 412, 800 x 360 points) shows the ribbon's tab row only; a tap on a tab drops that tab's ribbon over the
++/// page, and a command in it, the same tab again, Esc or a tap on the page put it away. The page keeps its place under the dropped ribbon.
++#[test]
++fn a_short_window_shows_the_ribbon_tabs_and_drops_a_tab_down_on_a_tap() {
++    for (w, hgt) in [(915.0, 412.0), (800.0, 360.0)] {
++        let mut h = editor(w, hgt);
++        assert!(count(&h, "Insert") > 0, "{w}x{hgt}: the tab row is shown");
++        assert_eq!(count(&h, "Paste (⌘V)"), 0, "{w}x{hgt}: the ribbon body is not");
++        let page = h.state().canvas.viewport.expect("the page is drawn");
++        tap_tab(&mut h, "Home");
++        assert!(count(&h, "Paste (⌘V)") > 0, "{w}x{hgt}: a tap on Home drops its ribbon down");
++        assert_eq!(h.state().canvas.viewport, Some(page), "{w}x{hgt}: over the page, which does not move");
++        {
++            use egui_kittest::kittest::Queryable;
++            h.get_by_label("Format Painter").click();
++        }
++        h.run_steps(3);
++        assert_eq!(count(&h, "Paste (⌘V)"), 0, "{w}x{hgt}: a command puts it away");
++        assert!(h.state().session.painter.is_some(), "{w}x{hgt}: and ran (Format Painter armed)");
++        tap_tab(&mut h, "Insert");
++        assert!(count(&h, "Paste (⌘V)") == 0 && count(&h, "Blank Page") > 0, "{w}x{hgt}: the Insert tab drops down");
++        tap_tab(&mut h, "Insert");
++        assert_eq!(count(&h, "Blank Page"), 0, "{w}x{hgt}: the same tab again puts it away");
++        tap_tab(&mut h, "Insert");
++        h.key_press(egui::Key::Escape);
++        h.run_steps(2);
++        assert_eq!(count(&h, "Blank Page"), 0, "{w}x{hgt}: Esc puts it away");
++        tap_tab(&mut h, "Insert");
++        let on_page = egui::pos2(page.center().x, page.max.y - 20.0);
++        h.event(egui::Event::PointerMoved(on_page));
++        h.event(egui::Event::PointerButton { pos: on_page, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
++        h.event(egui::Event::PointerButton { pos: on_page, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
++        h.run_steps(3);
++        assert_eq!(count(&h, "Blank Page"), 0, "{w}x{hgt}: a tap on the page puts it away");
++    }
++}
++
++/// A window of normal height keeps upstream's ribbon: shown without a tap, and a tap on the tab showing leaves it shown.
++#[test]
++fn a_tall_window_keeps_its_ribbon() {
++    for (w, hgt) in [(1440.0, 900.0), (412.0, 915.0), (915.0, 520.0)] {
++        let mut h = editor(w, hgt);
++        // The page starts under the title bar (38), the tab row (30) and the ribbon (94), as upstream lays them out.
++        let top = |h: &egui_kittest::Harness<'static, crate::WordApp>| h.state().canvas.viewport.expect("the page is drawn").min.y;
++        assert!(top(&h) >= 162.0, "{w}x{hgt}: the ribbon is shown");
++        tap_tab(&mut h, "Home");
++        assert!(top(&h) >= 162.0, "{w}x{hgt}: a tap on its tab leaves it");
++    }
++}
++
++/// The soft keyboard up in landscape leaves about 170 points: the title bar and the status bar step aside so the caret's line has room.
++#[test]
++fn a_tiny_window_keeps_its_height_for_the_page() {
++    let h = editor(915.0, 200.0);
++    assert!(count(&h, "Insert") > 0, "the tab row stays");
++    let page = h.state().canvas.viewport.expect("the page is drawn");
++    assert!(page.height() >= 150.0, "the page gets all but the tab row: {page:?}");
++}
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index d9d63e90..5c23d313 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -302,7 +302,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+         }
+     }
+     // Tab strip.
+-    egui::Panel::top("tabs")
++    let strip = egui::Panel::top("tabs")
+         .exact_size(30.0)
+         .frame(egui::Frame::NONE.fill(t.tab_strip).inner_margin(egui::Margin { left: 8, right: 10, top: 0, bottom: 0 }))
+         .show(ui, |ui| {
+@@ -440,6 +440,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+                                 ui.painter().rect_filled(u, 2.0, t.accent);
+                             }
+                             if resp.clicked() {
++                                // office overlay (wordcraft/0195): on a short window a tab drops its ribbon down; the same tab again puts it away.
++                                let peek = crate::office_overlay::ribbon_peek(ui.ctx());
++                                crate::office_overlay::set_ribbon_peek(ui.ctx(), tab != "File" && !(peek && active));
+                                 let _ = app.run("ui.tab", json!({"tab": tab}));
+                             }
+                             if resp.double_clicked() && tab != "File" {
+@@ -471,6 +474,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+                             egui::Popup::menu(&resp).show(|ui| {
+                                 for (tab, shown) in left_out {
+                                     if ui.selectable_label(app.ui.tab == tab, shown).clicked() {
++                                        crate::office_overlay::set_ribbon_peek(ui.ctx(), true);
+                                         let _ = app.run("ui.tab", json!({"tab": tab}));
+                                         ui.close();
+                                     }
+@@ -480,89 +484,102 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
+                     });
+                 });
+             });
+-        });
+-    if app.ui.ribbon_collapsed {
++        })
++        .response
++        .rect;
++    // office overlay (wordcraft/0195, F13): a short window (a phone in landscape) shows the tab row only, and the tapped tab's ribbon over the page.
++    let short = crate::office_overlay::short(ui.ctx());
++    let peek = crate::office_overlay::ribbon_peek(ui.ctx());
++    if (app.ui.ribbon_collapsed || short) && !peek {
+         return;
+     }
+-    egui::Panel::top("ribbon")
+-        .exact_size(CONTENT_H + LABEL_H + 10.0)
+-        .frame(
+-            egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 4 }).stroke(Stroke::new(1.0, t.border)),
+-        )
+-        .show(ui, |ui| {
+-            // Right-click on the ribbon (outside a button): Customize Ribbon. Registered first, so
+-            // the buttons drawn over it keep their own clicks.
+-            // No document open (#1129): every command is greyed out but Help's.
+-            if !app.has_document() && app.ui.tab != "Help" {
+-                ui.disable();
+-            }
+-            let bg = ui.interact(ui.max_rect(), ui.id().with("ribbon_background"), Sense::click());
+-            bg.context_menu(|ui| crate::widgets::customize_menu_items(ui, app));
+-            let entry = user_tabs.iter().find(|e| e.name == app.ui.tab);
+-            crate::ribbon_fit::begin(ui.ctx(), &app.ui.tab, ui.available_width() - 4.0);
+-            let scroll = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+-                ui.horizontal_top(|ui| {
+-                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+-                    match entry {
+-                        // Every tab hidden: nothing to show.
+-                        Some(e) if e.hidden => return,
+-                        Some(e) if e.custom => return custom_groups(app, ui, &e.groups),
+-                        _ => {}
+-                    }
+-                    match app.ui.tab.as_str() {
+-                        "Home" => home(app, ui),
+-                        "Insert" => insert(app, ui),
+-                        "Draw" => draw(app, ui),
+-                        "Design" => design(app, ui),
+-                        "Layout" => layout(app, ui),
+-                        "References" => references(app, ui),
+-                        "Mailings" => mailings(app, ui),
+-                        "Review" => review(app, ui),
+-                        "View" => view(app, ui),
+-                        "Developer" => developer(app, ui),
+-                        "Zotero" => zotero(app, ui),
+-                        "Help" => help(app, ui),
+-                        "Table Design" => table_design(app, ui),
+-                        "Table Layout" => table_layout(app, ui),
+-                        "Equation" if app.session.math.is_some() => crate::equation_tab::show(app, ui),
+-                        "Picture Format" => picture_format(app, ui),
+-                        "Shape Format" => shape_format(app, ui),
+-                        "SmartArt Design" => smart_art_design(app, ui),
+-                        "Outlining" => outlining(app, ui),
+-                        "Chart Design" => chart_design(app, ui),
+-                        _ => home(app, ui),
+-                    }
+-                    if let Some(e) = entry {
+-                        custom_groups(app, ui, &e.groups);
+-                    }
+-                });
+-            });
+-            crate::ribbon_fit::end(ui.ctx());
+-            // The bar is hidden, so a row wider than the window would be clipped with no sign. Edge chevrons show
+-            // where more is and scroll it on click. Every command also stays reachable through Search Commands.
+-            let r = scroll.inner_rect;
+-            let overflow = scroll.content_size.x - r.width();
+-            let offset = scroll.state.offset.x;
+-            let step = 160.0;
+-            let mut next = None;
+-            if offset > 1.0 {
+-                let left = Rect::from_min_max(r.left_top(), pos2(r.left() + 18.0, r.bottom()));
+-                if edge_cue(ui, left, "‹", tl!("Scroll ribbon left"), &t) {
+-                    next = Some(offset - step);
++    let ribbon = egui::Panel::top("ribbon").exact_size(CONTENT_H + LABEL_H + 10.0).frame(
++        egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 4 }).stroke(Stroke::new(1.0, t.border)),
++    );
++    let body = |ui: &mut Ui| {
++        // Right-click on the ribbon (outside a button): Customize Ribbon. Registered first, so
++        // the buttons drawn over it keep their own clicks.
++        // No document open (#1129): every command is greyed out but Help's.
++        if !app.has_document() && app.ui.tab != "Help" {
++            ui.disable();
++        }
++        let bg = ui.interact(ui.max_rect(), ui.id().with("ribbon_background"), Sense::click());
++        bg.context_menu(|ui| crate::widgets::customize_menu_items(ui, app));
++        let entry = user_tabs.iter().find(|e| e.name == app.ui.tab);
++        crate::ribbon_fit::begin(ui.ctx(), &app.ui.tab, ui.available_width() - 4.0);
++        let scroll = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
++            ui.horizontal_top(|ui| {
++                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
++                match entry {
++                    // Every tab hidden: nothing to show.
++                    Some(e) if e.hidden => return,
++                    Some(e) if e.custom => return custom_groups(app, ui, &e.groups),
++                    _ => {}
+                 }
+-            }
+-            if overflow - offset > 1.0 {
+-                let right = Rect::from_min_max(pos2(r.right() - 18.0, r.top()), r.right_bottom());
+-                if edge_cue(ui, right, "›", tl!("Scroll ribbon right"), &t) {
+-                    next = Some(offset + step);
++                match app.ui.tab.as_str() {
++                    "Home" => home(app, ui),
++                    "Insert" => insert(app, ui),
++                    "Draw" => draw(app, ui),
++                    "Design" => design(app, ui),
++                    "Layout" => layout(app, ui),
++                    "References" => references(app, ui),
++                    "Mailings" => mailings(app, ui),
++                    "Review" => review(app, ui),
++                    "View" => view(app, ui),
++                    "Developer" => developer(app, ui),
++                    "Zotero" => zotero(app, ui),
++                    "Help" => help(app, ui),
++                    "Table Design" => table_design(app, ui),
++                    "Table Layout" => table_layout(app, ui),
++                    "Equation" if app.session.math.is_some() => crate::equation_tab::show(app, ui),
++                    "Picture Format" => picture_format(app, ui),
++                    "Shape Format" => shape_format(app, ui),
++                    "SmartArt Design" => smart_art_design(app, ui),
++                    "Outlining" => outlining(app, ui),
++                    "Chart Design" => chart_design(app, ui),
++                    _ => home(app, ui),
++                }
++                if let Some(e) = entry {
++                    custom_groups(app, ui, &e.groups);
+                 }
++            });
++        });
++        crate::ribbon_fit::end(ui.ctx());
++        // The bar is hidden, so a row wider than the window would be clipped with no sign. Edge chevrons show
++        // where more is and scroll it on click. Every command also stays reachable through Search Commands.
++        let r = scroll.inner_rect;
++        let overflow = scroll.content_size.x - r.width();
++        let offset = scroll.state.offset.x;
++        let step = 160.0;
++        let mut next = None;
++        if offset > 1.0 {
++            let left = Rect::from_min_max(r.left_top(), pos2(r.left() + 18.0, r.bottom()));
++            if edge_cue(ui, left, "‹", tl!("Scroll ribbon left"), &t) {
++                next = Some(offset - step);
+             }
+-            if let Some(x) = next {
+-                let mut state = scroll.state;
+-                state.offset.x = x.clamp(0.0, overflow.max(0.0));
+-                state.store(ui.ctx(), scroll.id);
++        }
++        if overflow - offset > 1.0 {
++            let right = Rect::from_min_max(pos2(r.right() - 18.0, r.top()), r.right_bottom());
++            if edge_cue(ui, right, "›", tl!("Scroll ribbon right"), &t) {
++                next = Some(offset + step);
+             }
+-        });
++        }
++        if let Some(x) = next {
++            let mut state = scroll.state;
++            state.offset.x = x.clamp(0.0, overflow.max(0.0));
++            state.store(ui.ctx(), scroll.id);
++        }
++    };
++    if !peek {
++        ribbon.show(ui, body);
++    } else if crate::office_overlay::ribbon_drop_down(ui.ctx(), strip, |ui| {
++        ribbon.show(ui, body);
++    }) && app.dialog.is_none()
++        && ui.ctx().memory(|m| m.focused().is_none())
++    {
++        // A command closed it: the page takes the keyboard back, as after a click on the ribbon (`refocus_after_chrome_click` sees only the page's layer).
++        app.canvas.want_focus = true;
++    }
+ }
+ 
+ /// Custom groups (Customize Ribbon, #379): up to three commands as large buttons, more as small

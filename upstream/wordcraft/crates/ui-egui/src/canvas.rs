@@ -1001,11 +1001,12 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             app.canvas.scroll_request = Some(vec2(0.0, app.canvas.scroll_offset.y));
         }
     }
-    // A narrow window (a phone in the desktop UI, wordcraft/0190) gives the rulers' room to the page.
+    // A narrow window (a phone in the desktop UI, wordcraft/0190) or a short one (landscape, 0195) gives the rulers' room to the page.
     let show_ruler = app.session.view.ruler
         && app.session.view.mode == wordcraft_layout::ViewMode::Print
         && !app.session.view.read_mode
-        && !crate::office_overlay::narrow(ui.ctx());
+        && !crate::office_overlay::narrow(ui.ctx())
+        && !crate::office_overlay::short(ui.ctx());
     let (hruler, vruler, area) = if show_ruler {
         let h = Rect::from_min_max(pos2(full.min.x + RULER, full.min.y), pos2(full.max.x, full.min.y + RULER));
         let v = Rect::from_min_max(pos2(full.min.x, full.min.y + RULER), pos2(full.min.x + RULER, full.max.y));

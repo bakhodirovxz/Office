@@ -126,6 +126,9 @@ phase-6): 50,333,314 bytes.
    Layout on a narrow window only if users ask.
 2. **Landscape.** The ribbon leaves about 80 dp of page. Recommendation: on a window under 500 points tall, collapse the ribbon to its tabs
    with a tap on a tab showing it over the page (Word's behaviour); about a day of work in each engine.
+   **Owner approved 2026-12-01; Docs built 2026-12-02** (branch `p6-landscape`, wordcraft/0195, checklist F13): under 500 points tall the tab row only and the
+   tapped tab's ribbon over the page, no rulers; under 220 points (keyboard up) no title bar or status bar either; the shell header hides under 260 px.
+   Sheets, Slides and PDF: follow-ups (their tabs and ribbon are one panel that expands inline).
 3. **App start.** A white screen for a few seconds between the splash and Home. Recommendation: keep the splash until the shell has drawn
    (Android `SplashScreen.setKeepOnScreenCondition` with a page-ready signal); small.
 4. **Unsaved work and Home.** Home gives no sign that a document has unsaved changes (it warns only when another file is opened).
