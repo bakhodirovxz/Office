@@ -257,6 +257,10 @@ impl MacTitleBar {
 const AUTOSAVE_LABEL_MIN_W: f32 = 370.0;
 
 pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
+    // office overlay (wordcraft/0195): a phone in landscape with the soft keyboard up keeps its few lines for the page.
+    if crate::office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     // macOS: shorter, so the system's traffic lights are centred in it; the tallest controls
     // shrink to keep a margin above and below them.
@@ -438,6 +442,9 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
 }
 
 pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
+    if crate::office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     // A narrow window (a phone in the desktop UI, wordcraft/0190): a taller bar for a finger, no zoom slider and no Focus button; the items
     // on the left give way (the last first) before they would run under the controls on the right, as Word drops them on a narrow window.

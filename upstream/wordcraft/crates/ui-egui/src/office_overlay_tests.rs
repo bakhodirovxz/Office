@@ -267,3 +267,120 @@ fn autosave_and_save_keep_the_picture_of_an_opened_document() {
     b.run("text.insert", json!({"text": "E"})).unwrap();
     assert!(media_parts(&o::autosave_bytes(&b, "phone-ux.docx").unwrap()).is_empty(), "the picture was replaced");
 }
+
+/// The whole editor in a window of `w` x `h` points, a blank document open (wordcraft/0195 tests).
+fn editor(w: f32, h: f32) -> egui_kittest::Harness<'static, crate::WordApp> {
+    let a = crate::WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(w, h)).build_ui_state(
+        |ui, app: &mut crate::WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        a,
+    );
+    h.run_steps(4);
+    h
+}
+
+fn count(h: &egui_kittest::Harness<'static, crate::WordApp>, label: &str) -> usize {
+    use egui_kittest::kittest::Queryable;
+    h.query_all_by_label(label).count()
+}
+
+fn tap_tab(h: &mut egui_kittest::Harness<'static, crate::WordApp>, tab: &str) {
+    use egui_kittest::kittest::Queryable;
+    // The tab row is drawn first: its button comes before any of the ribbon's with the same name.
+    h.query_all_by_role_and_label(egui::accesskit::Role::Button, tab).next().expect("the tab").click();
+    h.run_steps(3);
+}
+
+/// F13: a phone in landscape (915 x 412, 800 x 360 points) shows the ribbon's tab row only; a tap on a tab drops that tab's ribbon over the
+/// page, and a command in it, the same tab again, Esc or a tap on the page put it away. The page keeps its place under the dropped ribbon.
+#[test]
+fn a_short_window_shows_the_ribbon_tabs_and_drops_a_tab_down_on_a_tap() {
+    for (w, hgt) in [(915.0, 412.0), (800.0, 360.0)] {
+        let mut h = editor(w, hgt);
+        assert!(count(&h, "Insert") > 0, "{w}x{hgt}: the tab row is shown");
+        assert_eq!(count(&h, "Paste (⌘V)"), 0, "{w}x{hgt}: the ribbon body is not");
+        let page = h.state().canvas.viewport.expect("the page is drawn");
+        // A phone opens a document without the keyboard (wordcraft/0145, 0190): the page has no focus until the user taps it.
+        h.ctx.memory_mut(|m| m.stop_text_input());
+        (h.state_mut().canvas.focused, h.state_mut().canvas.want_focus) = (false, false);
+        if let Some((id, _)) = h.state().canvas.widget_id {
+            h.ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        h.run_steps(2);
+        assert!(!h.state().canvas.focused, "{w}x{hgt}: the page has no keyboard focus");
+        tap_tab(&mut h, "Home");
+        assert!(count(&h, "Paste (⌘V)") > 0, "{w}x{hgt}: a tap on Home drops its ribbon down");
+        assert!(
+            !h.state().canvas.focused && !h.state().canvas.want_focus,
+            "{w}x{hgt}: and does not raise the soft keyboard (the page stays unfocused)"
+        );
+        assert_eq!(h.state().canvas.viewport, Some(page), "{w}x{hgt}: over the page, which does not move");
+        {
+            use egui_kittest::kittest::Queryable;
+            h.get_by_label("Format Painter").click();
+        }
+        h.run_steps(3);
+        assert_eq!(count(&h, "Paste (⌘V)"), 0, "{w}x{hgt}: a command puts it away");
+        assert!(h.state().session.painter.is_some(), "{w}x{hgt}: and ran (Format Painter armed)");
+        tap_tab(&mut h, "Insert");
+        assert!(count(&h, "Paste (⌘V)") == 0 && count(&h, "Blank Page") > 0, "{w}x{hgt}: the Insert tab drops down");
+        tap_tab(&mut h, "Insert");
+        assert_eq!(count(&h, "Blank Page"), 0, "{w}x{hgt}: the same tab again puts it away");
+        tap_tab(&mut h, "Insert");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(count(&h, "Blank Page"), 0, "{w}x{hgt}: Esc puts it away");
+        tap_tab(&mut h, "Insert");
+        let on_page = egui::pos2(page.center().x, page.max.y - 20.0);
+        h.event(egui::Event::PointerMoved(on_page));
+        h.event(egui::Event::PointerButton { pos: on_page, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.event(egui::Event::PointerButton { pos: on_page, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run_steps(3);
+        assert_eq!(count(&h, "Blank Page"), 0, "{w}x{hgt}: a tap on the page puts it away");
+    }
+}
+
+/// A window of normal height keeps upstream's ribbon: shown without a tap, and a tap on the tab showing leaves it shown.
+#[test]
+fn a_tall_window_keeps_its_ribbon() {
+    for (w, hgt) in [(1440.0, 900.0), (412.0, 915.0), (915.0, 520.0)] {
+        let mut h = editor(w, hgt);
+        // The page starts under the title bar (38), the tab row (30) and the ribbon (94), as upstream lays them out.
+        let top = |h: &egui_kittest::Harness<'static, crate::WordApp>| h.state().canvas.viewport.expect("the page is drawn").min.y;
+        assert!(top(&h) >= 162.0, "{w}x{hgt}: the ribbon is shown");
+        tap_tab(&mut h, "Home");
+        assert!(top(&h) >= 162.0, "{w}x{hgt}: a tap on its tab leaves it");
+    }
+}
+
+/// The soft keyboard up in landscape leaves about 170 points: the title bar and the status bar step aside so the caret's line has room.
+#[test]
+fn a_tiny_window_keeps_its_height_for_the_page() {
+    let h = editor(915.0, 200.0);
+    assert!(count(&h, "Insert") > 0, "the tab row stays");
+    let page = h.state().canvas.viewport.expect("the page is drawn");
+    assert!(page.height() >= 150.0, "the page gets all but the tab row: {page:?}");
+}
+
+/// The soft keyboard up at 360 dp in landscape leaves about 100 points of page: the caret's line is scrolled fully into it (emulator, 2026-12-03:
+/// the caret line stayed just under the keyboard, because the caret rectangle with its margins was taller than the page).
+#[test]
+fn the_caret_line_is_scrolled_into_a_tiny_page() {
+    // 110 points: the 30-point tab row and a page of about 64 points, as at 360 dp with Gboard up.
+    let mut h = editor(800.0, 110.0);
+    for n in 0..40 {
+        h.state_mut().run("text.insert", serde_json::json!({"text": format!("Line {n}")})).unwrap();
+        h.state_mut().execute("text.newParagraph", serde_json::json!({})).unwrap();
+        h.run_steps(2);
+    }
+    h.state_mut().canvas.scroll_to_caret = true;
+    h.run_steps(3);
+    let page = h.state().canvas.viewport.expect("the page is drawn");
+    let caret = h.output().platform_output.ime.expect("the page has the caret").cursor_rect;
+    assert!(page.height() < 70.0, "a tiny page: {page:?}");
+    assert!(page.contains_rect(caret), "the caret {caret:?} is inside the page {page:?}");
+}

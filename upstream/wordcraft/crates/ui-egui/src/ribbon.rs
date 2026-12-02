@@ -302,7 +302,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
         }
     }
     // Tab strip.
-    egui::Panel::top("tabs")
+    let strip = egui::Panel::top("tabs")
         .exact_size(30.0)
         .frame(egui::Frame::NONE.fill(t.tab_strip).inner_margin(egui::Margin { left: 8, right: 10, top: 0, bottom: 0 }))
         .show(ui, |ui| {
@@ -440,6 +440,14 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                                 ui.painter().rect_filled(u, 2.0, t.accent);
                             }
                             if resp.clicked() {
+                                // office overlay (wordcraft/0195): on a short window a tab drops its ribbon down; the same tab again puts it away.
+                                let peek = crate::office_overlay::ribbon_peek(ui.ctx());
+                                crate::office_overlay::set_ribbon_peek(ui.ctx(), tab != "File" && !(peek && active));
+                                // A tab tap on a short window does not hand the page the keyboard it did not have: the soft keyboard would cover the
+                                // dropped-down ribbon (emulator, 412 dp landscape). The focused tab keeps `refocus_after_chrome_click` away.
+                                if crate::office_overlay::short(ui.ctx()) && !app.canvas.focused {
+                                    resp.request_focus();
+                                }
                                 let _ = app.run("ui.tab", json!({"tab": tab}));
                             }
                             if resp.double_clicked() && tab != "File" {
@@ -471,6 +479,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                             egui::Popup::menu(&resp).show(|ui| {
                                 for (tab, shown) in left_out {
                                     if ui.selectable_label(app.ui.tab == tab, shown).clicked() {
+                                        crate::office_overlay::set_ribbon_peek(ui.ctx(), true);
                                         let _ = app.run("ui.tab", json!({"tab": tab}));
                                         ui.close();
                                     }
@@ -480,89 +489,102 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                     });
                 });
             });
-        });
-    if app.ui.ribbon_collapsed {
+        })
+        .response
+        .rect;
+    // office overlay (wordcraft/0195, F13): a short window (a phone in landscape) shows the tab row only, and the tapped tab's ribbon over the page.
+    let short = crate::office_overlay::short(ui.ctx());
+    let peek = crate::office_overlay::ribbon_peek(ui.ctx());
+    if (app.ui.ribbon_collapsed || short) && !peek {
         return;
     }
-    egui::Panel::top("ribbon")
-        .exact_size(CONTENT_H + LABEL_H + 10.0)
-        .frame(
-            egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 4 }).stroke(Stroke::new(1.0, t.border)),
-        )
-        .show(ui, |ui| {
-            // Right-click on the ribbon (outside a button): Customize Ribbon. Registered first, so
-            // the buttons drawn over it keep their own clicks.
-            // No document open (#1129): every command is greyed out but Help's.
-            if !app.has_document() && app.ui.tab != "Help" {
-                ui.disable();
-            }
-            let bg = ui.interact(ui.max_rect(), ui.id().with("ribbon_background"), Sense::click());
-            bg.context_menu(|ui| crate::widgets::customize_menu_items(ui, app));
-            let entry = user_tabs.iter().find(|e| e.name == app.ui.tab);
-            crate::ribbon_fit::begin(ui.ctx(), &app.ui.tab, ui.available_width() - 4.0);
-            let scroll = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                    match entry {
-                        // Every tab hidden: nothing to show.
-                        Some(e) if e.hidden => return,
-                        Some(e) if e.custom => return custom_groups(app, ui, &e.groups),
-                        _ => {}
-                    }
-                    match app.ui.tab.as_str() {
-                        "Home" => home(app, ui),
-                        "Insert" => insert(app, ui),
-                        "Draw" => draw(app, ui),
-                        "Design" => design(app, ui),
-                        "Layout" => layout(app, ui),
-                        "References" => references(app, ui),
-                        "Mailings" => mailings(app, ui),
-                        "Review" => review(app, ui),
-                        "View" => view(app, ui),
-                        "Developer" => developer(app, ui),
-                        "Zotero" => zotero(app, ui),
-                        "Help" => help(app, ui),
-                        "Table Design" => table_design(app, ui),
-                        "Table Layout" => table_layout(app, ui),
-                        "Equation" if app.session.math.is_some() => crate::equation_tab::show(app, ui),
-                        "Picture Format" => picture_format(app, ui),
-                        "Shape Format" => shape_format(app, ui),
-                        "SmartArt Design" => smart_art_design(app, ui),
-                        "Outlining" => outlining(app, ui),
-                        "Chart Design" => chart_design(app, ui),
-                        _ => home(app, ui),
-                    }
-                    if let Some(e) = entry {
-                        custom_groups(app, ui, &e.groups);
-                    }
-                });
+    let ribbon = egui::Panel::top("ribbon").exact_size(CONTENT_H + LABEL_H + 10.0).frame(
+        egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 4 }).stroke(Stroke::new(1.0, t.border)),
+    );
+    let body = |ui: &mut Ui| {
+        // Right-click on the ribbon (outside a button): Customize Ribbon. Registered first, so
+        // the buttons drawn over it keep their own clicks.
+        // No document open (#1129): every command is greyed out but Help's.
+        if !app.has_document() && app.ui.tab != "Help" {
+            ui.disable();
+        }
+        let bg = ui.interact(ui.max_rect(), ui.id().with("ribbon_background"), Sense::click());
+        bg.context_menu(|ui| crate::widgets::customize_menu_items(ui, app));
+        let entry = user_tabs.iter().find(|e| e.name == app.ui.tab);
+        crate::ribbon_fit::begin(ui.ctx(), &app.ui.tab, ui.available_width() - 4.0);
+        let scroll = egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                match entry {
+                    // Every tab hidden: nothing to show.
+                    Some(e) if e.hidden => return,
+                    Some(e) if e.custom => return custom_groups(app, ui, &e.groups),
+                    _ => {}
+                }
+                match app.ui.tab.as_str() {
+                    "Home" => home(app, ui),
+                    "Insert" => insert(app, ui),
+                    "Draw" => draw(app, ui),
+                    "Design" => design(app, ui),
+                    "Layout" => layout(app, ui),
+                    "References" => references(app, ui),
+                    "Mailings" => mailings(app, ui),
+                    "Review" => review(app, ui),
+                    "View" => view(app, ui),
+                    "Developer" => developer(app, ui),
+                    "Zotero" => zotero(app, ui),
+                    "Help" => help(app, ui),
+                    "Table Design" => table_design(app, ui),
+                    "Table Layout" => table_layout(app, ui),
+                    "Equation" if app.session.math.is_some() => crate::equation_tab::show(app, ui),
+                    "Picture Format" => picture_format(app, ui),
+                    "Shape Format" => shape_format(app, ui),
+                    "SmartArt Design" => smart_art_design(app, ui),
+                    "Outlining" => outlining(app, ui),
+                    "Chart Design" => chart_design(app, ui),
+                    _ => home(app, ui),
+                }
+                if let Some(e) = entry {
+                    custom_groups(app, ui, &e.groups);
+                }
             });
-            crate::ribbon_fit::end(ui.ctx());
-            // The bar is hidden, so a row wider than the window would be clipped with no sign. Edge chevrons show
-            // where more is and scroll it on click. Every command also stays reachable through Search Commands.
-            let r = scroll.inner_rect;
-            let overflow = scroll.content_size.x - r.width();
-            let offset = scroll.state.offset.x;
-            let step = 160.0;
-            let mut next = None;
-            if offset > 1.0 {
-                let left = Rect::from_min_max(r.left_top(), pos2(r.left() + 18.0, r.bottom()));
-                if edge_cue(ui, left, "‹", tl!("Scroll ribbon left"), &t) {
-                    next = Some(offset - step);
-                }
-            }
-            if overflow - offset > 1.0 {
-                let right = Rect::from_min_max(pos2(r.right() - 18.0, r.top()), r.right_bottom());
-                if edge_cue(ui, right, "›", tl!("Scroll ribbon right"), &t) {
-                    next = Some(offset + step);
-                }
-            }
-            if let Some(x) = next {
-                let mut state = scroll.state;
-                state.offset.x = x.clamp(0.0, overflow.max(0.0));
-                state.store(ui.ctx(), scroll.id);
-            }
         });
+        crate::ribbon_fit::end(ui.ctx());
+        // The bar is hidden, so a row wider than the window would be clipped with no sign. Edge chevrons show
+        // where more is and scroll it on click. Every command also stays reachable through Search Commands.
+        let r = scroll.inner_rect;
+        let overflow = scroll.content_size.x - r.width();
+        let offset = scroll.state.offset.x;
+        let step = 160.0;
+        let mut next = None;
+        if offset > 1.0 {
+            let left = Rect::from_min_max(r.left_top(), pos2(r.left() + 18.0, r.bottom()));
+            if edge_cue(ui, left, "‹", tl!("Scroll ribbon left"), &t) {
+                next = Some(offset - step);
+            }
+        }
+        if overflow - offset > 1.0 {
+            let right = Rect::from_min_max(pos2(r.right() - 18.0, r.top()), r.right_bottom());
+            if edge_cue(ui, right, "›", tl!("Scroll ribbon right"), &t) {
+                next = Some(offset + step);
+            }
+        }
+        if let Some(x) = next {
+            let mut state = scroll.state;
+            state.offset.x = x.clamp(0.0, overflow.max(0.0));
+            state.store(ui.ctx(), scroll.id);
+        }
+    };
+    if !peek {
+        ribbon.show(ui, body);
+    } else if crate::office_overlay::ribbon_drop_down(ui.ctx(), strip, |ui| {
+        ribbon.show(ui, body);
+    }) && app.dialog.is_none()
+        && ui.ctx().memory(|m| m.focused().is_none())
+    {
+        // A command closed it: the page takes the keyboard back, as after a click on the ribbon (`refocus_after_chrome_click` sees only the page's layer).
+        app.canvas.want_focus = true;
+    }
 }
 
 /// Custom groups (Customize Ribbon, #379): up to three commands as large buttons, more as small

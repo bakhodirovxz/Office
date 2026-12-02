@@ -1001,11 +1001,12 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             app.canvas.scroll_request = Some(vec2(0.0, app.canvas.scroll_offset.y));
         }
     }
-    // A narrow window (a phone in the desktop UI, wordcraft/0190) gives the rulers' room to the page.
+    // A narrow window (a phone in the desktop UI, wordcraft/0190) or a short one (landscape, 0195) gives the rulers' room to the page.
     let show_ruler = app.session.view.ruler
         && app.session.view.mode == wordcraft_layout::ViewMode::Print
         && !app.session.view.read_mode
-        && !crate::office_overlay::narrow(ui.ctx());
+        && !crate::office_overlay::narrow(ui.ctx())
+        && !crate::office_overlay::short(ui.ctx());
     let (hruler, vruler, area) = if show_ruler {
         let h = Rect::from_min_max(pos2(full.min.x + RULER, full.min.y), pos2(full.max.x, full.min.y + RULER));
         let v = Rect::from_min_max(pos2(full.min.x, full.min.y + RULER), pos2(full.min.x + RULER, full.max.y));
@@ -1116,7 +1117,10 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             pos2(pr.min.x + c.x * geo.scale, pr.min.y + c.top * geo.scale),
             vec2((c.width * geo.scale).max(2.0), c.height * geo.scale),
         );
-        scroll_target = Some(r.expand2(vec2(40.0, 60.0)));
+        // office overlay (wordcraft/0195): the margins around the caret never make the target taller (or wider) than the page, or the scroll
+        // leaves a caret just outside a tiny page "in view" (the soft keyboard up in landscape).
+        let fit = |pad: f32, room: f32, size: f32| pad.min(((room - size) / 2.0).max(0.0));
+        scroll_target = Some(r.expand2(vec2(fit(40.0, area.width(), r.width()), fit(60.0, area.height(), r.height()))));
     }
     app.canvas.scroll_to_caret = false;
     let mut origin = area.min;
