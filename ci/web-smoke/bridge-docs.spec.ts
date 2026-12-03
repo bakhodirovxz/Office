@@ -419,11 +419,11 @@ test('15 readOnly: Ctrl+S saves nothing, posts no save or failure to the host an
 
 // Every open is answered with `opened` or `failed` (docs/phase5/r6.md, wordcraft/0192). Before, an open that left the document shown had no
 // answer at all, and a host's "Opening" cover stayed up for good (owner report 2026-12-01, Android app).
-async function sendFile(page: Page, name: string, bytes: number[]) {
-  await page.evaluate(([nm, b]) => {
+async function sendFile(page: Page, name: string, bytes: number[], extra: object = {}) {
+  await page.evaluate(([nm, b, x]) => {
     const buf = new Uint8Array(b as number[]).buffer;
-    (window as any).__toEditor({ type: 'wordcraft:open', name: nm, bytes: buf }, [buf]);
-  }, [name, bytes] as const);
+    (window as any).__toEditor({ type: 'wordcraft:open', name: nm, bytes: buf, ...(x as object) }, [buf]);
+  }, [name, bytes, extra] as const);
 }
 
 test('16 an open the editor refuses (not a Word document) is answered with failed and the reason', async ({ page }) => {
@@ -433,12 +433,48 @@ test('16 an open the editor refuses (not a Word document) is answered with faile
   expect(await count(page, 'wordcraft:opened')).toBe(0);
 });
 
-test('17 an open over unsaved changes is answered with opened while the editor asks about them', async ({ page }) => {
+test('17 an open over unsaved changes is announced with asking, not answered, while the editor asks about them (wordcraft/0196)', async ({ page }) => {
   await type(page);
   await expect.poll(() => lastDirty(page)).toBe(true);
   await sendFile(page, NAME, Array.from(fs.readFileSync(DOCX)));
-  await waitFor(page, 'wordcraft:opened', 1, 30_000);
+  await waitFor(page, 'wordcraft:asking', 1, 30_000);
+  await page.waitForTimeout(2000);
+  expect(await count(page, 'wordcraft:opened')).toBe(0);
   expect(await count(page, 'wordcraft:failed')).toBe(0);
+});
+
+test('17b cancelling that question answers the open with failed "cancelled", once (wordcraft/0196)', async ({ page }) => {
+  await type(page);
+  await expect.poll(() => lastDirty(page)).toBe(true);
+  await sendFile(page, NAME, Array.from(fs.readFileSync(DOCX)));
+  await waitFor(page, 'wordcraft:asking', 1, 30_000);
+  await page.keyboard.press('Escape');
+  await waitFor(page, 'wordcraft:failed', 1, 30_000);
+  expect((await msgs(page)).find((m) => m.type === 'wordcraft:failed').error).toBe('cancelled');
+  expect(await count(page, 'wordcraft:opened')).toBe(0);
+});
+
+test('17c a refused open that asks for readOnly leaves the editable document editable (wordcraft/0196)', async ({ page }) => {
+  await open(page);
+  await sendFile(page, 'broken.docx', Array.from(Buffer.from('PK this is not a Word document')), { readOnly: true });
+  await waitFor(page, 'wordcraft:failed', 1, 30_000);
+  await type(page);
+  await expect.poll(() => lastDirty(page)).toBe(true);
+});
+
+test('19 an open whose bytes are neither an ArrayBuffer nor a Uint8Array is answered with failed (wordcraft/0196)', async ({ page }) => {
+  await page.evaluate(() => (window as any).__toEditor({ type: 'wordcraft:open', name: 'x.docx', bytes: 'not bytes' }));
+  await waitFor(page, 'wordcraft:failed', 1, 30_000);
+  expect(await count(page, 'wordcraft:opened')).toBe(0);
+});
+
+test('20 two opens in a row are two answers, each its own: a refusal then a document (wordcraft/0196)', async ({ page }) => {
+  await sendFile(page, 'broken.docx', Array.from(Buffer.from('PK this is not a Word document')));
+  await sendFile(page, NAME, Array.from(fs.readFileSync(DOCX)));
+  await waitFor(page, 'wordcraft:opened', 1, 60_000);
+  await waitFor(page, 'wordcraft:failed', 1, 5_000);
+  expect(await count(page, 'wordcraft:opened')).toBe(1);
+  expect(await count(page, 'wordcraft:failed')).toBe(1);
 });
 
 test('18 a panic in the editor is answered with failed: the panic message and where it happened (wordcraft/0193)', async ({ page }) => {

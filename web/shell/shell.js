@@ -114,6 +114,7 @@
   }
   function post(f, file) {
     f.pending = null; clearTimeout(f.timer);
+    if (f.rec && window.SuiteHost && !SAYS_OPENED.includes(f.app.id)) SuiteHost.recovered(f.app.id);   // this editor posts no 'opened'
     f.el.contentWindow.postMessage({ type: f.app.prefix + ':open', name: file.name, bytes: file.bytes, dirty: file.dirty }, location.origin, [file.bytes]);
   }
   // Recovery (phase 6 WP12): the last <prefix>:autosave, per frame (f.auto) and in the Android host's file or (web mode) IndexedDB; dropped only when saved or discarded
@@ -122,7 +123,7 @@
   const recGet = async (id) => {
     if (!window.SuiteHost) return S.db && idb(['blob'], 'readonly', (b) => req(b.get('rec:' + id)));
     const r = await fetch('/__recover/' + id);
-    return r.status === 200 && { name: decodeURIComponent(r.headers.get('X-Name')), bytes: await r.arrayBuffer() };
+    return r.status === 200 && { name: decodeURIComponent(r.headers.get('X-Name')), bytes: await r.arrayBuffer(), suspect: r.headers.has('X-Suspect') };
   };
   const saved = (f, name) => { if (f.auto && name.split('.').pop() === f.auto.name.split('.').pop()) { f.auto = null; recDrop(f.app.id); } };
   const revive = (f) => { f.lost = false; f.ready = false; f.phone = false; fail(''); f.pending = { ...f.auto, bytes: f.auto.bytes.slice(0), dirty: true }; f.rec = f.auto.name; f.el.contentWindow.location.reload(); };
@@ -142,6 +143,7 @@
     if (f && (!file || f.dirty) && f.ready) { was = ''; f.ready = false; f.dirty = false; f.phone = false; f.el.contentWindow.location.reload(); }
     f = frameOf(a);
     f.was = was; f.title = file ? file.name : '';
+    f.tok = file && file.tok || '';   // the Android host's write-back token of this document; a new one has none and saves through Save as (H1)
     f.opening = file && SAYS_OPENED.includes(a.id) ? file.name : '';
     if (file) {
       f.pending = file; clearTimeout(f.timer);
@@ -172,7 +174,7 @@
     if (S.plg) S.plg.onMessage(f, d);
     switch (d.type.slice(f.app.prefix.length + 1)) {
       case 'ready': f.ready = true; if (!f.opening) $('ed-status').textContent = ''; if (f.pending) post(f, f.pending); break;
-      case 'opened': if (f.opening) { f.opening = ''; $('ed-status').textContent = ''; cover(); } if (f.rec) { $('ed-status').textContent = t('rec.done', { name: f.rec }); if ($('editor').classList.contains('phone')) toast($('ed-status').textContent); f.rec = ''; } break;
+      case 'opened': if (f.opening) { f.opening = ''; $('ed-status').textContent = ''; cover(); } if (f.rec) { if (window.SuiteHost) SuiteHost.recovered(f.app.id); $('ed-status').textContent = t('rec.done', { name: f.rec }); if ($('editor').classList.contains('phone')) toast($('ed-status').textContent); f.rec = ''; } break;
       case 'dirty': f.dirty = !!d.dirty; break;
       case 'commands': case 'ran': pal.onMessage(d.type.slice(f.app.prefix.length + 1), d); break;
       case 'focusOut': if (d.palette) pal.open(); else $('back').focus(); break;
@@ -180,7 +182,11 @@
       case 'back': home(); break;
       // while a file is opening, the editor's failure is that file's (wordcraft/0192: a refused open is answered, not left under the cover)
       // a panic (wordcraft/0193, d.panic) stops the editor for good: its message is shown for the user to report
-      case 'failed': fail(t(f.opening ? 'err.open' : d.panic ? 'err.crash' : 'err.failed', { name: f.opening, error: String(d.error) })); if (f.opening) { f.title = f.was; $('ed-title').textContent = f.title || appName(f.app); } f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; f.dead = !!d.panic; break;
+      // the editor asks about this open (password, unsaved changes; wordcraft/0196): lift the cover so the question can be answered
+      case 'asking': if (f.opening) { f.opening = ''; $('ed-status').textContent = ''; cover(); } break;
+      // the user cancelled the editor's question: nothing failed, so no error, only the title the frame had before
+      case 'failed': if (d.error === 'cancelled') { if (f.was !== undefined) { f.title = f.was; $('ed-title').textContent = f.title || appName(f.app); } f.opening = ''; cover(); break; }
+        fail(t(f.opening ? 'err.open' : d.panic ? 'err.crash' : 'err.failed', { name: f.opening, error: String(d.error) })); if (f.opening) { f.title = f.was; $('ed-title').textContent = f.title || appName(f.app); } f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; f.dead = !!d.panic; break;
       case 'autosave':   // after a lost WebGL context too: the page is reloaded with it (revive)
         if (!(d.bytes instanceof ArrayBuffer)) return;
         f.auto = { name: baseName(d.name), bytes: d.bytes }; recPut(f.app.id, f.auto);
@@ -192,7 +198,7 @@
         if (!(bytes instanceof ArrayBuffer)) return;
         if (!name || !EXT[f.app.id].split(' ').includes(name.split('.').pop().toLowerCase())) return fail(t('err.type'));
         // Android host: the native side writes back to the opened content:// URI or asks for Save as; it answers with hostSaved() and the document stays dirty until it does
-        if (window.SuiteHost) { S.saving = { f, name, copy: bytes.slice(0) }; SuiteHost.save(name, b64(bytes)); break; }
+        if (window.SuiteHost) { S.saving = { f, name, copy: bytes.slice(0) }; SuiteHost.save(name, b64(bytes), f.tok || ''); break; }
         const a = el('a', { href: URL.createObjectURL(new Blob([bytes])), download: name });
         document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
         $('ed-status').textContent = t('ed.saved', { name }); f.dirty = false; saved(f, name);
@@ -302,7 +308,7 @@
       const r = await fetch('/__open'); if (r.status !== 200) return;
       const name = decodeURIComponent(r.headers.get('X-Name') || ''), a = appOf(name);
       if (!a) return fail(t('err.type'));
-      show(a, { name, bytes: await r.arrayBuffer() });
+      show(a, { name, bytes: await r.arrayBuffer(), tok: r.headers.get('X-Token') || '' });
     } catch (e) { fail(String(e.message || e)); }
   };
   window.hostOpenFailed = (r) => fail(String(r.error));
@@ -311,7 +317,7 @@
     // R6: the editor keeps its unsaved mark until the host says it stored the document (ok: false keeps it)
     if (s) s.f.el.contentWindow?.postMessage({ type: s.f.app.prefix + ':saved', ok: !!r.ok }, location.origin);
     if (!r.ok) return fail(String(r.error));   // the document stays dirty: nothing was written
-    if (s) { s.f.dirty = false; saved(s.f, s.name); remember(s.f.app.id, r.name || s.name, s.copy); }
+    if (s) { s.f.dirty = false; if (r.token) s.f.tok = r.token; saved(s.f, s.name); remember(s.f.app.id, r.name || s.name, s.copy); }
     const msg = t('ed.saved', { name: r.name || (s && s.name) });
     $('ed-status').textContent = msg;
     if ($('editor').classList.contains('phone')) toast(msg);
@@ -367,7 +373,9 @@
     // unsaved work of a page that died is reopened, still unsaved: no question (a browser may answer a confirm() itself, e.g. in a background tab)
     for (const a of S.cfg.apps) {
       const r = await recGet(a.id).catch(() => null);
-      if (r && r.bytes) { show(a, { ...r, dirty: true }); Object.assign(S.frames[a.id], { auto: r, rec: r.name }); break; }
+      // the host saw the last reopen of this copy never finish (it killed the page): the user chooses, so it cannot crash-loop (A2)
+      if (r && r.bytes && r.suspect && !confirm(t('rec.suspect', { name: r.name }))) { recDrop(a.id); continue; }
+      if (r && r.bytes) { show(a, { name: r.name, bytes: r.bytes, dirty: true }); Object.assign(S.frames[a.id], { auto: r, rec: r.name }); break; }
     }
     if (window.SuiteHost) window.hostOpen();
   }
