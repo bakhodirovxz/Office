@@ -130,7 +130,7 @@ pub fn start() {
                     let messages = Rc::new(RefCell::new(Vec::new()));
                     let mut services = services(inbox.clone(), cc.egui_ctx.clone(), dirty, saves.clone(), messages.clone());
                     if let Some(bridge) = &app_bridge {
-                        bridge.connect(&mut services, inbox.clone(), cc.egui_ctx.clone());
+                        bridge.connect(&mut services, cc.egui_ctx.clone());
                     }
                     let mut app = WordApp::new(session, services);
                     // Pasted pictures wait apart from dropped files: the app inserts one only when the page is the edit target (#1349).
@@ -156,7 +156,8 @@ pub fn start() {
                     if let Some(bridge) = &app_bridge {
                         bridge.post_ready();
                     }
-                    Ok(Box::new(WebShell { app, inbox, messages, prefs, bridge: app_bridge, warm: None }))
+                    let doc = app.session.document_id();
+                    Ok(Box::new(WebShell { app, inbox, messages, prefs, bridge: app_bridge, warm: None, doc }))
                 }),
             )
             .await;
@@ -208,6 +209,8 @@ struct WebShell {
     bridge: Option<host::Bridge>,
     /// office overlay (wordcraft/0142): a document just opened, shaped over frames before it is shown.
     warm: Option<wordcraft_engine::layout::Warm>,
+    /// The document last seen: one replaced from the UI (password OK, Backstage) is warmed too (wordcraft/0196).
+    doc: u64,
 }
 
 /// office overlay (wordcraft/0142): shaping time per frame while a document opens. The plan's 8-10 ms left about 60 % of the
@@ -253,11 +256,11 @@ impl eframe::App for WebShell {
         for msg in msgs {
             self.app.status(msg);
         }
-        let shown = self.app.session.document_id();
         self.app.logic(ctx);
         // office overlay (wordcraft/0142): a large document's first layout was one task of seconds on a phone, frames
         // stopped and the page stayed grey. Its paragraphs are shaped in slices first; the layout then mostly paginates.
-        if self.app.session.document_id() != shown {
+        if self.app.session.document_id() != self.doc {
+            self.doc = self.app.session.document_id();
             self.warm = Some(Default::default());
         }
         if let Some(w) = &mut self.warm {
