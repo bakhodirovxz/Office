@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # The Android app (PLAN phase 6 WP8), no Gradle and no downloads: aapt2 + javac + d8 + zipalign + apksigner from the local SDK and Android Studio's JDK
 # (same method as ci/android-harness/build.sh). Label, id and version come from brand/brand.toml; the icons from brand/logo/android.
-# Usage: packaging/android/build.sh [dist-root] [out.apk]
+# Usage: packaging/android/build.sh [dist-root] [out.apk]   (add --release as the last argument for the release build)
 #   dist-root: holds docs-web/ sheets-web/ slides-web/ pdf-web/ (default: E:/office-target/p6-android/dist, see docs/phase6/android-app.md)
+# Release (--release): not debuggable, signed with the owner's key from the environment: HOSHIYA_KS (keystore path), HOSHIYA_KS_ALIAS, HOSHIYA_KS_PASS
+#   (the store and key password; read from the environment, never printed). No release key is ever created here.
 # Debug signing key: $KEYSTORE (default E:/office-target/p6-android/signing/debug.keystore), generated on first run, never committed.
 set -euo pipefail
+REL=0; if [ "${*: -1}" = "--release" ]; then REL=1; set -- "${@:1:$#-1}"; fi
 HERE="$(cd "$(dirname "$0")" && pwd -W)"; ROOT="$(cd "$HERE/../.." && pwd -W)"
 DIST="$(cygpath -m "${1:-E:/office-target/p6-android/dist}")"; OUT="$(cygpath -m "${2:-E:/office-target/p6-android/office.apk}")"
 KEYSTORE="$(cygpath -m "${KEYSTORE:-E:/office-target/p6-android/signing/debug.keystore}")"
@@ -26,7 +29,7 @@ cp "$L/svg/hoshiya-lockup-light.svg" "$A/shell/logo-light.svg"; cp "$L/svg/hoshi
 sed 's#"/icon#"icon#' "$L/web/site.webmanifest" > "$A/shell/site.webmanifest"
 "$BT/aapt2" compile --dir "$W/res" -o "$W/res.zip"
 "$BT/aapt2" link -o "$W/base.apk" -I "$AJ" --manifest "$W/gen/AndroidManifest.xml" --rename-manifest-package "$APPID" --version-code "$VCODE" --version-name "$VNAME" \
-  --min-sdk-version 26 --target-sdk-version 35 --debug-mode "$W/res.zip"
+  --min-sdk-version 26 --target-sdk-version 35 $([ $REL = 1 ] || echo --debug-mode) "$W/res.zip"
 "$J/javac" --release 11 -cp "$AJ" -d "$W/cls" $(find "$HERE/src" -name '*.java')
 (cd "$W/cls" && "$J/jar" cf ../classes.jar .)
 "$BT/d8.bat" --lib "$AJ" --min-api 26 --output "$W/dex" "$W/classes.jar"
@@ -34,6 +37,12 @@ sed 's#"/icon#"icon#' "$L/web/site.webmanifest" > "$A/shell/site.webmanifest"
 # assets by jar, not aapt2 -A: aapt2 on Windows writes backslashes into the entry names
 (cd "$W" && "$J/jar" uf base.apk assets)
 "$BT/zipalign" -f 4 "$W/base.apk" "$W/aligned.apk"
+if [ $REL = 1 ]; then
+  : "${HOSHIYA_KS:?set HOSHIYA_KS, HOSHIYA_KS_ALIAS and HOSHIYA_KS_PASS for --release}" "${HOSHIYA_KS_ALIAS:?}" "${HOSHIYA_KS_PASS:?}"
+  export HOSHIYA_KS_PASS
+  "$BT/apksigner.bat" sign --ks "$(cygpath -m "$HOSHIYA_KS")" --ks-key-alias "$HOSHIYA_KS_ALIAS" --ks-pass env:HOSHIYA_KS_PASS --out "$OUT" "$W/aligned.apk"
+  echo "built RELEASE $OUT ($(stat -c %s "$OUT") bytes) id=$APPID"; exit 0
+fi
 [ -f "$KEYSTORE" ] || "$J/keytool" -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android -alias debug -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=debug" 2>/dev/null
 "$BT/apksigner.bat" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android --out "$OUT" "$W/aligned.apk"
 echo "built $OUT ($(stat -c %s "$OUT") bytes) id=$APPID"
