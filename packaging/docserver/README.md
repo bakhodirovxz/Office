@@ -206,7 +206,7 @@ ViewCompat.setOnApplyWindowInsetsListener(wv) { v, insets ->     // target SDK 3
 wv.webViewClient = object : WebViewClient() {
     override fun shouldOverrideUrlLoading(view: WebView, r: WebResourceRequest): Boolean {
         val ours = r.url.host == "docs.example.com" || r.url.host == "app.example.com"
-        if (!ours) startActivity(Intent(Intent.ACTION_VIEW, r.url))
+        if (!ours && (r.url.scheme == "https" || r.url.scheme == "http")) try { startActivity(Intent(Intent.ACTION_VIEW, r.url)) } catch (e: ActivityNotFoundException) { /* no app for it */ }
         return !ours
     }
 }
@@ -228,7 +228,7 @@ wv.loadUrl("https://app.example.com/editor?doc=42")   // or loadDataWithBaseURL(
 ```
 
 In the manifest: `android:windowSoftInputMode="adjustResize"` and
-`android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"` on the activity; allow cleartext for
+`android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|touchscreen|fontScale|colorMode|smallestScreenSize|screenLayout|uiMode"` on the activity (a missing flag recreates the activity and reloads the page, e.g. when a Bluetooth keyboard connects); allow cleartext for
 the server's host only if it runs on plain http. The test app in `ci/mobile-host/` does the same in Java (its downloads use a plain
 `HttpURLConnection`; the `DownloadManager` lines above were not run).
 

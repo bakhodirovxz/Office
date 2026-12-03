@@ -6,7 +6,7 @@
                  android:allowBackup="false" android:supportsRtl="true" android:usesCleartextTraffic="false"
                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
-                  android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density|locale|layoutDirection">
+                  android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|touchscreen|fontScale|colorMode|smallestScreenSize|screenLayout|uiMode|density|locale|layoutDirection">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
