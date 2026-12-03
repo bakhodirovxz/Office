@@ -181,7 +181,11 @@
       case 'back': home(); break;
       // while a file is opening, the editor's failure is that file's (wordcraft/0192: a refused open is answered, not left under the cover)
       // a panic (wordcraft/0193, d.panic) stops the editor for good: its message is shown for the user to report
-      case 'failed': fail(t(f.opening ? 'err.open' : d.panic ? 'err.crash' : 'err.failed', { name: f.opening, error: String(d.error) })); if (f.opening) { f.title = f.was; $('ed-title').textContent = f.title || appName(f.app); } f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; f.dead = !!d.panic; break;
+      // the editor asks about this open (password, unsaved changes; wordcraft/0196): lift the cover so the question can be answered
+      case 'asking': if (f.opening) { f.opening = ''; $('ed-status').textContent = ''; cover(); } break;
+      // the user cancelled the editor's question: nothing failed, so no error, only the title the frame had before
+      case 'failed': if (d.error === 'cancelled') { if (f.was !== undefined) { f.title = f.was; $('ed-title').textContent = f.title || appName(f.app); } f.opening = ''; cover(); break; }
+        fail(t(f.opening ? 'err.open' : d.panic ? 'err.crash' : 'err.failed', { name: f.opening, error: String(d.error) })); if (f.opening) { f.title = f.was; $('ed-title').textContent = f.title || appName(f.app); } f.opening = ''; cover(); f.lost = d.error === 'webglcontextlost'; f.dead = !!d.panic; break;
       case 'autosave':   // after a lost WebGL context too: the page is reloaded with it (revive)
         if (!(d.bytes instanceof ArrayBuffer)) return;
         f.auto = { name: baseName(d.name), bytes: d.bytes }; recPut(f.app.id, f.auto);
