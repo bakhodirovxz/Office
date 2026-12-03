@@ -129,6 +129,8 @@ pub struct Services {
     pub open_async: Option<Box<dyn Fn(&str)>>,
     /// Web: files (name, bytes) delivered asynchronously (picker, drag and drop).
     pub inbox: Option<Inbox>,
+    /// Web: documents the embedding page sent (wordcraft/0196); each is answered through `WordApp::open_answers`.
+    pub host_opens: Option<HostOpens>,
     /// Web: pictures pasted from the browser's clipboard (the bytes; the name is ignored). Kept
     /// apart from `inbox` because a paste only lands in the document when the page is the edit
     /// target (#1349), where a dropped or opened file always lands.
@@ -234,6 +236,25 @@ pub enum DefaultApp {
 
 /// Files delivered asynchronously.
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+/// A document the embedding page sent (wordcraft/0196): its bytes (or why they are unusable) and whether it comes back with unsaved changes.
+pub struct HostOpen {
+    pub name: String,
+    pub bytes: Result<Vec<u8>, String>,
+    pub dirty: bool,
+}
+
+/// Host opens waiting for the next frame, in the order the parent sent them.
+pub type HostOpens = std::sync::Arc<std::sync::Mutex<Vec<HostOpen>>>;
+
+/// What became of one [`HostOpen`] (wordcraft/0196). Exactly one per open, in order.
+pub struct OpenAnswer {
+    pub name: String,
+    /// Why the file was refused; `None` when it opened, or the editor asks first.
+    pub error: Option<String>,
+    /// The editor asks first (its password, or about the unsaved changes it would replace): the document is not replaced yet.
+    pub asking: bool,
+}
 
 /// Whether a pasted picture belongs in the document: the page has keyboard focus, and no
 /// Backstage or dialog is open (#1349). A focused text field (comment, Find box) means the page
@@ -534,6 +555,11 @@ pub struct WordApp {
     /// Web: a recipient list was asked for (Select Recipients › Use an Existing List…), so the
     /// next text file from the picker loads as recipients instead of opening (#240).
     pub recipient_list_pending: bool,
+    /// The outcome of each host open since the host last took them (wordcraft/0196).
+    pub open_answers: Vec<OpenAnswer>,
+    /// A host open the editor asked about (password, unsaved changes): the document shown when it asked, and whether the file comes
+    /// back with unsaved changes. Applied only if that open's own document replaces it (wordcraft/0196).
+    host_open_wait: Option<(u64, bool)>,
     /// The font database's [`generation`](wordcraft_fonts::FontDb::generation) last seen: when
     /// fonts are added or removed (by any route) the font lists and the layout are refreshed.
     font_generation: u64,
@@ -738,6 +764,8 @@ impl WordApp {
             awaiting_save: None,
             change_picture_target: None,
             recipient_list_pending: false,
+            open_answers: Vec::new(),
+            host_open_wait: None,
             font_generation: wordcraft_fonts::FontDb::global().generation(),
             dialog_pick: None,
             file_dialog: None,
@@ -2066,6 +2094,7 @@ impl WordApp {
         read_aloud::poll(self, ctx);
         self.clear_stale_change_picture();
         let _ = self.poll_file_dialog();
+        self.drain_host_opens();
         self.drain_inbox();
         self.drain_pasted();
         self.watch_fonts(ctx);
@@ -2390,6 +2419,43 @@ impl WordApp {
             // now: a keystroke in the very next frame reaches the page instead of being dropped.
             self.canvas.focused = true;
             ctx.request_repaint();
+        }
+    }
+
+    /// Documents the embedding page sent (wordcraft/0196): each is opened and answered on its own, so the host reports the real outcome
+    /// of that open, and "recovered, unsaved" (`dirty`) goes onto that open's document only, never onto a later New or another file.
+    fn drain_host_opens(&mut self) {
+        if let Some((base, dirty)) = self.host_open_wait {
+            if self.session.document_id() != base {
+                self.session.dirty |= dirty;
+                self.host_open_wait = None;
+            } else if self.dialog.is_none() {
+                // The question was cancelled: nothing was opened.
+                self.host_open_wait = None;
+            }
+        }
+        let Some(opens) = self.services.host_opens.clone() else { return };
+        for open in std::mem::take(&mut *opens.lock().unwrap_or_else(|e| e.into_inner())) {
+            let HostOpen { name, bytes, dirty } = open;
+            let base = self.session.document_id();
+            self.host_open_wait = None;
+            let r = bytes.and_then(|b| self.run("file.open", json!({"path": name, "data": wordcraft_engine::cmd::insert::base64_encode(&b)})));
+            let answer = match r {
+                Ok(v) if v.get("pending").is_some() => {
+                    self.host_open_wait = Some((base, dirty));
+                    OpenAnswer { name, error: None, asking: true }
+                }
+                Ok(_) => {
+                    self.ui.backstage = false;
+                    self.session.dirty |= dirty;
+                    OpenAnswer { name, error: None, asking: false }
+                }
+                Err(e) => {
+                    self.status(e.clone());
+                    OpenAnswer { name, error: Some(e), asking: false }
+                }
+            };
+            self.open_answers.push(answer);
         }
     }
 
@@ -4817,6 +4883,60 @@ mod tests {
         b.dialog = None;
         b.run("file.encrypt", json!({"password": null})).unwrap();
         assert_eq!(prompt(&b), None, "null removes the password without asking");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// wordcraft/0196: every host open gets its own answer, in order: a refusal says why (W1, also for the first open), bytes the
+    /// page could not give are refused too (W4), and two opens are two answers.
+    #[test]
+    fn every_host_open_gets_its_own_answer() {
+        let dir = scratch("hostopens");
+        let good = std::fs::read(docx_on_disk(&dir, "Fine")).unwrap();
+        let mut a = app();
+        let opens: HostOpens = HostOpens::default();
+        a.services.host_opens = Some(opens.clone());
+        let push = |name: &str, bytes: Result<Vec<u8>, String>| opens.lock().unwrap().push(HostOpen { name: name.into(), bytes, dirty: false });
+        push("bad.docx", Ok(b"not a package".to_vec()));
+        push("none.docx", Err("neither an ArrayBuffer nor a Uint8Array".into()));
+        push("good.docx", Ok(good.clone()));
+        push("good2.docx", Ok(good));
+        a.drain_host_opens();
+        let answers: Vec<_> = a.open_answers.iter().map(|x| (x.name.as_str(), x.error.is_some(), x.asking)).collect();
+        assert_eq!(answers, [("bad.docx", true, false), ("none.docx", true, false), ("good.docx", false, false), ("good2.docx", false, false)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// wordcraft/0196 (W2): "recovered, unsaved" belongs to its own open. A password asked and cancelled leaves no flag behind for a
+    /// later New; the same open finished through the password keeps it.
+    #[test]
+    fn recovered_flag_belongs_to_its_own_open() {
+        let dir = scratch("hostrecovered");
+        let path = dir.join("locked.docx");
+        let mut s = Session::new(wordcraft_doc::Document::from_text("Locked away"));
+        s.run("file.save", &json!({"path": path.to_string_lossy(), "password": "sesame"})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut a = app();
+        let opens: HostOpens = HostOpens::default();
+        a.services.host_opens = Some(opens.clone());
+        let send = |opens: &HostOpens| opens.lock().unwrap().push(HostOpen { name: "locked.docx".into(), bytes: Ok(bytes.clone()), dirty: true });
+        send(&opens);
+        a.drain_host_opens();
+        assert!(a.open_answers[0].asking && a.open_answers[0].error.is_none());
+        assert_eq!(prompt(&a), Some("password"));
+        // Cancel, then New: the blank document is clean, so nothing autosaves over the recovery copy.
+        a.dialog = None;
+        a.drain_host_opens();
+        a.run("file.new", json!({})).unwrap();
+        a.drain_host_opens();
+        assert!(!a.session.dirty, "the cancelled open's flag must not reach a later New");
+        // The same open, finished with the password: the document comes back unsaved.
+        send(&opens);
+        a.drain_host_opens();
+        a.execute("file.open", json!({"path": "locked.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&bytes), "password": "sesame"}))
+            .unwrap();
+        a.dialog = None;
+        a.drain_host_opens();
+        assert!(a.session.dirty);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

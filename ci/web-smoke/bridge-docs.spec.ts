@@ -441,6 +441,21 @@ test('17 an open over unsaved changes is answered with opened while the editor a
   expect(await count(page, 'wordcraft:failed')).toBe(0);
 });
 
+test('19 an open whose bytes are neither an ArrayBuffer nor a Uint8Array is answered with failed (wordcraft/0196)', async ({ page }) => {
+  await page.evaluate(() => (window as any).__toEditor({ type: 'wordcraft:open', name: 'x.docx', bytes: 'not bytes' }));
+  await waitFor(page, 'wordcraft:failed', 1, 30_000);
+  expect(await count(page, 'wordcraft:opened')).toBe(0);
+});
+
+test('20 two opens in a row are two answers, each its own: a refusal then a document (wordcraft/0196)', async ({ page }) => {
+  await sendFile(page, 'broken.docx', Array.from(Buffer.from('PK this is not a Word document')));
+  await sendFile(page, NAME, Array.from(fs.readFileSync(DOCX)));
+  await waitFor(page, 'wordcraft:opened', 1, 60_000);
+  await waitFor(page, 'wordcraft:failed', 1, 5_000);
+  expect(await count(page, 'wordcraft:opened')).toBe(1);
+  expect(await count(page, 'wordcraft:failed')).toBe(1);
+});
+
 test('18 a panic in the editor is answered with failed: the panic message and where it happened (wordcraft/0193)', async ({ page }) => {
   page.removeAllListeners('pageerror');   // the panic is this test's point (beforeEach fails on page errors)
   // the test seam: the next open the parent sends panics in that frame

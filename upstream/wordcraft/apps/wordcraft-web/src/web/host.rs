@@ -55,7 +55,7 @@ use serde_json::json;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;
-use wordcraft_ui_egui::{Inbox, Services, WordApp};
+use wordcraft_ui_egui::{HostOpen, HostOpens, OpenAnswer, Services, WordApp};
 
 /// Room kept beside a page (screen points) before a page at 100 % counts as wider than the view.
 const FIT_MARGIN: f32 = 48.0;
@@ -72,8 +72,6 @@ pub struct Bridge {
     save_requested: Rc<Cell<bool>>,
     /// The page was hidden or is going away since the last frame: hand over the unsaved document.
     autosave: Rc<Cell<bool>>,
-    /// The parent opened the next document with unsaved changes (`wordcraft:open { dirty }`, wordcraft/0146).
-    recovered: Rc<Cell<bool>>,
     /// The parent opened the document read only (`wordcraft:open { readOnly }`).
     read_only: Rc<Cell<bool>>,
     /// `wordcraft:open { canDownload }` and `{ canPrint }`: false withholds Save As and the exports, or Print.
@@ -97,8 +95,10 @@ pub struct Bridge {
     name: Rc<RefCell<String>>,
     /// Frames left before the zoom of a document just opened is judged (see `sync`).
     zoom_check: Rc<Cell<u8>>,
-    /// The parent sent `wordcraft:open` and has had no `opened` or `failed` for it yet (wordcraft/0192).
-    asked: Rc<Cell<bool>>,
+    /// Answers to the opens the parent sent, not posted yet: held while a document is being shaped (wordcraft/0192, 0196).
+    answers: Rc<RefCell<Vec<OpenAnswer>>>,
+    /// The name of an open the editor asked about first (its password): the document's name once that open's document is shown.
+    asked_name: Rc<RefCell<Option<String>>>,
     /// The test seam of `sync` (wordcraft/0193): panic in the next frame.
     test_panic: Rc<Cell<bool>>,
 }
@@ -121,7 +121,6 @@ impl Bridge {
             origin,
             save_requested: Rc::default(),
             autosave: Rc::default(),
-            recovered: Rc::default(),
             read_only: Rc::default(),
             can_download: Rc::new(Cell::new(true)),
             can_print: Rc::new(Cell::new(true)),
@@ -134,17 +133,20 @@ impl Bridge {
             document: Rc::default(),
             name: Rc::new(RefCell::new(DEFAULT_NAME.to_string())),
             zoom_check: Rc::default(),
-            asked: Rc::default(),
+            answers: Rc::default(),
+            asked_name: Rc::default(),
             test_panic: Rc::default(),
         })
     }
 
     /// Send saved and exported files to the parent instead of downloading them, tell it when
     /// unsaved changes appear, and hear documents and save requests from it.
-    pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
+    pub fn connect(&self, services: &mut Services, ctx: egui::Context) {
         self.listen_lifecycle(&ctx);
         self.listen_keys();
-        self.listen(inbox, ctx);
+        let opens = HostOpens::default();
+        services.host_opens = Some(opens.clone());
+        self.listen(opens, ctx);
         let bridge = self.clone();
         services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
             if bridge.read_only.get() {
@@ -216,11 +218,16 @@ impl Bridge {
             test_panic();
         }
         let id = app.session.document_id();
-        // A recovered document is not the file on disk: it keeps its unsaved mark (wordcraft/0146). The open message is handled
-        // between frames and the inbox is drained by this frame's logic, so a document other than the one last reported is it.
-        if self.document.get() != Some(id) && self.recovered.replace(false) {
-            app.session.dirty = true;
-            ctx.request_repaint();
+        // Each open's own outcome (wordcraft/0196): a refusal, a question, or a document; the name follows the open that took effect.
+        for answer in std::mem::take(&mut app.open_answers) {
+            if answer.error.is_none() {
+                if answer.asking {
+                    *self.asked_name.borrow_mut() = Some(answer.name.clone());
+                } else {
+                    *self.name.borrow_mut() = answer.name.clone();
+                }
+            }
+            self.answers.borrow_mut().push(answer);
         }
         // The first document of a phone-narrow window (the editor's own blank page, New) is judged too (wordcraft/0191): at 100 % its
         // lines ran past the right edge.
@@ -229,26 +236,33 @@ impl Bridge {
         }
         let shown = (!warming).then(|| self.document.replace(Some(id)));
         let replaced = shown.is_some_and(|shown| shown.is_some_and(|shown| shown != id));
+        // Every open the parent sends is answered once, in order (docs/phase5/r6.md, wordcraft/0192, 0196): `failed` with the reason when
+        // the file was refused, `opened` when it was, or while the editor first asks (password, unsaved changes). Held while warming.
+        let mut opened = false;
+        if !warming {
+            for answer in self.answers.take() {
+                match &answer.error {
+                    Some(error) => self.post_failed(error),
+                    None => {
+                        opened |= !answer.asking;
+                        self.send(&[("type", "wordcraft:opened".into()), ("name", answer.name.as_str().into())]);
+                    }
+                }
+            }
+        }
         if replaced {
-            self.send(&[("type", "wordcraft:opened".into()), ("name", self.name.borrow().as_str().into())]);
+            if let Some(name) = self.asked_name.take() {
+                *self.name.borrow_mut() = name;
+            }
+            // A document the user opened in the editor (no answer for it): the parent hears of it too.
+            if !opened {
+                self.send(&[("type", "wordcraft:opened".into()), ("name", self.name.borrow().as_str().into())]);
+            }
             // A host-opened document starts at 100 %, whatever zoom or fit mode the file was saved with.
             let dirty = app.session.dirty;
             let _ = app.run("view.zoom", json!({"value": 100}));
             app.session.dirty = dirty;
             self.zoom_check.set(3);
-        }
-        // Every open the parent sends is answered (docs/phase5/r6.md, wordcraft/0192): an open that left the document shown (the file
-        // was refused, or the editor first asks for its password or about unsaved changes) had no answer, and the host's "Opening"
-        // cover stayed up over the editor's message for good. Asking is `opened` (the question is on the page); a refusal is `failed`.
-        // (The first document seen, `Some(None)`, may already be the parent's file: it counts as opened.)
-        if shown.is_some() && self.asked.replace(false) && !replaced {
-            let refused = shown.is_some_and(|shown| shown.is_some()) && app.dialog.is_none();
-            match app.status_msg.as_ref().filter(|_| refused) {
-                Some((error, _)) => self.post_failed(error),
-                None => {
-                    self.send(&[("type", "wordcraft:opened".into()), ("name", self.name.borrow().as_str().into())]);
-                }
-            }
         }
         // Once the page is laid out (a frame or two later): fit the width only when the page at
         // 100 % is wider than the view.
@@ -439,7 +453,7 @@ impl Bridge {
             .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
     }
 
-    fn listen(&self, inbox: Inbox, ctx: egui::Context) {
+    fn listen(&self, opens: HostOpens, ctx: egui::Context) {
         let bridge = self.clone();
         let on_message = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
             if event.origin() != bridge.origin || !event.source().is_some_and(|s| js_sys::Object::is(&s, &bridge.parent)) {
@@ -449,18 +463,15 @@ impl Bridge {
             match string(&data, "type").as_deref() {
                 Some("wordcraft:open") => {
                     let name = string(&data, "name").filter(|n| !n.trim().is_empty()).unwrap_or_else(|| DEFAULT_NAME.to_string());
-                    let Some(bytes) = bytes(&data) else { return };
+                    let bytes = bytes(&data).ok_or_else(|| "the document bytes are neither an ArrayBuffer nor a Uint8Array".to_string());
                     bridge.read_only.set(bool_field(&data, "readOnly"));
-                    bridge.recovered.set(bool_field(&data, "dirty"));
                     // wordcraft/0152: also the exceptions, Stop Protection and Undo are refused before they run
                     wordcraft_engine::cmd::protect::set_host_read_only(bridge.read_only.get());
                     bridge.can_download.set(flag(&data, "canDownload"));
                     bridge.can_print.set(flag(&data, "canPrint"));
-                    *bridge.name.borrow_mut() = name.clone();
-                    bridge.asked.set(true);
                     let storage = bridge.window.local_storage().ok().flatten();
                     bridge.test_panic.set(storage.and_then(|s| s.get_item("wordcraft.testPanic").ok().flatten()).as_deref() == Some("open"));
-                    inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
+                    opens.lock().unwrap_or_else(|e| e.into_inner()).push(HostOpen { name, bytes, dirty: bool_field(&data, "dirty") });
                 }
                 Some("wordcraft:requestSave") => bridge.save_requested.set(true),
                 Some("wordcraft:commands") => bridge.list_requested.set(true),
