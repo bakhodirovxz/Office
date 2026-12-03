@@ -39,6 +39,7 @@ import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONObject;
@@ -63,10 +64,10 @@ public class MainActivity extends Activity {
     FrameLayout root;
     final Object lock = new Object();
     // a document waiting for the page to fetch it from /__open (guarded by lock)
-    String inName; byte[] inBytes; Uri inUri;
-    // the document the page has open: where "save" writes back
-    Uri curUri; String curName;
-    // a save waiting for the Save as dialog
+    String inName, inTok; byte[] inBytes; Uri inUri;
+    // the document the page has open: where "save" writes back, and the token /__open gave it (the page passes it back with each save: H1)
+    Uri curUri; String curName, curTok = "";
+    // a save waiting for the Save as dialog (guarded by lock: one at a time)
     byte[] saveBytes; String saveName;
     ValueCallback<Uri[]> chooser;
     final Map<String, String> csp = new HashMap<>();
@@ -84,7 +85,8 @@ public class MainActivity extends Activity {
             web.loadUrl(ORIGIN);
             take(getIntent());
         } else {
-            web.restoreState(b);   // a recreated activity (process death): the page restarts; the shell reopens the recovery file (WP12)
+            // a recreated activity (process death): the page restarts; the shell reopens the recovery file (WP12). Nothing restored: load the shell ourselves
+            if (web.restoreState(b) == null) web.loadUrl(ORIGIN);
         }
     }
 
@@ -144,14 +146,16 @@ public class MainActivity extends Activity {
 
     /** Reads the bytes off the main thread, parks them for /__open, then tells the page. */
     void load(Uri u) {
+        if (!"content".equals(u.getScheme())) { reply("hostOpenFailed", false, "", "unsupported source " + u.getScheme()); return; }   // A4: no file: (/dev/zero, our own files)
         new Thread(() -> {
             try {
                 String name = displayName(u);
                 byte[] bytes = readAll(u);
-                synchronized (lock) { inName = name; inBytes = bytes; inUri = u; }
+                synchronized (lock) { inName = name; inBytes = bytes; inUri = u; inTok = UUID.randomUUID().toString(); }
                 runOnUiThread(() -> web.evaluateJavascript("window.hostOpen && hostOpen()", null));
-            } catch (Exception e) {
-                runOnUiThread(() -> reply("hostOpenFailed", false, "", String.valueOf(e.getMessage())));
+            } catch (Exception | OutOfMemoryError e) {   // A1: an Error is not an Exception, and would end the process
+                String m = e instanceof OutOfMemoryError ? "file too large for this device" : String.valueOf(e.getMessage());
+                runOnUiThread(() -> reply("hostOpenFailed", false, "", m));
             }
         }).start();
     }
@@ -180,24 +184,30 @@ public class MainActivity extends Activity {
     static String ext(String name) { int i = name.lastIndexOf('.'); return i < 0 ? "" : name.substring(i + 1).toLowerCase(Locale.ROOT); }
 
     // ---- saving ----
-    /** Called from the page (JS thread). Writes back to the opened URI when the name's extension still matches and the URI is writable, else Save as. */
-    void save(String name, byte[] bytes) {
-        Uri u; String opened;
-        synchronized (lock) { u = curUri; opened = curName; }
-        String err = null;
-        if (u != null && opened != null && ext(opened).equals(ext(name))) {
-            try (OutputStream out = getContentResolver().openOutputStream(u, "wt")) {
-                if (out == null) throw new IOException("no output stream");
-                out.write(bytes);
-                done(true, opened, "");
+    /** Called off the bridge thread. Writes back to the opened URI only when the token is the current document's, the name's extension still matches and the
+     *  URI is writable, else Save as. The bytes are whole in memory first; "wt" truncates, so a write that dies midway leaves a short file (all SAF allows): the
+     *  page keeps the document dirty and the recovery copy stays. */
+    void save(String name, byte[] bytes, String token) {
+        Uri u; String opened, cur;
+        synchronized (lock) { u = curUri; opened = curName; cur = curTok; }
+        if (u != null && opened != null && !token.isEmpty() && token.equals(cur) && ext(opened).equals(ext(name))) {
+            OutputStream out = null;
+            try { out = getContentResolver().openOutputStream(u, "wt"); } catch (Exception e) { /* not writable: Save as */ }
+            if (out != null) {
+                try (OutputStream o = out) { o.write(bytes); }
+                catch (Exception e) { done(false, opened, "cannot write " + opened + ": " + e.getMessage(), token); return; }
+                done(true, opened, "", token);
                 return;
-            } catch (Exception e) { err = String.valueOf(e.getMessage()); }
+            }
         }
-        saveBytes = bytes; saveName = name;
+        synchronized (lock) {
+            if (saveBytes != null) { done(false, name, "another Save as is already open", ""); return; }
+            saveBytes = bytes; saveName = name;
+        }
         runOnUiThread(() -> {
             Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mimeOf(name)).putExtra(Intent.EXTRA_TITLE, name);
             try { startActivityForResult(i, REQ_SAVE_AS); }
-            catch (Exception e) { saveBytes = null; done(false, name, "cannot write " + opened + " and no Save as dialog: " + e.getMessage()); }
+            catch (Exception e) { synchronized (lock) { saveBytes = null; } done(false, name, "no Save as dialog: " + e.getMessage(), ""); }
         });
     }
 
@@ -210,11 +220,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    void done(boolean ok, String name, String error) { runOnUiThread(() -> reply("hostSaved", ok, name, error)); }
+    void done(boolean ok, String name, String error, String token) { runOnUiThread(() -> reply("hostSaved", ok, name, error, token)); }
 
-    void reply(String fn, boolean ok, String name, String error) {
+    void reply(String fn, boolean ok, String name, String error) { reply(fn, ok, name, error, ""); }
+
+    void reply(String fn, boolean ok, String name, String error, String token) {
         try {
-            JSONObject j = new JSONObject().put("ok", ok).put("name", name).put("error", error);
+            JSONObject j = new JSONObject().put("ok", ok).put("name", name).put("error", error).put("token", token);
             web.evaluateJavascript("window." + fn + " && " + fn + "(" + j + ")", null);
         } catch (Exception ignored) { /* JSONObject.put only throws on NaN */ }
     }
@@ -238,10 +250,17 @@ public class MainActivity extends Activity {
         if (!tmp.renameTo(f)) throw new IOException("cannot keep the autosave of " + n);
     }
 
-    /** GET /__recover/<app>: 200 with the bytes and the name in X-Name, or 204. */
+    /** files/recover/<app>.trying: the copy was served and the editor has not yet reported it open (A2). */
+    File tryingFile(String app) { return new File(new File(getFilesDir(), "recover"), app + ".trying"); }
+
+    /** GET /__recover/<app>: 200 with the bytes and the name in X-Name, or 204. X-Suspect: the last reopen of this copy never finished (it killed the page or the
+     *  app): the shell asks before opening it again, so a copy that kills the renderer cannot crash-loop. */
     WebResourceResponse recovered(String app) {
         File f = recoverFile(app);
         if (f == null || !f.isFile()) return status(204, "No Content");
+        File trying = tryingFile(app);
+        boolean suspect = trying.exists();
+        try { if (!suspect) trying.createNewFile(); } catch (IOException ignored) { /* no marker: no protection, no harm */ }
         try (InputStream in = new java.io.FileInputStream(f)) {
             ByteArrayOutputStream name = new ByteArrayOutputStream();
             for (int c; (c = in.read()) >= 0 && c != '\n'; ) name.write(c);
@@ -250,25 +269,27 @@ public class MainActivity extends Activity {
             for (int n; (n = in.read(buf)) > 0; ) body.write(buf, 0, n);
             Map<String, String> h = new HashMap<>();
             h.put("X-Name", Uri.encode(name.toString("UTF-8"))); h.put("Cache-Control", "no-store"); h.put("Cross-Origin-Resource-Policy", "same-origin");
+            if (suspect) h.put("X-Suspect", "1");
             return new WebResourceResponse("application/octet-stream", null, 200, "OK", h, new ByteArrayInputStream(body.toByteArray()));
-        } catch (IOException e) { return status(204, "No Content"); }
+        } catch (IOException | OutOfMemoryError e) { return status(204, "No Content"); }
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         Uri u = res == RESULT_OK && data != null ? data.getData() : null;
         if (req == REQ_OPEN) { if (u != null) load(u); }
         else if (req == REQ_SAVE_AS) {
-            byte[] bytes = saveBytes; String name = saveName; saveBytes = null;
-            if (bytes == null) return;
-            if (u == null) { done(false, name, "Save as was cancelled"); return; }
+            byte[] bytes; String name;
+            synchronized (lock) { bytes = saveBytes; name = saveName; saveBytes = null; }
+            if (bytes == null) { done(false, "", "nothing to save", ""); return; }   // the page is always answered (A5)
+            if (u == null) { done(false, name, "Save as was cancelled", ""); return; }
             new Thread(() -> {
                 try (OutputStream out = getContentResolver().openOutputStream(u, "wt")) {
                     if (out == null) throw new IOException("no output stream");
                     out.write(bytes);
-                    String shown = displayName(u);
-                    synchronized (lock) { curUri = u; curName = shown; }
-                    done(true, shown, "");
-                } catch (Exception e) { done(false, name, String.valueOf(e.getMessage())); }
+                    String shown = displayName(u), tok = UUID.randomUUID().toString();
+                    synchronized (lock) { curUri = u; curName = shown; curTok = tok; }
+                    done(true, shown, "", tok);
+                } catch (Exception e) { done(false, name, String.valueOf(e.getMessage()), ""); }
             }).start();
         } else if (req == REQ_CHOOSER && chooser != null) {
             Uri[] r = null;
@@ -295,17 +316,22 @@ public class MainActivity extends Activity {
         /** The editor's autosave (base64), kept in an app-private file until discard(). A failure is only logged: the document stays open and dirty. */
         @JavascriptInterface public void autosave(String app, String name, String base64) {
             try { MainActivity.this.autosave(app, name, Base64.decode(base64, Base64.DEFAULT)); }
-            catch (Exception e) { android.util.Log.w("SuiteHost", "autosave: " + e.getMessage()); }
+            catch (Exception | OutOfMemoryError e) { android.util.Log.w("SuiteHost", "autosave: " + e.getMessage()); }
         }
         /** The document was saved or the user discarded its unsaved changes. */
         @JavascriptInterface public void discard(String app) {
             File f = recoverFile(app);
-            if (f != null) f.delete();
+            if (f != null) { f.delete(); tryingFile(app).delete(); }
         }
-        /** bytes as base64 (the call crosses the JS bridge as a string). The answer is hostSaved({ok, name, error}) in the page. */
-        @JavascriptInterface public void save(String name, String base64) {
-            try { MainActivity.this.save(name, Base64.decode(base64, Base64.DEFAULT)); }
-            catch (Exception e) { done(false, name, String.valueOf(e.getMessage())); }
+        /** The recovered copy of app is open in its editor: the next start may reopen it without asking (A2). */
+        @JavascriptInterface public void recovered(String app) { if (recoverFile(app) != null) tryingFile(app).delete(); }
+        /** bytes as base64 (the call crosses the JS bridge as a string); token: the one /__open gave the document, "" for a new one (that is a Save as).
+         *  The answer is hostSaved({ok, name, error, token}) in the page. */
+        @JavascriptInterface public void save(String name, String base64, String token) {
+            new Thread(() -> {   // off the bridge thread (A6): a slow provider must not block the page
+                try { MainActivity.this.save(name, Base64.decode(base64, Base64.DEFAULT), token == null ? "" : token); }
+                catch (Exception | OutOfMemoryError e) { done(false, name, e instanceof OutOfMemoryError ? "document too large for this device" : String.valueOf(e.getMessage()), ""); }
+            }).start();
         }
     }
 
@@ -355,14 +381,14 @@ public class MainActivity extends Activity {
 
     /** The document parked by take()/load(), once: 200 with the bytes and the name in X-Name, or 204. */
     WebResourceResponse opened() {
-        String n; byte[] b;
+        String n, tok; byte[] b;
         synchronized (lock) {
-            n = inName; b = inBytes;
-            if (b != null) { curUri = inUri; curName = n; inName = null; inBytes = null; inUri = null; }
+            n = inName; b = inBytes; tok = inTok;
+            if (b != null) { curUri = inUri; curName = n; curTok = tok; inName = null; inBytes = null; inUri = null; inTok = null; }
         }
         if (b == null) return status(204, "No Content");
         Map<String, String> h = new HashMap<>();
-        h.put("X-Name", Uri.encode(n)); h.put("Cache-Control", "no-store"); h.put("Cross-Origin-Resource-Policy", "same-origin");
+        h.put("X-Name", Uri.encode(n)); h.put("X-Token", tok); h.put("Cache-Control", "no-store"); h.put("Cross-Origin-Resource-Policy", "same-origin");
         return new WebResourceResponse("application/octet-stream", null, 200, "OK", h, new ByteArrayInputStream(b));
     }
 
