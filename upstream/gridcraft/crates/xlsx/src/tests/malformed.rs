@@ -256,3 +256,23 @@ fn hostile_formula_text_does_not_overflow_the_stack() {
     assert_eq!(a_len, 1_000_001);
     assert_eq!(a_value, gridcraft_core::Value::Number(3.0));
 }
+
+#[test]
+fn columns_set_to_the_end_of_the_sheet_are_one_run() {
+    // Excel writes columns formatted to the end of the sheet as one element; they stay one entry
+    // (each sheet of a 711-sheet workbook had one, which took 16,358 map entries per sheet).
+    let body = r#"<cols><col min="1" max="2" width="20" customWidth="1"/><col min="3" max="16384" width="30" customWidth="1" hidden="1"/></cols><sheetData/>"#;
+    let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
+    let s = wb.sheet(0).unwrap();
+    assert_eq!(s.cols.runs().count(), 2);
+    assert_eq!(s.cols.len(), 16384);
+    assert!(s.cols.get(&16383).unwrap().hidden);
+    assert!(!s.cols.get(&1).unwrap().hidden);
+    let out = write_xlsx(&wb).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(out.clone())).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut xml).unwrap();
+    assert_eq!(xml.matches("<col ").count(), 2, "written back as the same two elements");
+    assert!(xml.contains(r#"<col min="3" max="16384""#));
+    assert_eq!(read_xlsx(&out).unwrap().0.sheet(0).unwrap().cols, s.cols);
+}

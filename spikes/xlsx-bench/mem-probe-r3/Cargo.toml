@@ -1,0 +1,19 @@
+[package]
+name = "gc-probe-r3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gridcraft-core = { path = "../../../upstream/gridcraft/crates/core" }
+gridcraft-formula = { path = "../../../upstream/gridcraft/crates/formula" }
+gridcraft-model = { path = "../../../upstream/gridcraft/crates/model" }
+gridcraft-calc = { path = "../../../upstream/gridcraft/crates/calc" }
+gridcraft-xlsx = { path = "../../../upstream/gridcraft/crates/xlsx" }
+
+[profile.release]
+opt-level = 2
+debug = 0
+incremental = false
+
+[workspace]

@@ -372,9 +372,7 @@ fn read_cols(cx: &Ctx<'_>, e: &El, sheet: &mut Sheet) {
         if info == LineInfo::default() || (info.size == Some(sheet.default_col_width) && LineInfo { size: None, ..info } == LineInfo::default()) {
             continue;
         }
-        for col in (min - 1)..max {
-            sheet.cols.insert(col, info);
-        }
+        sheet.cols.insert_span(min - 1, max - 1, info);
     }
 }
 

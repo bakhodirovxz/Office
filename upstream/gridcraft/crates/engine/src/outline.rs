@@ -3,9 +3,7 @@
 //! Show / Hide Detail commands act on them. Summary rows sit below their detail and summary
 //! columns right of it (Excel's defaults; the model has no setting for the other way round).
 
-use std::collections::BTreeMap;
-
-use gridcraft_model::LineInfo;
+use gridcraft_model::LineMap;
 
 /// The deepest outline level XLSX allows.
 pub const MAX_LEVEL: u8 = 7;
@@ -32,12 +30,12 @@ impl OutlineGroup {
 }
 
 /// The deepest outline level used by these lines (0 = no outline).
-pub fn max_level(lines: &BTreeMap<u32, LineInfo>) -> u8 {
+pub fn max_level(lines: &LineMap) -> u8 {
     lines.values().map(|l| l.outline.min(MAX_LEVEL)).max().unwrap_or(0)
 }
 
 /// Every group, ordered by where it ends (inner groups before the group around them).
-pub fn groups(lines: &BTreeMap<u32, LineInfo>) -> Vec<OutlineGroup> {
+pub fn groups(lines: &LineMap) -> Vec<OutlineGroup> {
     let mut out = Vec::new();
     // Open group per level (index level - 1): start line and whether all its lines are hidden.
     let mut open: [Option<(u32, bool)>; MAX_LEVEL as usize] = [None; MAX_LEVEL as usize];
@@ -51,7 +49,7 @@ pub fn groups(lines: &BTreeMap<u32, LineInfo>) -> Vec<OutlineGroup> {
             }
         }
     };
-    for (&i, info) in lines.iter().filter(|(_, l)| l.outline > 0) {
+    for (i, info) in lines.iter().filter(|(_, l)| l.outline > 0) {
         let level = info.outline.min(MAX_LEVEL);
         match prev {
             // A gap ends every group.
@@ -74,7 +72,7 @@ pub fn groups(lines: &BTreeMap<u32, LineInfo>) -> Vec<OutlineGroup> {
 }
 
 /// The group at `level` that holds `line`.
-pub fn group_at(lines: &BTreeMap<u32, LineInfo>, line: u32, level: u8) -> Option<OutlineGroup> {
+pub fn group_at(lines: &LineMap, line: u32, level: u8) -> Option<OutlineGroup> {
     groups(lines).into_iter().find(|g| g.level == level && g.contains(line))
 }
 
@@ -82,8 +80,8 @@ pub fn group_at(lines: &BTreeMap<u32, LineInfo>, line: u32, level: u8) -> Option
 mod tests {
     use super::*;
 
-    fn lines(spec: &[(u32, u8, bool)]) -> BTreeMap<u32, LineInfo> {
-        spec.iter().map(|&(i, outline, hidden)| (i, LineInfo { outline, hidden, ..Default::default() })).collect()
+    fn lines(spec: &[(u32, u8, bool)]) -> LineMap {
+        spec.iter().map(|&(i, outline, hidden)| (i, gridcraft_model::LineInfo { outline, hidden, ..Default::default() })).collect()
     }
 
     #[test]

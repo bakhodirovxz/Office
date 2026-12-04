@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::{Cell, CellPicture};
 use crate::features::*;
+use crate::lines::LineMap;
 use crate::store::CellStore;
 use crate::style::{Color, StyleId};
 
@@ -62,8 +63,8 @@ pub struct Sheet {
     /// Anchor → spill range.
     #[serde(skip)]
     pub spill_ranges: BTreeMap<CellRef, RangeRef>,
-    pub cols: BTreeMap<u32, LineInfo>,
-    pub rows: BTreeMap<u32, LineInfo>,
+    pub cols: LineMap,
+    pub rows: LineMap,
     /// Default column width and row height in points.
     pub default_col_width: f32,
     pub default_row_height: f32,
@@ -131,8 +132,8 @@ impl Sheet {
             cell_pictures: BTreeMap::new(),
             spill: BTreeMap::new(),
             spill_ranges: BTreeMap::new(),
-            cols: BTreeMap::new(),
-            rows: BTreeMap::new(),
+            cols: LineMap::new(),
+            rows: LineMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
             default_row_height: DEFAULT_ROW_HEIGHT,
             merges: vec![],
@@ -328,12 +329,12 @@ pub struct LineIndex {
 }
 
 impl LineIndex {
-    pub fn new(custom: &BTreeMap<u32, LineInfo>, default: f32, max: u32) -> LineIndex {
+    pub fn new(custom: &LineMap, default: f32, max: u32) -> LineIndex {
         let default = default as f64;
         let mut lines = Vec::with_capacity(custom.len());
         let mut pos = 0.0;
         let mut prev = 0u32;
-        for (&line, info) in custom {
+        for (line, info) in custom.iter() {
             pos += (line - prev) as f64 * default;
             let size = if info.hidden { 0.0 } else { info.size.map_or(default, |s| s as f64) };
             lines.push((line, pos, size));
@@ -379,13 +380,13 @@ impl LineIndex {
 }
 
 /// Inverse of the cumulative size along an axis with sparse custom sizes.
-fn line_at(pos: f64, default: f64, custom: &BTreeMap<u32, LineInfo>, max: u32) -> u32 {
+fn line_at(pos: f64, default: f64, custom: &LineMap, max: u32) -> u32 {
     if pos <= 0.0 {
         return 0;
     }
     let mut start_pos = 0.0; // position of line `idx`
     let mut idx: u32 = 0;
-    for (&line, info) in custom.iter() {
+    for (line, info) in custom.iter() {
         // Lines idx..line have default size.
         let span = (line - idx) as f64 * default;
         if pos < start_pos + span {
