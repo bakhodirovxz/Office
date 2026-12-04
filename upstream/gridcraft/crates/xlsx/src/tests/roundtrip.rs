@@ -122,7 +122,7 @@ fn sample() -> Workbook {
     s.view = gridcraft_model::SheetViewMode::PageLayout;
     s.view_active = at("C7");
 
-    let red_b = Box::new(red.clone());
+    let red_b = std::sync::Arc::new(red.clone());
     let cfs = vec![
         CfRule::CellIs { op: CfOperator::Between, a: "1".into(), b: Some("10".into()), style: red_b.clone() },
         CfRule::Expression { formula: "MOD(ROW(),2)=0".into(), style: red_b.clone() },

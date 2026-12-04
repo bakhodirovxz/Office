@@ -17,7 +17,8 @@ pub struct Ctx<'a> {
     pub sst: Vec<Arc<str>>,
     /// Cell format index → model style.
     pub xf_map: Vec<StyleId>,
-    pub dxfs: Vec<Style>,
+    /// Differential formats; equal ones share one style (conditional formats hold them).
+    pub dxfs: Vec<Arc<Style>>,
     pub palette: Vec<u32>,
     pub date_system: DateSystem,
     pub styles: StyleTable,
@@ -131,7 +132,10 @@ pub fn read_xlsx(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
                 cx.styles = StyleTable::with_default(Style { font: normal.font.clone(), ..Style::default() });
             }
             cx.xf_map = xfs.into_iter().enumerate().map(|(i, s)| if i == 0 { StyleId::DEFAULT } else { cx.styles.intern(s) }).collect();
-            cx.dxfs = dxfs;
+            // Files can hold one differential format per conditional format, nearly all equal (a
+            // 711-sheet workbook: 140,456 of them, 4 different).
+            let mut seen: std::collections::HashMap<Style, Arc<Style>> = std::collections::HashMap::new();
+            cx.dxfs = dxfs.into_iter().map(|d| seen.entry(d.clone()).or_insert_with(|| Arc::new(d)).clone()).collect();
             cx.palette = palette;
             wb.cell_styles = named;
         }

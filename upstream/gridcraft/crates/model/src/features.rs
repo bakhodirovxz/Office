@@ -146,64 +146,64 @@ pub enum CfRule {
         op: CfOperator,
         a: String,
         b: Option<String>,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     /// Custom formula (relative to the top-left cell of the range).
     Expression {
         formula: String,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     ContainsText {
         text: String,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     NotContainsText {
         text: String,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     BeginsWith {
         text: String,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     EndsWith {
         text: String,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     Blanks {
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     NoBlanks {
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     Errors {
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     NoErrors {
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     Duplicate {
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     Unique {
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     /// Top/bottom N or N percent.
     Top10 {
         bottom: bool,
         percent: bool,
         rank: u32,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     AboveAverage {
         below: bool,
         equal: bool,
         std_dev: u8,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     /// `yesterday`, `today`, `tomorrow`, `last7Days`, `lastWeek`, `thisWeek`, `nextWeek`, `lastMonth`, `thisMonth`, `nextMonth`.
     TimePeriod {
         period: String,
-        style: Box<Style>,
+        style: std::sync::Arc<Style>,
     },
     ColorScale {
         stops: Vec<(CfValueKind, Color)>,
