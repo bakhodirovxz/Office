@@ -338,7 +338,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             }
             s.push_str("/>");
         };
-        for (&c, info) in &sheet.cols {
+        for (c, info) in sheet.cols.iter() {
             if c >= gridcraft_core::MAX_COLS {
                 continue;
             }
@@ -368,7 +368,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         rows.entry(k.row).or_default().push(k);
     }
     for r in sheet.rows.keys() {
-        rows.entry(*r).or_default();
+        rows.entry(r).or_default();
     }
     s.push_str("<sheetData>");
     for (r, cells) in &rows {
