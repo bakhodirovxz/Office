@@ -145,11 +145,11 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     // Line info.
     let lines = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
     let old = std::mem::take(lines);
-    for (k, v) in old {
+    for (k, v) in old.iter() {
         if let Some(n) = map_line(k)
             && n < if axis == Axis::Rows { MAX_ROWS } else { MAX_COLS }
         {
-            lines.insert(n, v);
+            lines.insert(n, *v);
         }
     }
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m)).filter(|m| !m.is_single()).collect();

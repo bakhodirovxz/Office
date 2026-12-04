@@ -265,6 +265,48 @@ impl Run {
 
 /// Builds runs while the formulas of a sheet are visited in row-major order: per column, the
 /// run being extended.
+/// The formulas that read one cell. Most cells have one reader, kept without a set (a set of one
+/// costs about 100 bytes of heap).
+#[derive(Clone, Debug)]
+enum Readers {
+    One(Key),
+    Many(HashSet<Key>),
+}
+
+impl Readers {
+    fn insert(&mut self, k: Key) {
+        match self {
+            Readers::One(a) if *a == k => {}
+            Readers::One(a) => {
+                let mut set = HashSet::default();
+                set.insert(*a);
+                set.insert(k);
+                *self = Readers::Many(set);
+            }
+            Readers::Many(set) => {
+                set.insert(k);
+            }
+        }
+    }
+    /// Removes `k`; whether no reader is left.
+    fn remove(&mut self, k: &Key) -> bool {
+        match self {
+            Readers::One(a) => a == k,
+            Readers::Many(set) => {
+                set.remove(k);
+                set.is_empty()
+            }
+        }
+    }
+    fn iter(&self) -> impl Iterator<Item = &Key> {
+        let (one, many) = match self {
+            Readers::One(a) => (Some(a), None),
+            Readers::Many(set) => (None, Some(set)),
+        };
+        one.into_iter().chain(many.into_iter().flatten())
+    }
+}
+
 struct PendingRun {
     base: std::sync::Arc<Expr>,
     /// Where `base` is exact: every formula of the run is `base` moved by its cell minus this.
@@ -277,7 +319,7 @@ struct PendingRun {
 pub struct Graph {
     nodes: HashMap<Key, Node>,
     /// single cell → dependents
-    cell_deps: HashMap<Key, HashSet<Key>>,
+    cell_deps: HashMap<Key, Readers>,
     /// (sheet, col) → row intervals of the ranges (up to `WIDE` columns) that cover the column
     col_deps: HashMap<(usize, u32), Intervals<Key>>,
     /// sheet → row intervals of wider ranges, with their columns: (first, last, dependent)
@@ -403,11 +445,18 @@ impl Graph {
         (cells, cols, wide)
     }
 
-    fn insert(&mut self, k: Key, node: Node) {
+    fn insert(&mut self, k: Key, mut node: Node) {
         self.remove(k);
+        // Kept for the life of the graph: a formula's few areas, not a growth buffer.
+        node.areas.shrink_to_fit();
         let (cells, cols, wide) = Self::entries(&node.areas);
         for c in cells {
-            self.cell_deps.entry(c).or_default().insert(k);
+            match self.cell_deps.entry(c) {
+                std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().insert(k),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(Readers::One(k));
+                }
+            }
         }
         for (s, c, r0, r1) in cols {
             self.col_deps.entry((s, c)).or_default().insert(r0, r1, k);
@@ -428,11 +477,8 @@ impl Graph {
         let Some(old) = self.nodes.remove(&k) else { return };
         let (cells, cols, wide) = Self::entries(&old.areas);
         for c in cells {
-            if let Some(v) = self.cell_deps.get_mut(&c) {
-                v.remove(&k);
-                if v.is_empty() {
-                    self.cell_deps.remove(&c);
-                }
+            if self.cell_deps.get_mut(&c).is_some_and(|v| v.remove(&k)) {
+                self.cell_deps.remove(&c);
             }
         }
         for (s, c, r0, r1) in cols {
