@@ -496,17 +496,18 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
     let dynamic = c.attr("cm").is_some();
     let formula = c.child("f").and_then(|f| read_formula(cx, st, f, pos, dynamic));
     let value = if formula.is_none() && st.dynamic.iter().any(|r| r.contains(pos) && r.start != pos) { Value::Empty } else { value };
-    sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style });
+    sheet.cells.set(pos, Cell { value, formula, style });
 }
 
-fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynamic: bool) -> Option<Formula> {
+fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynamic: bool) -> Option<Arc<Formula>> {
     let model = from_file(f.text.trim());
     let text = model.as_str();
     match f.attr("t").unwrap_or("normal") {
         "shared" => {
             let si = f.attr_u32("si")?;
             if !text.is_empty() {
-                let master = Formula::new(text);
+                // Shared before its tree is handed to the group, so the group gets the shared tree.
+                let master = share(cx, Formula::new(text));
                 // The cells of the group share the master's tree (or the tree its text parses to
                 // when that differs, as for text with a leading `=`).
                 let expr = gridcraft_formula::parse(text).ok().map(|e| match master.template() {
@@ -520,14 +521,14 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
                     cx.warn("a shared formula refers to a missing master cell; kept the cached value");
                     return None;
                 };
-                Some(match &sh.expr {
+                Some(Arc::new(match &sh.expr {
                     Some(e) => {
                         let dr = pos.row as i64 - sh.anchor.row as i64;
                         let dc = pos.col as i64 - sh.anchor.col as i64;
                         Formula::shifted(e.clone(), dr, dc)
                     }
                     None => Formula::new(&sh.text),
-                })
+                }))
             }
         }
         "array" => {
@@ -542,7 +543,7 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
             if !dynamic {
                 fm.set_array(Some(range));
             }
-            Some(fm)
+            Some(Arc::new(fm))
         }
         "dataTable" => {
             cx.warn("what-if data tables are not supported; kept their values");
@@ -552,7 +553,7 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
             if text.is_empty() {
                 None
             } else {
-                Some(ordinary_formula(st, text, pos))
+                Some(ordinary_formula(cx, st, text, pos))
             }
         }
     }
@@ -562,12 +563,42 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
 /// tree of the formula above it or to its left when it is that formula moved to `pos`, as in a
 /// filled-down column or a filled-right row. Files written without shared formulas (by most
 /// producers other than Excel) then cost one tree per run rather than one per cell.
-fn ordinary_formula(st: &mut RowState, text: &str, pos: CellRef) -> Formula {
+fn ordinary_formula(cx: &mut Ctx<'_>, st: &mut RowState, text: &str, pos: CellRef) -> Arc<Formula> {
     let body = text.strip_prefix('=').unwrap_or(text);
     match gridcraft_formula::parse(body) {
-        Ok(e) => st.runs.formula(pos, e),
-        Err(_) => Formula::new(text),
+        Ok(e) => {
+            let f = share(cx, st.runs.formula(pos, e));
+            if is_own(&f) {
+                // The formulas after it share the tree it now has.
+                st.runs.keep(pos, &f);
+            }
+            f
+        }
+        Err(_) => Arc::new(Formula::new(text)),
     }
+}
+
+/// A parsed formula of its own: not a shifted copy, not a legacy array formula.
+fn is_own(f: &Formula) -> bool {
+    f.array().is_none() && f.template().is_some_and(|(_, dr, dc)| dr == 0 && dc == 0)
+}
+
+/// `f`, or the equal formula read before it anywhere in the workbook. Workbooks with many sheets of
+/// one layout repeat the same formulas sheet after sheet (a 711-sheet workbook: 334,000 formulas
+/// of their own, 54,000 different ones); each kept its own text and tree. Only formulas of their
+/// own are shared: a shifted copy is 16 bytes and its tree is already shared.
+fn share(cx: &mut Ctx<'_>, f: Formula) -> Arc<Formula> {
+    if !is_own(&f) {
+        return Arc::new(f);
+    }
+    if let Some(p) = cx.formulas.get(f.text().as_ref())
+        && **p == f
+    {
+        return p.clone();
+    }
+    let p = Arc::new(f);
+    cx.formulas.entry(p.text().into()).or_insert_with(|| p.clone());
+    p
 }
 
 /// `2024-03-15`, `2024-03-15T10:30:00Z`, `10:30:00` → serial.
@@ -656,7 +687,7 @@ fn read_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet) {
         return;
     }
     for r in e.kids("cfRule") {
-        let style = Box::new(r.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)).cloned().unwrap_or_default());
+        let style = r.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)).cloned().unwrap_or_default();
         let formulas: Vec<String> = r.kids("formula").map(|f| from_file(f.text.trim())).collect();
         let f0 = formulas.first().cloned().unwrap_or_default();
         let text = r.attr("text").unwrap_or("").to_string();

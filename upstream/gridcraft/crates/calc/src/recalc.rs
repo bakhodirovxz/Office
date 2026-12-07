@@ -187,21 +187,24 @@ impl<T: Copy + Ord> Intervals<T> {
 }
 
 /// Consecutive formulas down one column that are shifted copies of one tree, each at the same
-/// offset from it (cells `first..=last` of `col`): every one reads the run's precedent areas
-/// moved to its own row. The graph keeps one entry per run and per precedent area, instead of
-/// one per formula and per precedent cell.
+/// offset from it (cells `first..=last` of column `line`): every one reads the run's precedent
+/// areas moved to its own row. The graph keeps one entry per run and per precedent area, instead
+/// of one per formula and per precedent cell. A run `across` a row (formulas filled right, cells
+/// `first..=last` of row `line`) is the same with rows and columns swapped.
 #[derive(Clone, Debug)]
 struct Run {
     sheet: usize,
-    col: u32,
+    line: u32,
     first: u32,
     last: u32,
+    across: bool,
     /// The precedents in the order [`precedents`] lists them for each formula.
     areas: Vec<RunArea>,
 }
 
 /// A precedent area of the formulas of a run. For the formula in row `r` its top row is
 /// `top + r` when `top_rel`, else `top` (likewise the bottom); its columns are the same for all.
+/// For a run across a row, rows and columns swap: `top`/`bottom` are columns, `left`/`right` rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct RunArea {
     sheet: usize,
@@ -220,12 +223,16 @@ impl RunArea {
     fn bottom_at(&self, r: u32) -> i64 {
         if self.bottom_rel { self.bottom + i64::from(r) } else { self.bottom }
     }
-    fn at(&self, r: u32) -> Area {
-        let row = |v: i64| u32::try_from(v).unwrap_or(0);
-        Area {
-            sheet: self.sheet,
-            range: RangeRef::new(CellRef::new(row(self.top_at(r)), self.left), CellRef::new(row(self.bottom_at(r)), self.right)),
-        }
+    /// The area of the formula at `r` (its column for a run `across` a row).
+    fn at(&self, r: u32, across: bool) -> Area {
+        let line = |v: i64| u32::try_from(v).unwrap_or(0);
+        let (a, b) = (line(self.top_at(r)), line(self.bottom_at(r)));
+        let range = if across {
+            RangeRef::new(CellRef::new(self.left, a), CellRef::new(self.right, b))
+        } else {
+            RangeRef::new(CellRef::new(a, self.left), CellRef::new(b, self.right))
+        };
+        Area { sheet: self.sheet, range }
     }
     /// The rows of `first..=last` whose formula's area overlaps rows `a..=b`: `top(r) <= b` and
     /// `bottom(r) >= a`, each end being constant or growing with `r`.
@@ -246,18 +253,28 @@ impl RunArea {
 }
 
 impl Run {
-    fn keys(&self) -> impl Iterator<Item = Key> + '_ {
-        (self.first..=self.last).map(|r| (self.sheet, CellRef::new(r, self.col)))
+    fn key(&self, m: u32) -> Key {
+        (self.sheet, if self.across { CellRef::new(self.line, m) } else { CellRef::new(m, self.line) })
     }
-    /// Index entries of the run's areas, without duplicates: (area, rows any formula reads).
-    fn entries(&self) -> Vec<(u32, u32, u32)> {
+    fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        (self.first..=self.last).map(|m| self.key(m))
+    }
+    /// Where `k` is along the run (its row, or its column for a run across a row).
+    fn along(&self, k: Key) -> u32 {
+        if self.across { k.1.col } else { k.1.row }
+    }
+    /// Index entries of the run's areas, without duplicates: (area, sheet, rows and columns any
+    /// formula reads).
+    fn entries(&self) -> Vec<(u32, usize, (u32, u32), (u32, u32))> {
         let mut v: Vec<(usize, RunArea)> = self.areas.iter().copied().enumerate().collect();
         v.sort_unstable_by_key(|(_, a)| *a);
         v.dedup_by_key(|(_, a)| *a);
         v.into_iter()
             .map(|(i, a)| {
-                let row = |x: i64| u32::try_from(x).unwrap_or(0);
-                (u32::try_from(i).unwrap_or(u32::MAX), row(a.top_at(self.first)), row(a.bottom_at(self.last)))
+                let line = |x: i64| u32::try_from(x).unwrap_or(0);
+                let moving = (line(a.top_at(self.first)), line(a.bottom_at(self.last)));
+                let (rows, cols) = if self.across { ((a.left, a.right), moving) } else { (moving, (a.left, a.right)) };
+                (u32::try_from(i).unwrap_or(u32::MAX), a.sheet, rows, cols)
             })
             .collect()
     }
@@ -333,8 +350,8 @@ pub struct Graph {
     next_run: u32,
     /// Formulas in runs.
     run_members: usize,
-    /// (sheet, col) → first row → run id.
-    run_at: HashMap<(usize, u32), std::collections::BTreeMap<u32, u32>>,
+    /// (sheet, line, across) → first row (first column across) → run id.
+    run_at: HashMap<(usize, u32, bool), std::collections::BTreeMap<u32, u32>>,
     /// (sheet, col) → rows that run areas (up to `WIDE` columns) covering the column read, with
     /// (run, area).
     run_cols: HashMap<(usize, u32), Intervals<(u32, u32)>>,
@@ -360,50 +377,52 @@ impl Graph {
     }
     /// The run holding the formula at `k`.
     fn run_of(&self, k: Key) -> Option<u32> {
-        let (first, id) = self.run_at.get(&(k.0, k.1.col))?.range(..=k.1.row).next_back()?;
-        (*first <= k.1.row && self.runs.get(id).is_some_and(|r| r.last >= k.1.row)).then_some(*id)
+        let find = |line: u32, m: u32, across: bool| {
+            let (first, id) = self.run_at.get(&(k.0, line, across))?.range(..=m).next_back()?;
+            (*first <= m && self.runs.get(id).is_some_and(|r| r.last >= m)).then_some(*id)
+        };
+        find(k.1.col, k.1.row, false).or_else(|| find(k.1.row, k.1.col, true))
     }
     fn insert_run(&mut self, run: Run) {
         let id = self.next_run;
         self.next_run = self.next_run.wrapping_add(1);
-        for (ai, top, bottom) in run.entries() {
-            let Some(a) = run.areas.get(ai as usize) else { continue };
-            if a.right - a.left + 1 > WIDE {
-                self.run_wide.entry(a.sheet).or_default().insert(top, bottom, (a.left, a.right, id, ai));
-                self.unsettled_wide.insert(a.sheet);
+        for (ai, sheet, (top, bottom), (left, right)) in run.entries() {
+            if right - left + 1 > WIDE {
+                self.run_wide.entry(sheet).or_default().insert(top, bottom, (left, right, id, ai));
+                self.unsettled_wide.insert(sheet);
             } else {
-                for c in a.left..=a.right {
-                    self.run_cols.entry((a.sheet, c)).or_default().insert(top, bottom, (id, ai));
-                    self.unsettled_cols.insert((a.sheet, c));
+                for c in left..=right {
+                    self.run_cols.entry((sheet, c)).or_default().insert(top, bottom, (id, ai));
+                    self.unsettled_cols.insert((sheet, c));
                 }
             }
         }
-        self.run_at.entry((run.sheet, run.col)).or_default().insert(run.first, id);
+        self.run_at.entry((run.sheet, run.line, run.across)).or_default().insert(run.first, id);
         self.run_members += (run.last - run.first + 1) as usize;
         self.runs.insert(id, run);
     }
     fn remove_run(&mut self, id: u32) -> Option<Run> {
         let run = self.runs.remove(&id)?;
-        for (ai, top, bottom) in run.entries() {
-            let Some(a) = run.areas.get(ai as usize) else { continue };
-            if a.right - a.left + 1 > WIDE {
-                if let Some(v) = self.run_wide.get_mut(&a.sheet) {
-                    v.remove(top, bottom, (a.left, a.right, id, ai));
-                    self.unsettled_wide.insert(a.sheet);
+        for (ai, sheet, (top, bottom), (left, right)) in run.entries() {
+            if right - left + 1 > WIDE {
+                if let Some(v) = self.run_wide.get_mut(&sheet) {
+                    v.remove(top, bottom, (left, right, id, ai));
+                    self.unsettled_wide.insert(sheet);
                 }
             } else {
-                for c in a.left..=a.right {
-                    if let Some(v) = self.run_cols.get_mut(&(a.sheet, c)) {
+                for c in left..=right {
+                    if let Some(v) = self.run_cols.get_mut(&(sheet, c)) {
                         v.remove(top, bottom, (id, ai));
-                        self.unsettled_cols.insert((a.sheet, c));
+                        self.unsettled_cols.insert((sheet, c));
                     }
                 }
             }
         }
-        if let Some(m) = self.run_at.get_mut(&(run.sheet, run.col)) {
+        let at = (run.sheet, run.line, run.across);
+        if let Some(m) = self.run_at.get_mut(&at) {
             m.remove(&run.first);
             if m.is_empty() {
-                self.run_at.remove(&(run.sheet, run.col));
+                self.run_at.remove(&at);
             }
         }
         self.run_members = self.run_members.saturating_sub((run.last - run.first + 1) as usize);
@@ -412,12 +431,12 @@ impl Graph {
     /// Takes the formula at `k` out of its run (the cells above and below stay runs).
     fn split_out(&mut self, k: Key) {
         let Some(run) = self.run_of(k).and_then(|id| self.remove_run(id)) else { return };
-        let row = k.1.row;
-        if run.first < row {
-            self.insert_run(Run { last: row - 1, ..run.clone() });
+        let m = run.along(k);
+        if run.first < m {
+            self.insert_run(Run { last: m - 1, ..run.clone() });
         }
-        if row < run.last {
-            self.insert_run(Run { first: row + 1, ..run });
+        if m < run.last {
+            self.insert_run(Run { first: m + 1, ..run });
         }
     }
 
@@ -533,11 +552,13 @@ impl Graph {
     fn run_readers(&self, id: u32, ai: u32, a: u32, b: u32, (c0, c1): (u32, u32), out: &mut Vec<Key>) {
         let Some(run) = self.runs.get(&id) else { return };
         let Some(area) = run.areas.get(ai as usize) else { return };
-        if area.right < c0 || c1 < area.left {
+        // The fixed and the moving extent of the query, in the run's terms.
+        let ((f0, f1), (m0, m1)) = if run.across { ((a, b), (c0, c1)) } else { ((c0, c1), (a, b)) };
+        if area.right < f0 || f1 < area.left {
             return;
         }
-        if let Some((lo, hi)) = area.readers(run.first, run.last, a, b) {
-            out.extend((lo..=hi).map(|r| (run.sheet, CellRef::new(r, run.col))));
+        if let Some((lo, hi)) = area.readers(run.first, run.last, m0, m1) {
+            out.extend((lo..=hi).map(|m| run.key(m)));
         }
     }
 
@@ -622,18 +643,29 @@ impl Graph {
     /// Precedent areas of a formula cell (for Trace Precedents).
     pub fn precedents_of(&self, k: Key) -> Vec<Area> {
         if let Some(run) = self.run_of(k).and_then(|id| self.runs.get(&id)) {
-            return run.areas.iter().map(|a| a.at(k.1.row)).collect();
+            return run.areas.iter().map(|a| a.at(run.along(k), run.across)).collect();
         }
         self.nodes.get(&k).map(|n| n.areas.clone()).unwrap_or_default()
     }
 
-    /// Adds the formulas of a pending run: as one run when they read areas that move with them,
-    /// else one by one. `formula` gives the tree of the formula at a row of the run's column.
-    fn add_pending(&mut self, wb: &Workbook, si: usize, col: u32, p: PendingRun, formula: &dyn Fn(u32) -> Option<Expr>) {
-        if p.last > p.first
-            && let Some(areas) = run_areas(wb, si, col, &p)
-        {
-            self.insert_run(Run { sheet: si, col, first: p.first, last: p.last, areas });
+    /// Adds the formulas of a pending run down column `col`: as one run when they read areas that
+    /// move with them, else one by one. A formula alone in its column is left in `single`, for a
+    /// run across its row. `formula` gives the tree of the formula at a row of the column.
+    fn add_pending(
+        &mut self,
+        wb: &Workbook,
+        si: usize,
+        col: u32,
+        p: PendingRun,
+        single: &mut Vec<(CellRef, PendingRun)>,
+        formula: &dyn Fn(u32) -> Option<Expr>,
+    ) {
+        if p.last == p.first {
+            single.push((CellRef::new(p.first, col), p));
+            return;
+        }
+        if let Some(areas) = run_areas(wb, si, col, &p, false) {
+            self.insert_run(Run { sheet: si, line: col, first: p.first, last: p.last, areas, across: false });
             return;
         }
         for row in p.first..=p.last {
@@ -643,15 +675,47 @@ impl Graph {
             }
         }
     }
+
+    /// Adds the formulas left alone in their columns: consecutive ones across a row that are
+    /// shifted copies of one tree (formulas filled right) as one run, as [`Graph::add_pending`]
+    /// does down a column; the others one by one.
+    fn add_singles(&mut self, wb: &Workbook, si: usize, mut single: Vec<(CellRef, PendingRun)>, formula: &dyn Fn(CellRef) -> Option<Expr>) {
+        single.sort_unstable_by_key(|(c, _)| (c.row, c.col));
+        let mut single = single.into_iter().peekable();
+        while let Some((at, first)) = single.next() {
+            let mut last = at.col;
+            while let Some((c, _)) = single.next_if(|(c, p)| {
+                c.row == at.row && Some(c.col) == last.checked_add(1) && std::sync::Arc::ptr_eq(&p.base, &first.base) && p.origin == first.origin
+            }) {
+                last = c.col;
+            }
+            let p = PendingRun { base: first.base, origin: first.origin, first: at.col, last };
+            if last > at.col
+                && let Some(areas) = run_areas(wb, si, at.row, &p, true)
+            {
+                self.insert_run(Run { sheet: si, line: at.row, first: at.col, last, areas, across: true });
+                continue;
+            }
+            for col in at.col..=last {
+                let c = CellRef::new(at.row, col);
+                if let Some(e) = formula(c) {
+                    let (areas, dynamic) = precedents(wb, si, &e);
+                    self.insert((si, c), Node { areas, dynamic });
+                }
+            }
+        }
+    }
 }
 
 /// The precedent areas of a pending run as [`RunArea`]s, when every formula of the run reads
 /// static areas (no INDIRECT, names...) that keep their size and move with it row by row, and no
 /// formula of the run has a reference moved off the sheet. Worked out from the first and last
 /// formulas and checked on one in the middle: each end of an area is a constant row or follows
-/// the formula's row, so two formulas settle it.
-fn run_areas(wb: &Workbook, si: usize, col: u32, p: &PendingRun) -> Option<Vec<RunArea>> {
-    let at = |row: u32| {
+/// the formula's row, so two formulas settle it. The run is down column `line`, or `across` row
+/// `line` (rows and columns swapped).
+fn run_areas(wb: &Workbook, si: usize, line: u32, p: &PendingRun, across: bool) -> Option<Vec<RunArea>> {
+    let at = |m: u32| {
+        let (row, col) = if across { (line, m) } else { (m, line) };
         let (dr, dc) = (i64::from(row) - p.origin.0, i64::from(col) - p.origin.1);
         gridcraft_formula::adjust::shift_stays_on_sheet(&p.base, dr, dc)
             .then(|| precedents(wb, si, &gridcraft_formula::adjust::shifted(&p.base, dr, dc)))
@@ -669,21 +733,27 @@ fn run_areas(wb: &Workbook, si: usize, col: u32, p: &PendingRun) -> Option<Vec<R
             _ => None,
         }
     };
+    // An area's ends in the run's terms: along the run (moving), then the fixed ones.
+    let ends = |a: &Area| {
+        let (s, e) = (a.range.start, a.range.end);
+        if across { (s.col, e.col, s.row, e.row) } else { (s.row, e.row, s.col, e.col) }
+    };
     let areas = first
         .iter()
         .zip(&last)
         .map(|(a, b)| {
-            if a.sheet != b.sheet || a.range.start.col != b.range.start.col || a.range.end.col != b.range.end.col {
+            let ((a0, a1, al, ar), (b0, b1, bl, br)) = (ends(a), ends(b));
+            if a.sheet != b.sheet || al != bl || ar != br {
                 return None;
             }
-            let (top, top_rel) = end(a.range.start.row, b.range.start.row, p.first)?;
-            let (bottom, bottom_rel) = end(a.range.end.row, b.range.end.row, p.first)?;
-            Some(RunArea { sheet: a.sheet, top, top_rel, bottom, bottom_rel, left: a.range.start.col, right: a.range.end.col })
+            let (top, top_rel) = end(a0, b0, p.first)?;
+            let (bottom, bottom_rel) = end(a1, b1, p.first)?;
+            Some(RunArea { sheet: a.sheet, top, top_rel, bottom, bottom_rel, left: al, right: ar })
         })
         .collect::<Option<Vec<RunArea>>>()?;
     let mid = p.first + (p.last - p.first) / 2;
     let (check, false) = at(mid)? else { return None };
-    (check == areas.iter().map(|a| a.at(mid)).collect::<Vec<_>>()).then_some(areas)
+    (check == areas.iter().map(|a| a.at(mid, across)).collect::<Vec<_>>()).then_some(areas)
 }
 
 /// Calculation state kept beside a workbook.
@@ -1270,6 +1340,7 @@ impl Calc {
         for (si, sheet) in wb.sheets.iter().enumerate() {
             let formula = |row: u32, col: u32| sheet.cell(CellRef::new(row, col)).and_then(|c| c.formula.as_ref()).and_then(|f| f.expr());
             let mut open: HashMap<u32, PendingRun> = HashMap::default();
+            let mut single: Vec<(CellRef, PendingRun)> = Vec::new();
             for (c, cell) in sheet.cells.iter() {
                 let Some(f) = &cell.formula else { continue };
                 let template = f.template().filter(|_| runs);
@@ -1285,12 +1356,12 @@ impl Calc {
                     }
                     let next = PendingRun { base: base.clone(), origin, first: c.row, last: c.row };
                     if let Some(p) = open.insert(c.col, next) {
-                        self.graph.add_pending(wb, si, c.col, p, &|row| formula(row, c.col));
+                        self.graph.add_pending(wb, si, c.col, p, &mut single, &|row| formula(row, c.col));
                     }
                     continue;
                 }
                 if let Some(p) = open.remove(&c.col) {
-                    self.graph.add_pending(wb, si, c.col, p, &|row| formula(row, c.col));
+                    self.graph.add_pending(wb, si, c.col, p, &mut single, &|row| formula(row, c.col));
                 }
                 if let Some(e) = f.expr() {
                     let (areas, dynamic) = precedents(wb, si, &e);
@@ -1298,8 +1369,9 @@ impl Calc {
                 }
             }
             for (col, p) in open {
-                self.graph.add_pending(wb, si, col, p, &|row| formula(row, col));
+                self.graph.add_pending(wb, si, col, p, &mut single, &|row| formula(row, col));
             }
+            self.graph.add_singles(wb, si, single, &|c| formula(c.row, c.col));
         }
         self.graph.settle();
     }
@@ -1371,9 +1443,10 @@ impl Calc {
                         }
                         cleared.push((k.0, r));
                     }
-                    // A formula that doesn't parse evaluates to #NAME?.
-                    if let Some(cell) = wb.sheet_mut(k.0).and_then(|s| s.cells.get_mut(k.1))
-                        && cell.formula.is_some()
+                    // A formula that doesn't parse evaluates to #NAME?. Looked at first: `get_mut`
+                    // turns a formatted empty cell into a full one.
+                    if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.formula.is_some())
+                        && let Some(cell) = wb.sheet_mut(k.0).and_then(|s| s.cells.get_mut(k.1))
                     {
                         cell.value = Value::Error(CellError::Name);
                     }
@@ -1747,7 +1820,7 @@ pub(crate) mod tests {
         assert!(!runs.graph.runs.is_empty() && plain.graph.runs.is_empty());
         // B (two runs around the value), C (two runs around the other formula), D, E, F, I (two):
         // G and H stay single formulas.
-        assert_eq!(runs.graph.runs.len(), 9, "{:?}", runs.graph.runs.values().map(|r| (r.col, r.first, r.last)).collect::<Vec<_>>());
+        assert_eq!(runs.graph.runs.len(), 9, "{:?}", runs.graph.runs.values().map(|r| (r.line, r.first, r.last)).collect::<Vec<_>>());
         assert!(runs.graph.nodes.len() < 50);
         assert_same_graph(&wb, &runs, &plain);
 
@@ -1771,6 +1844,88 @@ pub(crate) mod tests {
             assert_same_graph(&wb, &runs, &plain);
         }
         // And the values agree with a full recalculation from scratch.
+        let mut fresh = wb.clone();
+        Calc::new().recalc_all(&mut fresh);
+        for (c, cell) in wb.sheet(0).unwrap().cells.iter() {
+            assert_eq!(cell.value, fresh.sheet(0).unwrap().value(c), "{}", c.a1());
+        }
+    }
+
+    /// Formulas filled right (and a block filled both ways, and runs that can't be runs).
+    fn across_workbook() -> Workbook {
+        let mut wb = Workbook::new();
+        wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Other")));
+        let fill = |wb: &mut Workbook, sheet: usize, row: u32, cols: std::ops::RangeInclusive<u32>, text: &str| {
+            let first = *cols.start();
+            let master = Formula::new(text);
+            let sh = wb.sheet_mut(sheet).unwrap();
+            for c in cols {
+                let f = master.copied(0, i64::from(c - first)).unwrap();
+                sh.cells.set(CellRef::new(row, c), Cell::formula(f));
+            }
+        };
+        for r in 0..3u32 {
+            for c in 0..75u32 {
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::new(r, c), Cell::value(Value::Number(f64::from(r * 100 + c))));
+                wb.sheet_mut(1).unwrap().cells.set(CellRef::new(r, c), Cell::value(Value::Number(f64::from(c) * 3.0)));
+            }
+        }
+        fill(&mut wb, 0, 10, 1..=40, "A1*2"); // the cell above-left, moving right
+        fill(&mut wb, 0, 11, 2..=30, "SUM($A$1:A$3)"); // left end fixed, right end moving
+        fill(&mut wb, 0, 12, 0..=69, "SUM(A1:A3)+$B$2"); // wider than WIDE over the run
+        fill(&mut wb, 0, 13, 5..=20, "Other!B1"); // another sheet
+        fill(&mut wb, 0, 14, 1..=10, "A$1+A17"); // a row below
+        fill(&mut wb, 0, 15, 3..=12, "INDIRECT(\"A1\")+A1"); // dynamic: no run
+        fill(&mut wb, 0, 16, 1..=8, "SUM(A1:$E$1)"); // an area that turns over: no run
+        let master = Formula::new("A1");
+        for r in 20..26u32 {
+            for c in 2..7u32 {
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::new(r, c), Cell::formula(master.copied(i64::from(r - 20), i64::from(c - 2)).unwrap()));
+            }
+        }
+        // A value in a run.
+        wb.sheet_mut(0).unwrap().cells.set(CellRef::new(10, 20), Cell::value(Value::Number(1.0)));
+        wb
+    }
+
+    #[test]
+    fn runs_across_rows_answer_like_one_node_per_formula() {
+        let mut wb = across_workbook();
+        let mut wb_plain = wb.clone();
+        let mut runs = Calc::new();
+        runs.recalc_all(&mut wb);
+        let mut plain = Calc::new();
+        plain.build(&wb_plain, false);
+        let across = runs.graph.runs.values().filter(|r| r.across).count();
+        // Row 11 in two runs around the value, 12, 13, 14, 15; 16 and 17 stay single formulas.
+        assert_eq!(across, 6, "{:?}", runs.graph.runs.values().map(|r| (r.across, r.line, r.first, r.last)).collect::<Vec<_>>());
+        assert_eq!(runs.graph.runs.values().filter(|r| !r.across).count(), 5, "the block runs down its columns");
+        assert_same_graph(&wb, &runs, &plain);
+
+        let edits = [
+            (CellRef::new(10, 5), Some("A1*7")),
+            (CellRef::new(12, 30), None),
+            (CellRef::new(11, 2), None),
+            (CellRef::new(13, 12), Some("SUM(A1:BZ3)")),
+            (CellRef::new(1, 3), None),
+        ];
+        for (at, input) in edits {
+            let cell = match input {
+                Some(t) => Cell::formula(Formula::new(t)),
+                None => Cell::value(Value::Number(2.0)),
+            };
+            wb.sheet_mut(0).unwrap().cells.set(at, cell.clone());
+            wb_plain.sheet_mut(0).unwrap().cells.set(at, cell);
+            runs.cells_changed(&mut wb, &[(0, at)]);
+            plain.cells_changed(&mut wb_plain, &[(0, at)]);
+            assert_same_graph(&wb, &runs, &plain);
+        }
+        for (at, v) in [(CellRef::new(0, 0), -5.0), (CellRef::new(2, 40), 1e6), (CellRef::new(0, 4), 3.0)] {
+            wb.sheet_mut(0).unwrap().cells.set(at, Cell::value(Value::Number(v)));
+            runs.cells_changed(&mut wb, &[(0, at)]);
+        }
+        wb.sheet_mut(1).unwrap().cells.set(CellRef::new(0, 7), Cell::value(Value::Number(-1.0)));
+        runs.cells_changed(&mut wb, &[(1, CellRef::new(0, 7))]);
         let mut fresh = wb.clone();
         Calc::new().recalc_all(&mut fresh);
         for (c, cell) in wb.sheet(0).unwrap().cells.iter() {
