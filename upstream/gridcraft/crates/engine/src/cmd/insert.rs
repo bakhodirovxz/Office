@@ -1347,7 +1347,7 @@ fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
         return ok();
     };
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
-    let style = Box::new(match rule.get("style") {
+    let style = std::sync::Arc::new(match rule.get("style") {
         Some(st) if st.is_object() => {
             let base = serde_json::to_value(Style::default()).map_err(|e| EngineError::Other(e.to_string()))?;
             serde_json::from_value(super::format::merge_json(base, st)).map_err(|e| bad("home.conditionalFormat", e.to_string()))?

@@ -89,6 +89,74 @@ fn cf_style(r: &CfRule) -> Option<&Style> {
     }
 }
 
+
+/// Run census: vertical runs as the graph forms them (same tree and origin, consecutive rows),
+/// then horizontal chains among the formulas left over; duplicate own-formula texts; distinct
+/// conditional-format styles. Counts only.
+fn census(wb: &gridcraft_model::Workbook) {
+    use std::collections::{HashMap, HashSet};
+    let (mut vmem, mut single, mut hmem, mut hgroups, mut hgroups_long) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut own_texts: HashMap<String, usize> = HashMap::new();
+    let (mut own, mut own_text_bytes) = (0usize, 0usize);
+    let mut cf_styles: HashSet<Style> = HashSet::new();
+    let mut ncf = 0usize;
+    for sh in &wb.sheets {
+        let mut keyed: Vec<(u32, u32, usize, i64, i64)> = Vec::new();
+        for (pos, cell) in sh.cells.iter() {
+            let Some(f) = &cell.formula else { continue };
+            match f.template() {
+                Some((b, dr, dc)) => {
+                    keyed.push((pos.col, pos.row, Arc::as_ptr(b) as usize, i64::from(pos.row) - dr, i64::from(pos.col) - dc));
+                    if dr == 0 && dc == 0 {
+                        own += 1;
+                        let t = f.text().into_owned();
+                        own_text_bytes += t.len();
+                        *own_texts.entry(t).or_default() += 1;
+                    }
+                }
+                None => single += 1,
+            }
+        }
+        keyed.sort_unstable();
+        let mut left: Vec<(u32, u32, usize, i64, i64)> = Vec::new();
+        let mut i = 0;
+        while i < keyed.len() {
+            let mut j = i + 1;
+            while j < keyed.len() && keyed[j].0 == keyed[i].0 && keyed[j].1 == keyed[j - 1].1 + 1 && (keyed[j].2, keyed[j].3, keyed[j].4) == (keyed[i].2, keyed[i].3, keyed[i].4) {
+                j += 1;
+            }
+            if j - i >= 2 { vmem += j - i } else { left.push(keyed[i]) }
+            i = j;
+        }
+        // Horizontal: by (row, col).
+        left.sort_unstable_by_key(|k| (k.1, k.0));
+        let mut i = 0;
+        while i < left.len() {
+            let mut j = i + 1;
+            while j < left.len() && left[j].1 == left[i].1 && left[j].0 == left[j - 1].0 + 1 && (left[j].2, left[j].3, left[j].4) == (left[i].2, left[i].3, left[i].4) {
+                j += 1;
+            }
+            if j - i >= 2 {
+                hmem += j - i;
+                hgroups += 1;
+                if j - i >= 8 { hgroups_long += 1 }
+            } else {
+                single += 1;
+            }
+            i = j;
+        }
+        for c in &sh.cond_formats {
+            ncf += 1;
+            if let Some(st) = cf_style(&c.rule) { cf_styles.insert(st.clone()); }
+        }
+    }
+    let dup: usize = own_texts.values().map(|n| n - 1).sum();
+    let dup_bytes: usize = own_texts.iter().map(|(t, n)| t.len() * (n - 1)).sum();
+    println!("census: vertical-run members {vmem}; left over {} of which horizontal-chain members {hmem} in {hgroups} chains ({hgroups_long} of 8+), singles {single}", hmem + single);
+    println!("census: own formulas {own} ({:.1} MiB text), distinct texts {}, duplicates {dup} ({:.1} MiB of their text)", mb(own_text_bytes), own_texts.len(), mb(dup_bytes));
+    println!("census: cond formats {ncf} with {} distinct styles", cf_styles.len());
+}
+
 fn main() {
     use std::mem::size_of;
     println!("== size_of: Style {} CondFormat {} CfRule {} Cell {} Formula {}", size_of::<Style>(), size_of::<gridcraft_model::CondFormat>(), size_of::<CfRule>(), size_of::<gridcraft_model::Cell>(), size_of::<Formula>());
@@ -204,6 +272,7 @@ fn main() {
     println!("validations {nval} cols {ncols} rows {nrows} merges {nmerge} comments {ncomm} hyperlinks {nlink}");
     println!("styles {} names {} preserved parts {pparts} ({:.1} MiB) + elements {:.1} MiB", wb.styles.len(), wb.names.len(), mb(pbytes), mb(pelem));
     drop((forms, bases, cf_kinds));
+    census(&wb);
     let model = cur();
     println!("model live {:.1} MiB in {} allocs", mb(model.0), model.1);
 
@@ -272,6 +341,17 @@ fn main() {
     s = step("text values", s, ntext);
     for sh in wb.sheets.iter_mut() {
         let sh = Arc::make_mut(sh);
+        let keys: Vec<CellRef> =
+            sh.cells.iter().filter(|(_, c)| c.formula.as_ref().and_then(|f| f.template()).is_some_and(|(_, dr, dc)| dr != 0 || dc != 0)).map(|(k, _)| k).collect();
+        for k in keys {
+            if let Some(c) = sh.cells.get_mut(k) {
+                c.formula = None;
+            }
+        }
+    }
+    s = step("formulas: shifted copies", s, shifted);
+    for sh in wb.sheets.iter_mut() {
+        let sh = Arc::make_mut(sh);
         let keys: Vec<CellRef> = sh.cells.iter().filter(|(_, c)| c.formula.is_some()).map(|(k, _)| k).collect();
         for k in keys {
             if let Some(c) = sh.cells.get_mut(k) {
@@ -279,7 +359,16 @@ fn main() {
             }
         }
     }
-    s = step("formulas (Arc<Formula> + trees)", s, nf);
+    s = step("formulas: own trees (+ unparsed)", s, own);
+    for sh in wb.sheets.iter_mut() {
+        let sh = Arc::make_mut(sh);
+        let keys: Vec<CellRef> = sh.cells.iter().filter(|(_, c)| c.formula.is_none() && c.value.is_empty()).map(|(k, _)| k).collect();
+        for k in keys {
+            sh.cells.remove(k);
+        }
+        sh.cells.shrink_to_fit();
+    }
+    s = step("cell store: blank styled cells", s, blank);
     for sh in wb.sheets.iter_mut() {
         Arc::make_mut(sh).cells = CellStore::new();
     }

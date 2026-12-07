@@ -17,7 +17,8 @@ pub struct Ctx<'a> {
     pub sst: Vec<Arc<str>>,
     /// Cell format index → model style.
     pub xf_map: Vec<StyleId>,
-    pub dxfs: Vec<Style>,
+    /// Differential formats; equal ones share one style (conditional formats hold them).
+    pub dxfs: Vec<Arc<Style>>,
     pub palette: Vec<u32>,
     pub date_system: DateSystem,
     pub styles: StyleTable,
@@ -30,6 +31,9 @@ pub struct Ctx<'a> {
     pub cell_pictures: Vec<Option<Arc<CellPicture>>>,
     /// x14 conditional-format ids of the current sheet's data bars, with the index of the rule in `cond_formats`.
     pub cf_ext_ids: Vec<(String, usize)>,
+    /// Formulas of their own (not shifted copies, not legacy arrays) read so far, by text: cells
+    /// anywhere in the workbook with the same formula share it (see `sheet_read::share`).
+    pub formulas: std::collections::HashMap<Box<str>, Arc<gridcraft_model::Formula>>,
 }
 
 impl Ctx<'_> {
@@ -81,6 +85,7 @@ pub fn read_xlsx(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
         num_fmts: Default::default(),
         cell_pictures: vec![],
         cf_ext_ids: vec![],
+        formulas: Default::default(),
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
@@ -127,7 +132,10 @@ pub fn read_xlsx(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
                 cx.styles = StyleTable::with_default(Style { font: normal.font.clone(), ..Style::default() });
             }
             cx.xf_map = xfs.into_iter().enumerate().map(|(i, s)| if i == 0 { StyleId::DEFAULT } else { cx.styles.intern(s) }).collect();
-            cx.dxfs = dxfs;
+            // Files can hold one differential format per conditional format, nearly all equal (a
+            // 711-sheet workbook: 140,456 of them, 4 different).
+            let mut seen: std::collections::HashMap<Style, Arc<Style>> = std::collections::HashMap::new();
+            cx.dxfs = dxfs.into_iter().map(|d| seen.entry(d.clone()).or_insert_with(|| Arc::new(d)).clone()).collect();
             cx.palette = palette;
             wb.cell_styles = named;
         }

@@ -1386,3 +1386,25 @@ fn open_calculates_what_the_saving_program_could_not() {
     let v = |a: &str| wb.sheet(0).unwrap().value(c(a));
     assert_eq!((v("B1"), v("C1"), v("D1")), (Value::Number(6.0), Value::Number(7.0), Value::Number(9.0)));
 }
+
+#[test]
+fn cleared_formatted_cells_stay_formatted_empty_cells() {
+    // Clear Contents on a formatted range reports every cell changed; looking for formulas
+    // there must not turn the formatted empty cells into full cells.
+    let mut wb = Workbook::new();
+    let style = gridcraft_model::StyleId(1);
+    let mut changed = Vec::new();
+    for r in 0..64u32 {
+        for col in 0..10u32 {
+            let at = CellRef::new(r, col);
+            wb.sheet_mut(0).unwrap().cells.set(at, Cell { value: Value::Empty, formula: None, style });
+            changed.push((0, at));
+        }
+    }
+    wb.sheet_mut(0).unwrap().cells.set(c("K1"), Cell::formula(Formula::new("SUM(A1:J64)")));
+    let mut calc = Calc::new();
+    calc.recalc_all(&mut wb);
+    calc.cells_changed(&mut wb, &changed);
+    assert_eq!(wb.sheet(0).unwrap().cells.style_only_len(), 640);
+    assert_eq!(wb.sheet(0).unwrap().value(c("K1")), Value::Number(0.0));
+}

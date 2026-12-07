@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bakhodirovxz <bohodirovasadbek1@gmail.com>
+Date: Fri, 4 Dec 2026 15:47:10 +0500
+Subject: [PATCH] model, xlsx: conditional formats share their differential
+ style
+
+A conditional-format rule held its own boxed style (168 bytes). Files
+can hold one differential format per rule, nearly all equal: a real
+711-sheet workbook has 140,456 rules and as many `dxf` entries, 4
+different. The rules' styles are now `Arc<Style>`, and the reader gives
+equal `dxf` entries one shared style. Nothing mutates a rule's style in
+place (rules are replaced), and the JSON form is unchanged (serde `rc`).
+
+On that workbook the conditional formats take 20 MiB instead of 47.
+---
+ crates/engine/src/cmd/insert.rs    |  2 +-
+ crates/model/src/features.rs       | 30 +++++++++++++++---------------
+ crates/xlsx/src/read.rs            |  8 ++++++--
+ crates/xlsx/src/sheet_read.rs      |  2 +-
+ crates/xlsx/src/tests/roundtrip.rs |  2 +-
+ 5 files changed, 24 insertions(+), 20 deletions(-)
+
+diff --git a/crates/engine/src/cmd/insert.rs b/crates/engine/src/cmd/insert.rs
+index ff5006e4..a4446093 100644
+--- a/crates/engine/src/cmd/insert.rs
++++ b/crates/engine/src/cmd/insert.rs
+@@ -1347,7 +1347,7 @@ fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
+         return ok();
+     };
+     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
+-    let style = Box::new(match rule.get("style") {
++    let style = std::sync::Arc::new(match rule.get("style") {
+         Some(st) if st.is_object() => {
+             let base = serde_json::to_value(Style::default()).map_err(|e| EngineError::Other(e.to_string()))?;
+             serde_json::from_value(super::format::merge_json(base, st)).map_err(|e| bad("home.conditionalFormat", e.to_string()))?
+diff --git a/crates/model/src/features.rs b/crates/model/src/features.rs
+index c35254f0..7da7eda5 100644
+--- a/crates/model/src/features.rs
++++ b/crates/model/src/features.rs
+@@ -146,64 +146,64 @@ pub enum CfRule {
+         op: CfOperator,
+         a: String,
+         b: Option<String>,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     /// Custom formula (relative to the top-left cell of the range).
+     Expression {
+         formula: String,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     ContainsText {
+         text: String,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     NotContainsText {
+         text: String,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     BeginsWith {
+         text: String,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     EndsWith {
+         text: String,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     Blanks {
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     NoBlanks {
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     Errors {
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     NoErrors {
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     Duplicate {
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     Unique {
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     /// Top/bottom N or N percent.
+     Top10 {
+         bottom: bool,
+         percent: bool,
+         rank: u32,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     AboveAverage {
+         below: bool,
+         equal: bool,
+         std_dev: u8,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     /// `yesterday`, `today`, `tomorrow`, `last7Days`, `lastWeek`, `thisWeek`, `nextWeek`, `lastMonth`, `thisMonth`, `nextMonth`.
+     TimePeriod {
+         period: String,
+-        style: Box<Style>,
++        style: std::sync::Arc<Style>,
+     },
+     ColorScale {
+         stops: Vec<(CfValueKind, Color)>,
+diff --git a/crates/xlsx/src/read.rs b/crates/xlsx/src/read.rs
+index 209aa84a..e2591873 100644
+--- a/crates/xlsx/src/read.rs
++++ b/crates/xlsx/src/read.rs
+@@ -17,7 +17,8 @@ pub struct Ctx<'a> {
+     pub sst: Vec<Arc<str>>,
+     /// Cell format index → model style.
+     pub xf_map: Vec<StyleId>,
+-    pub dxfs: Vec<Style>,
++    /// Differential formats; equal ones share one style (conditional formats hold them).
++    pub dxfs: Vec<Arc<Style>>,
+     pub palette: Vec<u32>,
+     pub date_system: DateSystem,
+     pub styles: StyleTable,
+@@ -131,7 +132,10 @@ pub fn read_xlsx(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
+                 cx.styles = StyleTable::with_default(Style { font: normal.font.clone(), ..Style::default() });
+             }
+             cx.xf_map = xfs.into_iter().enumerate().map(|(i, s)| if i == 0 { StyleId::DEFAULT } else { cx.styles.intern(s) }).collect();
+-            cx.dxfs = dxfs;
++            // Files can hold one differential format per conditional format, nearly all equal (a
++            // 711-sheet workbook: 140,456 of them, 4 different).
++            let mut seen: std::collections::HashMap<Style, Arc<Style>> = std::collections::HashMap::new();
++            cx.dxfs = dxfs.into_iter().map(|d| seen.entry(d.clone()).or_insert_with(|| Arc::new(d)).clone()).collect();
+             cx.palette = palette;
+             wb.cell_styles = named;
+         }
+diff --git a/crates/xlsx/src/sheet_read.rs b/crates/xlsx/src/sheet_read.rs
+index 7b0a0416..488ab974 100644
+--- a/crates/xlsx/src/sheet_read.rs
++++ b/crates/xlsx/src/sheet_read.rs
+@@ -687,7 +687,7 @@ fn read_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet) {
+         return;
+     }
+     for r in e.kids("cfRule") {
+-        let style = Box::new(r.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)).cloned().unwrap_or_default());
++        let style = r.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)).cloned().unwrap_or_default();
+         let formulas: Vec<String> = r.kids("formula").map(|f| from_file(f.text.trim())).collect();
+         let f0 = formulas.first().cloned().unwrap_or_default();
+         let text = r.attr("text").unwrap_or("").to_string();
+diff --git a/crates/xlsx/src/tests/roundtrip.rs b/crates/xlsx/src/tests/roundtrip.rs
+index 8f693ef7..0fbc9fdb 100644
+--- a/crates/xlsx/src/tests/roundtrip.rs
++++ b/crates/xlsx/src/tests/roundtrip.rs
+@@ -122,7 +122,7 @@ fn sample() -> Workbook {
+     s.view = gridcraft_model::SheetViewMode::PageLayout;
+     s.view_active = at("C7");
+ 
+-    let red_b = Box::new(red.clone());
++    let red_b = std::sync::Arc::new(red.clone());
+     let cfs = vec![
+         CfRule::CellIs { op: CfOperator::Between, a: "1".into(), b: Some("10".into()), style: red_b.clone() },
+         CfRule::Expression { formula: "MOD(ROW(),2)=0".into(), style: red_b.clone() },

@@ -1059,7 +1059,10 @@ fn toggle_checkbox(s: &mut Session, p: &Json) -> Result<Json> {
         for c in cells {
             let checkbox = cx.wb.sheet(si).is_some_and(|sh| is_checkbox_cell(&cx.wb, sh, c));
             let sh = cx.sheet_mut(si)?;
-            if let Some(cell) = sh.cells.get_mut(c)
+            // Looked at first: `get_mut` turns a formatted empty cell into a full one.
+            if checkbox
+                && sh.cell(c).is_some_and(|x| x.formula.is_none())
+                && let Some(cell) = sh.cells.get_mut(c)
                 && cell.formula.is_none()
             {
                 // An empty checkbox cell counts as FALSE.
