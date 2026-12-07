@@ -1443,9 +1443,10 @@ impl Calc {
                         }
                         cleared.push((k.0, r));
                     }
-                    // A formula that doesn't parse evaluates to #NAME?.
-                    if let Some(cell) = wb.sheet_mut(k.0).and_then(|s| s.cells.get_mut(k.1))
-                        && cell.formula.is_some()
+                    // A formula that doesn't parse evaluates to #NAME?. Looked at first: `get_mut`
+                    // turns a formatted empty cell into a full one.
+                    if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.formula.is_some())
+                        && let Some(cell) = wb.sheet_mut(k.0).and_then(|s| s.cells.get_mut(k.1))
                     {
                         cell.value = Value::Error(CellError::Name);
                     }

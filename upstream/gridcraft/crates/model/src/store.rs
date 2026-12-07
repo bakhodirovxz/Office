@@ -146,6 +146,9 @@ impl<T> Rows<T> {
             let at = CellRef::new(row, col);
             if (r0..=r1).contains(&row) && (c0..=c1).contains(&col) { out.push((at, item)) } else { kept.push(at, item) }
         }
+        if kept.items.len() * 2 < kept.items.capacity() {
+            kept.shrink_to_fit();
+        }
         *self = kept;
         out
     }
@@ -236,6 +239,16 @@ impl Band {
     }
     /// Stores `cell` at (`row`, `col`), returning the cell it replaces.
     fn insert(&mut self, row: u32, col: u32, cell: Cell) -> Option<Cell> {
+        // A cell replaced by one of the same kind is replaced in place: moving it between the
+        // sequences shifts both vectors of the band (a restyled block took 20 times as long).
+        if is_style_only(&cell) {
+            if self.blank.contains(row, col) {
+                self.note_style(cell.style);
+                return self.blank.get_mut(row, col).map(|s| style_only(std::mem::replace(s, cell.style)));
+            }
+        } else if let Some(slot) = self.full.get_mut(row, col) {
+            return Some(std::mem::replace(slot, cell));
+        }
         let old = self.remove(row, col);
         if is_style_only(&cell) {
             self.note_style(cell.style);
@@ -354,6 +367,10 @@ impl CellStore {
     }
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+    /// Stored cells kept as their style alone (no value, no formula).
+    pub fn style_only_len(&self) -> usize {
+        self.bands.values().map(|b| b.blank.items.len()).sum()
     }
     pub fn get(&self, c: CellRef) -> Option<&Cell> {
         self.bands.get(&(c.row / BAND))?.get(c.row, c.col)
@@ -1011,6 +1028,27 @@ mod tests {
         let snap = s.clone();
         s.shrink_to_fit();
         assert!(Arc::ptr_eq(&s.bands[&0], &snap.bands[&0]));
+    }
+
+    #[test]
+    fn a_cell_replaced_by_one_of_its_kind_stays_in_place() {
+        let mut s = CellStore::new();
+        let styled = |st: u32| Cell { value: Value::Empty, formula: None, style: crate::StyleId(st) };
+        for r in 0..64 {
+            for col in 0..20 {
+                s.set(c(r, col), if col % 2 == 0 { styled(1) } else { Cell::value(1.0.into()) });
+            }
+        }
+        // Restyled (bold over a formatted block): each cell keeps its kind.
+        for r in 0..64 {
+            for col in 0..20 {
+                let old = s.get(c(r, col)).cloned().unwrap();
+                s.set(c(r, col), Cell { style: crate::StyleId(2), ..old });
+            }
+        }
+        assert_eq!((s.style_only_len(), s.len()), (640, 1280));
+        assert_eq!(s.bands[&0].full.items.len(), 640);
+        assert!(s.iter().all(|(_, x)| x.style == crate::StyleId(2)));
     }
 
     #[test]

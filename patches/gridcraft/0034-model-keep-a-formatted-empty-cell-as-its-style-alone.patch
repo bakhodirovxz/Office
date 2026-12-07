@@ -17,13 +17,88 @@ row-major order, so every operation of the store gives what it gave
 and restyles cells in place). `get_mut` on such a cell makes it a full
 cell first. Bands compare cell by cell; the JSON form is unchanged.
 
+A cell replaced by one of the same kind (a restyled formatted cell, a
+value overwritten) is replaced in place; only a change of kind moves it
+between the sequences, which shifts the band's vectors. Code that only
+looks for a formula before changing a cell (calc's `cells_changed`, the
+checkbox toggle) looks first and calls `get_mut` only when it changes
+the cell, so Clear Contents over formatted cells keeps them small.
+`Rows::take` gives back the room it no longer needs.
+
 On that workbook the model after reading takes 412 MiB instead of 632.
 ---
- crates/model/src/store.rs | 313 +++++++++++++++++++++++++++++---------
- 1 file changed, 245 insertions(+), 68 deletions(-)
+ crates/calc/src/recalc.rs      |   7 +-
+ crates/calc/src/tests.rs       |  22 +++
+ crates/engine/src/cmd/extra.rs |   5 +-
+ crates/model/src/store.rs      | 351 ++++++++++++++++++++++++++-------
+ 4 files changed, 313 insertions(+), 72 deletions(-)
 
+diff --git a/crates/calc/src/recalc.rs b/crates/calc/src/recalc.rs
+index 8b466a98..e77cc523 100644
+--- a/crates/calc/src/recalc.rs
++++ b/crates/calc/src/recalc.rs
+@@ -1371,9 +1371,10 @@ impl Calc {
+                         }
+                         cleared.push((k.0, r));
+                     }
+-                    // A formula that doesn't parse evaluates to #NAME?.
+-                    if let Some(cell) = wb.sheet_mut(k.0).and_then(|s| s.cells.get_mut(k.1))
+-                        && cell.formula.is_some()
++                    // A formula that doesn't parse evaluates to #NAME?. Looked at first: `get_mut`
++                    // turns a formatted empty cell into a full one.
++                    if wb.sheet(k.0).and_then(|s| s.cell(k.1)).is_some_and(|c| c.formula.is_some())
++                        && let Some(cell) = wb.sheet_mut(k.0).and_then(|s| s.cells.get_mut(k.1))
+                     {
+                         cell.value = Value::Error(CellError::Name);
+                     }
+diff --git a/crates/calc/src/tests.rs b/crates/calc/src/tests.rs
+index 9413180a..86488e9d 100644
+--- a/crates/calc/src/tests.rs
++++ b/crates/calc/src/tests.rs
+@@ -1386,3 +1386,25 @@ fn open_calculates_what_the_saving_program_could_not() {
+     let v = |a: &str| wb.sheet(0).unwrap().value(c(a));
+     assert_eq!((v("B1"), v("C1"), v("D1")), (Value::Number(6.0), Value::Number(7.0), Value::Number(9.0)));
+ }
++
++#[test]
++fn cleared_formatted_cells_stay_formatted_empty_cells() {
++    // Clear Contents on a formatted range reports every cell changed; looking for formulas
++    // there must not turn the formatted empty cells into full cells.
++    let mut wb = Workbook::new();
++    let style = gridcraft_model::StyleId(1);
++    let mut changed = Vec::new();
++    for r in 0..64u32 {
++        for col in 0..10u32 {
++            let at = CellRef::new(r, col);
++            wb.sheet_mut(0).unwrap().cells.set(at, Cell { value: Value::Empty, formula: None, style });
++            changed.push((0, at));
++        }
++    }
++    wb.sheet_mut(0).unwrap().cells.set(c("K1"), Cell::formula(Formula::new("SUM(A1:J64)")));
++    let mut calc = Calc::new();
++    calc.recalc_all(&mut wb);
++    calc.cells_changed(&mut wb, &changed);
++    assert_eq!(wb.sheet(0).unwrap().cells.style_only_len(), 640);
++    assert_eq!(wb.sheet(0).unwrap().value(c("K1")), Value::Number(0.0));
++}
+diff --git a/crates/engine/src/cmd/extra.rs b/crates/engine/src/cmd/extra.rs
+index 3ac7285b..1ef12b39 100644
+--- a/crates/engine/src/cmd/extra.rs
++++ b/crates/engine/src/cmd/extra.rs
+@@ -1059,7 +1059,10 @@ fn toggle_checkbox(s: &mut Session, p: &Json) -> Result<Json> {
+         for c in cells {
+             let checkbox = cx.wb.sheet(si).is_some_and(|sh| is_checkbox_cell(&cx.wb, sh, c));
+             let sh = cx.sheet_mut(si)?;
+-            if let Some(cell) = sh.cells.get_mut(c)
++            // Looked at first: `get_mut` turns a formatted empty cell into a full one.
++            if checkbox
++                && sh.cell(c).is_some_and(|x| x.formula.is_none())
++                && let Some(cell) = sh.cells.get_mut(c)
+                 && cell.formula.is_none()
+             {
+                 // An empty checkbox cell counts as FALSE.
 diff --git a/crates/model/src/store.rs b/crates/model/src/store.rs
-index ffe6d69e..72145b37 100644
+index ffe6d69e..e72f0886 100644
 --- a/crates/model/src/store.rs
 +++ b/crates/model/src/store.rs
 @@ -9,38 +9,39 @@ use std::collections::BTreeMap;
@@ -160,7 +235,7 @@ index ffe6d69e..72145b37 100644
      /// Each row's first and last column.
      fn row_ends(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
          (0..self.rows.len()).filter_map(|ri| {
-@@ -122,60 +125,205 @@ impl Band {
+@@ -122,60 +125,218 @@ impl Band {
              Some((*self.cols.get(span.start)?, *self.cols.get(span.end.checked_sub(1)?)?))
          })
      }
@@ -202,6 +277,9 @@ index ffe6d69e..72145b37 100644
 +            if (r0..=r1).contains(&row) && (c0..=c1).contains(&col) { out.push((at, item)) } else { kept.push(at, item) }
          }
 -        *self = Band::from_sorted(kept);
++        if kept.items.len() * 2 < kept.items.capacity() {
++            kept.shrink_to_fit();
++        }
 +        *self = kept;
          out
      }
@@ -293,6 +371,16 @@ index ffe6d69e..72145b37 100644
 +    }
 +    /// Stores `cell` at (`row`, `col`), returning the cell it replaces.
 +    fn insert(&mut self, row: u32, col: u32, cell: Cell) -> Option<Cell> {
++        // A cell replaced by one of the same kind is replaced in place: moving it between the
++        // sequences shifts both vectors of the band (a restyled block took 20 times as long).
++        if is_style_only(&cell) {
++            if self.blank.contains(row, col) {
++                self.note_style(cell.style);
++                return self.blank.get_mut(row, col).map(|s| style_only(std::mem::replace(s, cell.style)));
++            }
++        } else if let Some(slot) = self.full.get_mut(row, col) {
++            return Some(std::mem::replace(slot, cell));
++        }
 +        let old = self.remove(row, col);
 +        if is_style_only(&cell) {
 +            self.note_style(cell.style);
@@ -392,7 +480,18 @@ index ffe6d69e..72145b37 100644
          st.end()
      }
  }
-@@ -231,7 +379,7 @@ impl CellStore {
+@@ -207,6 +368,10 @@ impl CellStore {
+     pub fn is_empty(&self) -> bool {
+         self.len == 0
+     }
++    /// Stored cells kept as their style alone (no value, no formula).
++    pub fn style_only_len(&self) -> usize {
++        self.bands.values().map(|b| b.blank.items.len()).sum()
++    }
+     pub fn get(&self, c: CellRef) -> Option<&Cell> {
+         self.bands.get(&(c.row / BAND))?.get(c.row, c.col)
+     }
+@@ -231,7 +396,7 @@ impl CellStore {
              // A band started right after another (a reader filling a sheet) is sized like it.
              // Grown cell by cell, its vectors would be reallocated at every doubling: large
              // blocks, which fragment the heap and made loading a large sheet twice as slow.
@@ -401,7 +500,7 @@ index ffe6d69e..72145b37 100644
          }
          let band = Arc::make_mut(self.bands.entry(key).or_default());
          if band.insert(c.row, c.col, cell).is_none() {
-@@ -246,7 +394,7 @@ impl CellStore {
+@@ -246,7 +411,7 @@ impl CellStore {
          }
          let b = Arc::make_mut(band);
          let old = b.remove(c.row, c.col);
@@ -410,7 +509,7 @@ index ffe6d69e..72145b37 100644
              self.bands.remove(&key);
          }
          if old.is_some() {
-@@ -280,8 +428,8 @@ impl CellStore {
+@@ -280,8 +445,8 @@ impl CellStore {
      pub fn used_range(&self) -> Option<RangeRef> {
          let first_band = self.bands.values().next()?;
          let last_band = self.bands.values().next_back()?;
@@ -421,7 +520,7 @@ index ffe6d69e..72145b37 100644
          let mut c0 = u32::MAX;
          let mut c1 = 0;
          for band in self.bands.values() {
-@@ -338,7 +486,7 @@ impl CellStore {
+@@ -338,7 +503,7 @@ impl CellStore {
              let Some(band) = self.bands.get_mut(&k) else { continue };
              let b = Arc::make_mut(band);
              out.extend(b.take(r0, r1, c0, c1));
@@ -430,7 +529,7 @@ index ffe6d69e..72145b37 100644
                  self.bands.remove(&k);
              }
          }
-@@ -724,7 +872,8 @@ mod tests {
+@@ -724,7 +889,8 @@ mod tests {
                      0..=4 => {
                          let cell = match rng.below(6) {
                              0 => Cell::default(),
@@ -440,7 +539,7 @@ index ffe6d69e..72145b37 100644
                              _ => Cell::value(Value::Number(rng.below(1000) as f64)),
                          };
                          new.set(at, cell.clone());
-@@ -734,13 +883,20 @@ mod tests {
+@@ -734,13 +900,20 @@ mod tests {
                      6 => {
                          // A cell made blank in place stays stored until it moves.
                          let blank = rng.below(2) == 0;
@@ -465,7 +564,7 @@ index ffe6d69e..72145b37 100644
                          }
                      }
                      7 => {
-@@ -792,6 +948,10 @@ mod tests {
+@@ -792,6 +965,10 @@ mod tests {
              let json = serde_json::to_string(&new).unwrap();
              assert_eq!(json, serde_json::to_string(&old).unwrap(), "seed {seed}: the same JSON");
              assert_eq!(serde_json::from_str::<CellStore>(&json).unwrap(), new);
@@ -476,7 +575,7 @@ index ffe6d69e..72145b37 100644
          }
      }
  
-@@ -805,10 +965,10 @@ mod tests {
+@@ -805,10 +982,10 @@ mod tests {
          }
          for k in 1..3 {
              let b = &s.bands[&k];
@@ -489,7 +588,7 @@ index ffe6d69e..72145b37 100644
          assert_eq!(s.get(c(199, 8)).map(|x| x.value.clone()), Some(Value::Number(199.0)));
      }
  
-@@ -818,7 +978,7 @@ mod tests {
+@@ -818,7 +995,7 @@ mod tests {
          for col in 0..9 {
              s.set(c(5, col), Cell::value(Value::Number(col as f64)));
          }
@@ -498,10 +597,31 @@ index ffe6d69e..72145b37 100644
          assert!(cap(&s).is_some_and(|(a, b)| a >= 9 && b >= 9));
          s.shrink_to_fit();
          assert_eq!(cap(&s), Some((9, 9)));
-@@ -827,4 +987,21 @@ mod tests {
+@@ -827,4 +1004,42 @@ mod tests {
          s.shrink_to_fit();
          assert!(Arc::ptr_eq(&s.bands[&0], &snap.bands[&0]));
      }
++
++    #[test]
++    fn a_cell_replaced_by_one_of_its_kind_stays_in_place() {
++        let mut s = CellStore::new();
++        let styled = |st: u32| Cell { value: Value::Empty, formula: None, style: crate::StyleId(st) };
++        for r in 0..64 {
++            for col in 0..20 {
++                s.set(c(r, col), if col % 2 == 0 { styled(1) } else { Cell::value(1.0.into()) });
++            }
++        }
++        // Restyled (bold over a formatted block): each cell keeps its kind.
++        for r in 0..64 {
++            for col in 0..20 {
++                let old = s.get(c(r, col)).cloned().unwrap();
++                s.set(c(r, col), Cell { style: crate::StyleId(2), ..old });
++            }
++        }
++        assert_eq!((s.style_only_len(), s.len()), (640, 1280));
++        assert_eq!(s.bands[&0].full.items.len(), 640);
++        assert!(s.iter().all(|(_, x)| x.style == crate::StyleId(2)));
++    }
 +
 +    #[test]
 +    fn formatted_empty_cells_are_kept_as_their_style() {
