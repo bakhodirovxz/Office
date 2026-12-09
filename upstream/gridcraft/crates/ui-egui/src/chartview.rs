@@ -337,9 +337,8 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Workboo
         if !cache.contains_key(&key)
             && let Ok(img) = image::load_from_memory(&im.data)
         {
-            let rgba = img.to_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            // Within the renderer's texture limit, as cell pictures are.
+            let ci = crate::cell_pictures::texture_image(img, p.ctx().input(|i| i.max_texture_side));
             let tex = p.ctx().load_texture(format!("img{}", im.id), ci, egui::TextureOptions::LINEAR);
             cache.insert(key, tex);
         }

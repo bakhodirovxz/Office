@@ -146,6 +146,27 @@ test('5 canPrint default true: Ctrl+P prints; canPrint:false refuses it and Save
   await waitFor(page, 'gridcraft:save'); // the host's own save is not a download
 });
 
+test('6b every open gets one answer: an open overtaken before it is shown fails, the newer one opens', async ({ page }) => {
+  const b = Array.from(fs.readFileSync(XLSX));
+  await page.evaluate((bytes) => {
+    for (const nm of ['first.xlsx', 'second.xlsx']) {
+      const buf = new Uint8Array(bytes).buffer;
+      (window as any).__toEditor({ type: 'gridcraft:open', name: nm, bytes: buf }, [buf]);
+    }
+    (window as any).__toEditor({ type: 'gridcraft:open', name: 'empty.xlsx' });
+  }, b);
+  await waitFor(page, 'gridcraft:opened');
+  await waitFor(page, 'gridcraft:failed', 2);
+  await page.waitForTimeout(2000);
+  const answers = (await msgs(page)).filter((m) => m.type === 'gridcraft:opened' || m.type === 'gridcraft:failed').map((m) => [m.type, m.name, m.error]);
+  expect(answers).toEqual(expect.arrayContaining([
+    ['gridcraft:failed', 'empty.xlsx', 'the open message has no bytes'],
+    ['gridcraft:failed', 'first.xlsx', 'replaced by a newer open'],
+    ['gridcraft:opened', 'second.xlsx', undefined],
+  ]));
+  expect(answers).toHaveLength(3);
+});
+
 // (a plain text file named .xlsx opens as text, as in Excel's import; a damaged package does not open)
 test('6 a damaged workbook: failed, no opened, and the editor keeps going', async ({ page }) => {
   await open(page, {}, 'broken.xlsx', Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.alloc(64, 7)]));

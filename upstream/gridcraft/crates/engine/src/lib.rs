@@ -258,6 +258,10 @@ pub struct Session {
     pub mode: Mode,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]).
     pub journal: Vec<(String, Json)>,
+    /// A file's bytes for the next `file.open {name, staged: true}`, which takes them: an app that
+    /// already holds the bytes (a file dropped or sent by a web page) hands them over without
+    /// encoding them as base64 (a 93 MB workbook held 93 + 124 + 93 MB while it opened).
+    pub staged_file: Option<Vec<u8>>,
     pub ui_requests: Vec<UiRequest>,
     /// Format painter source style (sticky when double-clicked).
     pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
@@ -408,7 +412,7 @@ impl Session {
             return Err(EngineError::Disabled(id.to_string(), "read-only".into()));
         }
         if spec.journal && result.is_ok() {
-            self.journal.push((id.to_string(), cmd::journal_params(&params)));
+            self.journal.push((id.to_string(), cmd::journal_entry(id, &params)));
             if self.journal.len() > 10_000 {
                 self.journal.drain(..5_000);
             }

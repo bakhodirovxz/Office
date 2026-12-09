@@ -521,14 +521,14 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
                     cx.warn("a shared formula refers to a missing master cell; kept the cached value");
                     return None;
                 };
-                Some(Arc::new(match &sh.expr {
+                Some(match &sh.expr {
                     Some(e) => {
                         let dr = pos.row as i64 - sh.anchor.row as i64;
                         let dc = pos.col as i64 - sh.anchor.col as i64;
-                        Formula::shifted(e.clone(), dr, dc)
+                        share(cx, Formula::shifted(e.clone(), dr, dc))
                     }
-                    None => Formula::new(&sh.text),
-                }))
+                    None => Arc::new(Formula::new(&sh.text)),
+                })
             }
         }
         "array" => {
@@ -585,9 +585,17 @@ fn is_own(f: &Formula) -> bool {
 
 /// `f`, or the equal formula read before it anywhere in the workbook. Workbooks with many sheets of
 /// one layout repeat the same formulas sheet after sheet (a 711-sheet workbook: 334,000 formulas
-/// of their own, 54,000 different ones); each kept its own text and tree. Only formulas of their
-/// own are shared: a shifted copy is 16 bytes and its tree is already shared.
+/// of their own, 54,000 different ones; 2.02 million shifted copies, 555,000 different); each
+/// kept its own. A shifted copy is the same as another when it moves the same (shared) tree by
+/// the same offset. Legacy array formulas keep their own.
 fn share(cx: &mut Ctx<'_>, f: Formula) -> Arc<Formula> {
+    if f.array().is_none()
+        && let Some((base, dr, dc)) = f.template().filter(|(_, dr, dc)| *dr != 0 || *dc != 0)
+    {
+        // The map holds the formula, so the tree (and the address in the key) stays alive.
+        let key = (Arc::as_ptr(base) as usize, dr, dc);
+        return cx.shifted.entry(key).or_insert_with(|| Arc::new(f)).clone();
+    }
     if !is_own(&f) {
         return Arc::new(f);
     }
