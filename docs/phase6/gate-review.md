@@ -231,3 +231,22 @@ No new licence exception in Phase 6; the symphonia MPL-2.0 exception is unchange
 | 4 | `narrow.md` §6 items 3 and 4 (keep the splash until the shell has drawn; a "Continue editing (not saved)" card on Home) | **Yes to both**, small, Docs scope, before the APK goes to IT staff. Item 1 (Web Layout default): **no**, keep Print Layout at Text Width |
 | 5 | F13 landscape for Sheets, Slides and PDF | **After the gate**, as Phase 6 follow-ups before the IT-staff APK (O4 keeps them out of the gate) |
 | 6 | Whether a command run from the dropped-down ribbon keeps the soft keyboard down | **Keep it down** for formatting commands (as Word on Android: formatting does not raise the keyboard); the user taps the page to type. Commands that need typing open their own field and raise it there |
+
+## 9. Close-out (2026-12-09): owner "Go"
+
+The owner closed the Phase 6 gate on 2026-12-09 ("Go") on the Docs scope, after the condition of decision 1 was met: H1, H2 (p6-apkfix),
+W1, W2 (p6-hostfix, wordcraft/0196) fixed, and since then A1-A7, W3-W8, S1, P1 and D1-D3 fixed too (rows above). Head at close: `phase-6`
+7bfaa894 (merge of `p6-wfix`). Answers to section 8:
+
+| # | Owner answer | What follows |
+|---|---|---|
+| 1 | Go | Current phase is 7 (CLAUDE.md, STATUS) |
+| 2 | Not answered; stays the recommendation | WP14 (G8) stays NOT RUN until the phone; B-3 stays "A-web, conditional" |
+| 3 | Not answered | The APK stays a debug-signed test build until the owner's release key exists; no release install |
+| 4 | Not answered; stays the recommendation | `narrow.md` §6 items 3 and 4, Phase 6 follow-ups |
+| 5 | F13 landscape approved earlier | Sheets, Slides and PDF landscape, Phase 6 follow-ups on `phase-6` |
+| 6 | Not answered; stays the recommendation | - |
+
+Not run at the close, carried forward so nobody reads them as passed: G8/WP14 and every row of section 7 (real phone, iOS, OEM keyboards,
+TalkBack after F7, release signing and upgrade), the open items of section 5 (F4, F12, F14, F8, Insert > Picture in the desktop UI), and the
+Phase 5 carry-over. Follow-ups and fixes land on `phase-6` and merge forward to `phase-7`.
