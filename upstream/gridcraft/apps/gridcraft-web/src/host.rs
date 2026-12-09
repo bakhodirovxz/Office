@@ -23,7 +23,9 @@
 //! - `gridcraft:saved` (from the parent): `{ ok }`, the answer to one `gridcraft:save`, in order.
 //!   `ok: false` marks the workbook unsaved again.
 //! - `gridcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
-//! - `gridcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file.
+//! - `gridcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file. Every `gridcraft:open` gets
+//!   exactly one `opened` or `failed`: one without bytes fails, and one a newer open overtakes before it is shown fails with
+//!   `{ error: "replaced by a newer open", name }`.
 //! - `gridcraft:plugin*` (both ways, office overlay patch 0158, Phase 7 WP13): the plugin bridge of docs/plugins.md section 9, handled
 //!   by sheets-plugins; this file only forwards the messages and posts the answers.
 //!
@@ -205,7 +207,7 @@ impl Bridge {
         app.session.read_only = self.read_only.get();
         if let Some((name, bytes)) = self.to_open.borrow_mut().take() {
             app.read_only_notice = app.ui.language.tr(READ_ONLY).to_string();
-            self.open(app, name, &bytes);
+            self.open(app, name, bytes);
         }
         if self.save_requested.replace(false) && !self.read_only.get() {
             let name = xlsx_name(&self.name.borrow());
@@ -323,10 +325,13 @@ impl Bridge {
     }
 
     /// The opened file replaces every workbook shown.
-    fn open(&self, app: &mut SheetApp, name: String, bytes: &[u8]) {
+    fn open(&self, app: &mut SheetApp, name: String, bytes: Vec<u8>) {
         let before = app.session.documents().len();
-        let b64 = gridcraft_engine::io::base64_encode(bytes);
-        if let Err(e) = app.run("file.open", json!({"name": &name, "base64": b64})) {
+        // Handed over as they are, freed once read: as base64 a large file was held three times while it opened.
+        app.session.staged_file = Some(bytes);
+        let opened = app.run("file.open", json!({"name": &name, "staged": true}));
+        app.session.staged_file = None;
+        if let Err(e) = opened {
             return self.post_failed(&e);
         }
         let shown = app.session.active_index();
@@ -371,11 +376,26 @@ impl Bridge {
             match string(&data, "type").as_deref() {
                 Some("gridcraft:open") => {
                     let name = string(&data, "name").filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Book.xlsx".to_string());
-                    let Some(bytes) = bytes(&data) else { return };
+                    let Some(bytes) = bytes(&data) else {
+                        bridge.send(&[
+                            ("type", "gridcraft:failed".into()),
+                            ("error", "the open message has no bytes".into()),
+                            ("name", name.as_str().into()),
+                        ]);
+                        return;
+                    };
                     bridge.read_only.set(flag(&data, "readOnly", false));
                     bridge.can_download.set(flag(&data, "canDownload", true));
                     bridge.can_print.set(flag(&data, "canPrint", true));
-                    *bridge.to_open.borrow_mut() = Some((name, bytes));
+                    let replaced = bridge.to_open.borrow_mut().replace((name, bytes));
+                    // Every open gets one answer: one overtaken before the next frame showed it is answered now.
+                    if let Some((old, _)) = replaced {
+                        bridge.send(&[
+                            ("type", "gridcraft:failed".into()),
+                            ("error", "replaced by a newer open".into()),
+                            ("name", old.as_str().into()),
+                        ]);
+                    }
                 }
                 Some("gridcraft:requestSave") => bridge.save_requested.set(true),
                 Some("gridcraft:saved") => bridge.acks.borrow_mut().push(flag(&data, "ok", false)),

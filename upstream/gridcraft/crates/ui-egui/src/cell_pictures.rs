@@ -61,7 +61,8 @@ impl Cache {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
             }
         }
-        let decoded = source.and_then(|(format, _)| decode_format(picture, format));
+        let max_side = ctx.input(|i| i.max_texture_side);
+        let decoded = source.and_then(|(format, _)| decode_format(picture, format, max_side));
         let bytes = decoded.as_ref().map_or(0, |image| image.pixels.len() * 4);
         let texture = decoded.map(|image| ctx.load_texture("cell picture", image, egui::TextureOptions::LINEAR));
         self.bytes += bytes;
@@ -93,18 +94,27 @@ fn dimensions(picture: &CellPicture) -> Option<(image::ImageFormat, (u32, u32))>
 #[cfg(test)]
 fn decode(picture: &CellPicture) -> Option<egui::ColorImage> {
     let (format, _) = dimensions(picture)?;
-    decode_format(picture, format)
+    decode_format(picture, format, 8192)
 }
 
-fn decode_format(picture: &CellPicture, format: image::ImageFormat) -> Option<egui::ColorImage> {
+/// `img` as a texture no side of which exceeds `max` (the renderer's `max_texture_side`), shrunk
+/// keeping its shape when it is bigger: a bigger texture fails, and the web app asks the GPU for
+/// no more than it offers (gridcraft/0156: 4096 on some phones).
+pub(crate) fn texture_image(img: image::DynamicImage, max: usize) -> egui::ColorImage {
+    let max = u32::try_from(max.max(1)).unwrap_or(u32::MAX);
+    let img = if img.width() > max || img.height() > max { img.resize(max, max, image::imageops::FilterType::Triangle) } else { img };
+    let rgba = img.into_rgba8();
+    egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
+}
+
+fn decode_format(picture: &CellPicture, format: image::ImageFormat, max_side: usize) -> Option<egui::ColorImage> {
     let mut reader = image::ImageReader::with_format(Cursor::new(&picture.data), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.into_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    Some(texture_image(reader.decode().ok()?, max_side))
 }
 
 fn fitted_rect(cell: Rect, size: [usize; 2]) -> Option<Rect> {
@@ -179,5 +189,22 @@ mod tests {
         assert!(decode(&CellPicture { data: vec![], mime: "image/png".into(), alt: String::new() }).is_none());
         assert_eq!(decode(&red).ok_or("decode failed")?.pixels.first(), Some(&Color32::RED));
         Ok(())
+    }
+
+    #[test]
+    fn pictures_larger_than_the_texture_limit_are_shrunk_to_it() {
+        // 5000 x 1000 on a renderer that takes 2048 per side (egui's default, as on many phones' 4096).
+        let wide = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(5000, 1000, image::Rgba([0, 128, 0, 255])));
+        assert_eq!(texture_image(wide, 2048).size, [2048, 410]);
+        let small = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(30, 20, image::Rgba([0, 0, 0, 255])));
+        assert_eq!(texture_image(small, 2048).size, [30, 20], "small pictures are left as they are");
+        // Through the cell picture cache, with the context's limit.
+        let ctx = egui::Context::default();
+        let limit = ctx.input(|i| i.max_texture_side);
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(limit as u32 + 900, 300, image::Rgba([9, 9, 9, 255])).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let big = Arc::new(CellPicture { data: bytes.into_inner(), mime: "image/png".into(), alt: String::new() });
+        let size = Cache::default().texture(&ctx, &big).unwrap().size();
+        assert!(size[0] <= limit && size[1] <= limit, "{size:?} within {limit}");
     }
 }

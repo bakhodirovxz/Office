@@ -892,14 +892,21 @@ async fn an_export_is_a_short_lived_attachment_link_for_the_newest_export_only()
     );
 
     // the next export replaces it: the first link stops working (bound to the digest), the new one serves the new bytes
-    let (s, b) = call(&r, "POST", &ex("a.png"), Some(&tok), b"\x89PNG next").await;
+    let (s, b) = call(
+        &r,
+        "POST",
+        &ex("a.png"),
+        Some(&tok),
+        b"\x89PNG\r\n\x1a\n next",
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let url2 = js(&b)["url"].as_str().unwrap().to_string();
     assert_eq!(get_with_headers(&r, &url).await.0, StatusCode::NOT_FOUND);
     let (s, h, b) = get_with_headers(&r, &url2).await;
     assert_eq!(
         (s, h["content-type"].to_str().unwrap(), b.as_slice()),
-        (StatusCode::OK, "image/png", &b"\x89PNG next"[..])
+        (StatusCode::OK, "image/png", &b"\x89PNG\r\n\x1a\n next"[..])
     );
 
     // names that could name a path, hide the type or carry control characters are refused; no session token, no export
@@ -947,7 +954,7 @@ async fn an_export_needs_the_download_permission_and_a_view_session_with_it_may_
         "POST",
         &format!("/ds/session/{sid}/export/a.pdf"),
         Some(&tok),
-        b"%PDF",
+        b"%PDF-1.7",
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
@@ -965,7 +972,7 @@ async fn an_export_needs_the_download_permission_and_a_view_session_with_it_may_
         "POST",
         &format!("/ds/session/{sid}/export/a.pdf"),
         Some(&tok),
-        b"%PDF",
+        b"%PDF-1.7",
     )
     .await;
     assert_eq!(s, StatusCode::OK);
@@ -1000,6 +1007,13 @@ async fn an_export_name_is_a_document_type_without_direction_tricks() {
         "a%E2%80%8B.pdf",
         "a%EF%BB%BF.pdf",
         "a%E2%81%A6.pdf",
+        // gate review D2: macro and markup types the editors do not hand over, and formats they download in the browser themselves
+        "a.docm",
+        "a.dotm",
+        "a.xlsm",
+        "a.htm",
+        "a.jpg",
+        "a.csv",
     ] {
         assert_eq!(
             call(&r, "POST", &ex(bad), Some(&tok), b"MZ").await.0,
@@ -1007,14 +1021,79 @@ async fn an_export_name_is_a_document_type_without_direction_tricks() {
             "{bad}"
         );
     }
-    for good in [
-        "a.pdf", "a.PNG", "a.jpg", "a.docx", "a.xlsx", "a.pptx", "a.odt", "a.rtf", "a.txt", "a.md",
-        "a.html", "a.csv",
+    let doc = docx("x");
+    for (good, body) in [
+        ("a.pdf", &b"%PDF-1.7"[..]),
+        ("a.PNG", b"\x89PNG\r\n\x1a\n"),
+        ("a.docx", &doc),
+        ("a.rtf", b"{\\rtf1}"),
+        ("a.txt", b"x"),
+        ("a.md", b"x"),
+        ("a.html", b"<p>x</p>"),
+        ("a.xml", b"<?xml version=\"1.0\"?><w/>"),
     ] {
         assert_eq!(
-            call(&r, "POST", &ex(good), Some(&tok), b"x").await.0,
+            call(&r, "POST", &ex(good), Some(&tok), body).await.0,
             StatusCode::OK,
             "{good}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Gate review D2: the body of an export must be of the type its name gives; other bytes are never stored under a document's name.
+#[tokio::test]
+async fn an_export_body_must_be_of_its_named_type() {
+    let (ds, d) = build("exportbody");
+    let r = ds.routes::<()>();
+    let (sid, tok) = session(&ds, &r, "k1", false).await;
+    let ex = |n: &str| format!("/ds/session/{sid}/export/{n}");
+    for (name, body) in [
+        ("a.pdf", &b"MZ\x90\x00 not a pdf"[..]),
+        ("a.png", b"%PDF-1.7"),
+        ("a.docx", b"PK\x03\x04junk"),
+        ("a.xlsx", &docx("x")),
+        ("a.odt", &docx("x")),
+        ("a.txt", b"MZ\x90\x00\x03"),
+    ] {
+        assert_eq!(
+            call(&r, "POST", &ex(name), Some(&tok), body).await.0,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{name}"
+        );
+    }
+    assert!(
+        !holds(&d.join("data"), b"not a pdf"),
+        "a refused body was stored"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Gate review D1: an export link is served only under the name its token was minted for; Android's URLUtil names a download from the
+/// URL when it cannot parse the header, so `/ds/exports/{sid}/update.apk?t=<token for a.pdf>` would save an `.apk` from this server.
+#[tokio::test]
+async fn an_export_link_is_served_only_under_its_tokens_name() {
+    let (ds, d) = build("exportname");
+    let r = ds.routes::<()>();
+    let (sid, tok) = session(&ds, &r, "k1", false).await;
+    let (s, b) = call(
+        &r,
+        "POST",
+        &format!("/ds/session/{sid}/export/a.pdf"),
+        Some(&tok),
+        b"%PDF-1.7",
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let url = js(&b)["url"].as_str().unwrap().to_string();
+    assert_eq!(get_with_headers(&r, &url).await.0, StatusCode::OK);
+    for other in ["update.apk", "a.PDF", "b.pdf", "a.pdf.apk", "a%2Epdf%00"] {
+        let u = url.replace("/a.pdf?", &format!("/{other}?"));
+        assert_ne!(u, url);
+        assert_eq!(
+            get_with_headers(&r, &u).await.0,
+            StatusCode::NOT_FOUND,
+            "{other}"
         );
     }
     let _ = std::fs::remove_dir_all(d);

@@ -34,6 +34,8 @@ pub struct Ctx<'a> {
     /// Formulas of their own (not shifted copies, not legacy arrays) read so far, by text: cells
     /// anywhere in the workbook with the same formula share it (see `sheet_read::share`).
     pub formulas: std::collections::HashMap<Box<str>, Arc<gridcraft_model::Formula>>,
+    /// Shifted copies read so far, by (tree address, rows, columns) (see `sheet_read::share`).
+    pub shifted: std::collections::HashMap<(usize, i64, i64), Arc<gridcraft_model::Formula>>,
 }
 
 impl Ctx<'_> {
@@ -86,6 +88,7 @@ pub fn read_xlsx(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
         cell_pictures: vec![],
         cf_ext_ids: vec![],
         formulas: Default::default(),
+        shifted: Default::default(),
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());

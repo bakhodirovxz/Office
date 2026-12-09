@@ -438,6 +438,11 @@ fn sane_dim(v: f32, cap: f32) -> f32 {
     if v.is_finite() { v.clamp(1.0, cap) } else { 72.0 }
 }
 
+/// The horizontal shift (<= 0) every page gets: the smallest one that still keeps each page's text at least `GAP` from the left edge.
+fn text_width_shift(rects: &[Rect], body_x: &[f32], scale: f32) -> f32 {
+    rects.iter().zip(body_x).map(|(r, bx)| GAP - bx * scale - r.min.x).fold(f32::MIN, f32::max).min(0.0)
+}
+
 /// How many pages fit side by side: as many slots of `slot_px` (a page plus its markup area, on
 /// screen) as the width holds with a gap around each, like Word's Print Layout when zoomed out.
 /// At least `min_cols`, never more than `pages` (or 1 when `auto` is off and `min_cols` is 1).
@@ -714,10 +719,10 @@ pub fn geometry(app: &WordApp, l: &DocLayout, avail: egui::Vec2) -> Geometry {
         return Geometry { rects, size, scale, cols: 1, bands };
     }
     let (mut rects, mut size) = place_pages(&sizes, markup, scale, cols, avail);
-    if v.fit == "textWidth"
-        && let Some(first) = l.pages.first()
-    {
-        let dx = (GAP - first.body.x * scale - rects.first().map_or(0.0, |r| r.min.x)).min(0.0);
+    if v.fit == "textWidth" && !l.pages.is_empty() {
+        // One shift for all pages, the one the page with the least left margin allows, so no page's text is cut off on the left.
+        let bodies: Vec<f32> = l.pages.iter().map(|p| p.body.x).collect();
+        let dx = text_width_shift(&rects, &bodies, scale);
         for r in &mut rects {
             *r = r.translate(vec2(dx, 0.0));
         }
@@ -3455,6 +3460,16 @@ fn is_followable_link(url: &str) -> bool {
 mod tests {
     use super::*;
     use crate::table_resize::tests::{H, cell, screen, steps, table_window};
+
+    #[test]
+    fn text_width_shift_keeps_every_pages_text_reachable() {
+        let rects = [Rect::from_min_size(pos2(100.0, 0.0), vec2(600.0, 800.0)), Rect::from_min_size(pos2(100.0, 0.0), vec2(800.0, 600.0))];
+        // The first page's text starts at 72 pt, the landscape page's at 144 pt: the smaller margin decides.
+        let dx = text_width_shift(&rects, &[72.0, 144.0], 1.0);
+        assert_eq!(dx, GAP - 72.0 - 100.0);
+        assert!(rects.iter().zip([72.0, 144.0]).all(|(r, b)| r.min.x + dx + b >= GAP - 1e-3));
+        assert_eq!(text_width_shift(&rects, &[-500.0, -500.0], 1.0), 0.0, "never shifts right");
+    }
 
     /// A window-following layout size (#1876, Read Mode): applied at once on entry or when forced,
     /// held while the window is dragged, applied once the size has been still for the settle time.

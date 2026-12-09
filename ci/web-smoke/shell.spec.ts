@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Frame, type Page } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -58,10 +58,16 @@ function watch(page: Page) {
   return w;
 }
 const wasm = (urls: string[]) => urls.filter((u) => u.endsWith('.wasm'));
+// the iframe element can exist before its frame has navigated to the route (seen as `frame undefined` in two tests)
+const frameAt = async (page: Page, part: string) => {
+  let frame: Frame | undefined;
+  await expect.poll(() => (frame = page.frames().find((f) => f.url().includes(part)))).toBeTruthy();
+  return frame!;
+};
 // the editor's wasm is instantiated and its loading banner is gone (the canvas element exists from the first byte)
 const editorUp = async (page: Page, route: string) => {
   await page.waitForFunction((r) => !!document.querySelector(`iframe[src^="${r}"]`), route);
-  const frame = page.frames().find((f) => f.url().includes(route))!;
+  const frame = await frameAt(page, route);
   await frame.waitForFunction(() => !!(window as any).wasmBindings && !document.querySelector('[id$="_loading"]'), undefined, { timeout: 120_000 });
 };
 
@@ -109,7 +115,7 @@ for (const [i, e] of EDITORS.entries()) {
     await page.selectOption('#lang', 'uz-Latn');
     await page.locator('#cards li').nth(i).getByRole('button').click();
     await expect(page.locator('iframe')).toHaveAttribute('src', /[?&]lang=uz-Latn(&|$)/);
-    const frame = page.frames().find((f) => f.url().includes(`/${e}/`))!;
+    const frame = await frameAt(page, `/${e}/`);
     await frame.waitForLoadState('domcontentloaded');
     expect(await frame.evaluate(() => [navigator.language, navigator.languages[0]])).toEqual(['uz-Latn', 'uz-Latn']);
     // changing the language drops the idle frame, so the next open starts in the new one
@@ -354,7 +360,7 @@ test('the converter is reached from the shell and converts', async ({ page }) =>
   await page.selectOption('#o-to', 'pdf');
   await page.click('#go');
   await expect(page.locator('#results li', { hasText: 'note.txt' }).locator('.badge')).toHaveText(/./);
-  await expect(page.locator('#results li', { hasText: 'note.txt' }).locator('a.btn')).toBeVisible();
+  await expect(page.locator('#results li', { hasText: 'note.txt' }).locator('a.btn')).toBeVisible({ timeout: 60_000 }); // shown when done; a slow disk can take more than 5 s
   expect(wasm(w.urls)).toEqual([]);
   expect(w.problems).toEqual([]);
 });

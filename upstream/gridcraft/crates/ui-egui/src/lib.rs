@@ -1167,8 +1167,11 @@ impl SheetApp {
             .map(|i| std::mem::take(&mut *i.lock().unwrap_or_else(std::sync::PoisonError::into_inner)))
             .unwrap_or_default();
         for (name, bytes) in arrived {
-            let b64 = gridcraft_engine::io::base64_encode(&bytes);
-            match self.run("file.open", json!({"name": &name, "base64": &b64})) {
+            // Handed over as they are: as base64 a large file was held three times while it opened.
+            self.session.staged_file = Some(bytes);
+            let opened = self.run("file.open", json!({"name": &name, "staged": true}));
+            let bytes = self.session.staged_file.take();
+            match opened {
                 // A file picked from File › Open (web) arrives here: show it, not the Backstage.
                 Ok(r) => {
                     self.backstage = None;
@@ -1176,6 +1179,7 @@ impl SheetApp {
                 }
                 Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => {
                     self.backstage = None;
+                    let b64 = gridcraft_engine::io::base64_encode(&bytes.unwrap_or_default());
                     self.open_dialog("openPassword", json!({"name": name, "base64": b64}));
                 }
                 Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),

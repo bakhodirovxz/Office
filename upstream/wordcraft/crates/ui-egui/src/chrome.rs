@@ -253,8 +253,14 @@ impl MacTitleBar {
     }
 }
 
-/// The title bar width (points) from which the "AutoSave" label has room beside the switch.
+/// The title bar width (points) from which the English "AutoSave" label has room beside the switch; another language's label moves it by
+/// the difference of the two label widths ([`autosave_label_min_w`]).
 const AUTOSAVE_LABEL_MIN_W: f32 = 370.0;
+
+/// The width from which the translated label (`label_w` wide) has room: the English threshold shifted by how much wider or narrower it is.
+fn autosave_label_min_w(label_w: f32, english_w: f32) -> f32 {
+    AUTOSAVE_LABEL_MIN_W + label_w - english_w
+}
 
 pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
     // office overlay (wordcraft/0195): a phone in landscape with the soft keyboard up keeps its few lines for the page.
@@ -292,7 +298,8 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
                 let on = app.autosaves();
                 let label = if block.is_some() { t.text_dim.gamma_multiply(0.6) } else { t.text_dim };
                 // The search box takes 260 points from the right: below this width the label would sit under it (F11), so only the switch stays.
-                if full.width() >= AUTOSAVE_LABEL_MIN_W {
+                let label_w = text_width(ui.painter(), tl!("AutoSave"), &regular(11.5), 0.0, label);
+                if full.width() >= autosave_label_min_w(label_w, text_width(ui.painter(), "AutoSave", &regular(11.5), 0.0, label)) {
                     ui.label(egui::RichText::new(tl!("AutoSave")).font(regular(11.5)).color(label));
                 }
                 let (r, resp) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
@@ -441,6 +448,21 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
         });
 }
 
+/// `s` cut with a trailing ellipsis until `measure` says it is at most `max_w` wide; empty when not even the ellipsis fits.
+fn ellipsize(s: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(s) <= max_w {
+        return s.to_string();
+    }
+    let mut cut: Vec<char> = s.chars().collect();
+    while cut.pop().is_some() {
+        let t = format!("{}…", cut.iter().collect::<String>().trim_end());
+        if measure(&t) <= max_w {
+            return t;
+        }
+    }
+    String::new()
+}
+
 pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
     if crate::office_overlay::tiny(ui.ctx()) {
         return;
@@ -467,8 +489,11 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                 ui.spacing_mut().item_spacing = vec2(14.0, 0.0);
                 // The right-hand group's width as drawn last frame.
                 let right_w = ui.ctx().data(|d| d.get_temp::<f32>(right_id)).unwrap_or(if narrow { 200.0 } else { 330.0 });
+                // A fresh status message has priority: the items on the left leave room for it (it is cut with an ellipsis when even that is short).
+                let msg = app.status_msg.as_ref().filter(|(_, at)| crate::now_ms() - at < 6000.0).map(|(m, _)| m.clone());
+                let msg_w = msg.as_deref().map_or(0.0, |m| text_width(ui.painter(), m, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) + 14.0);
                 let fits = |ui: &Ui, s: &str| {
-                    ui.available_width() - text_width(ui.painter(), s, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) - 14.0 >= right_w
+                    ui.available_width() - msg_w - text_width(ui.painter(), s, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) - 14.0 >= right_w
                 };
                 let l = app.session.layout();
                 let page = if app.session.selects_whole_story() {
@@ -538,14 +563,14 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                 if app.session.prefs.overtype && fits(ui, tl!("Overtype")) && st(ui, tl!("Overtype")).on_hover_text(tl!("Click to switch back to inserting")).clicked() {
                     let _ = app.run("text.overtype", json!({"value": false}));
                 }
-                if let Some((msg, at)) = &app.status_msg
-                    && crate::now_ms() - at < 6000.0
-                    && fits(ui, msg)
-                {
+                if let Some(msg) = &msg {
                     let font = TypeRung::Caption.regular();
                     let track = TypeRung::Caption.tracking();
-                    paint_text(ui.painter(), pos2(ui.cursor().min.x, ui.cursor().min.y), Align2::LEFT_TOP, msg, &font, track, t.accent_text);
-                    ui.allocate_space(vec2(text_width(ui.painter(), msg, &font, track, t.accent_text) + 1.0, TypeRung::Caption.line_height()));
+                    let shown = ellipsize(msg, ui.available_width() - right_w - 14.0, |s| text_width(ui.painter(), s, &font, track, t.accent_text));
+                    if !shown.is_empty() {
+                        paint_text(ui.painter(), pos2(ui.cursor().min.x, ui.cursor().min.y), Align2::LEFT_TOP, &shown, &font, track, t.accent_text);
+                        ui.allocate_space(vec2(text_width(ui.painter(), &shown, &font, track, t.accent_text) + 1.0, TypeRung::Caption.line_height()));
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
@@ -668,6 +693,21 @@ impl WordApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_message_is_cut_with_an_ellipsis_to_the_room_it_has() {
+        let w = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(ellipsize("saved", 100.0, w), "saved");
+        let cut = ellipsize("not available in this session", 100.0, w);
+        assert!(cut.ends_with('…') && w(&cut) <= 100.0 && cut.len() > 3, "{cut}");
+        assert_eq!(ellipsize("abc", 5.0, w), "", "not even the ellipsis fits");
+    }
+
+    #[test]
+    fn the_autosave_label_threshold_follows_the_label_width() {
+        assert_eq!(autosave_label_min_w(50.0, 50.0), AUTOSAVE_LABEL_MIN_W);
+        assert_eq!(autosave_label_min_w(87.0, 50.0), AUTOSAVE_LABEL_MIN_W + 37.0);
+    }
 
     fn ctx() -> egui::Context {
         let ctx = egui::Context::default();
