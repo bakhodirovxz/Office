@@ -58,13 +58,17 @@ function watch(page: Page) {
   return w;
 }
 const wasm = (urls: string[]) => urls.filter((u) => u.endsWith('.wasm'));
+// the iframe element can exist before its frame has navigated to the route (seen as `frame undefined` in two tests)
+const frameAt = async (page: Page, part: string) => {
+  let frame: Frame | undefined;
+  await expect.poll(() => (frame = page.frames().find((f) => f.url().includes(part)))).toBeTruthy();
+  return frame!;
+};
 // the editor's wasm is instantiated and its loading banner is gone (the canvas element exists from the first byte)
 const editorUp = async (page: Page, route: string) => {
   await page.waitForFunction((r) => !!document.querySelector(`iframe[src^="${r}"]`), route);
-  // the iframe element can exist before its frame has navigated to the route (seen as `frame undefined` on the F9 test)
-  let frame: Frame | undefined;
-  await expect.poll(() => (frame = page.frames().find((f) => f.url().includes(route)))).toBeTruthy();
-  await frame!.waitForFunction(() => !!(window as any).wasmBindings && !document.querySelector('[id$="_loading"]'), undefined, { timeout: 120_000 });
+  const frame = await frameAt(page, route);
+  await frame.waitForFunction(() => !!(window as any).wasmBindings && !document.querySelector('[id$="_loading"]'), undefined, { timeout: 120_000 });
 };
 
 test('the home screen loads with no editor bundle', async ({ page }) => {
@@ -111,7 +115,7 @@ for (const [i, e] of EDITORS.entries()) {
     await page.selectOption('#lang', 'uz-Latn');
     await page.locator('#cards li').nth(i).getByRole('button').click();
     await expect(page.locator('iframe')).toHaveAttribute('src', /[?&]lang=uz-Latn(&|$)/);
-    const frame = page.frames().find((f) => f.url().includes(`/${e}/`))!;
+    const frame = await frameAt(page, `/${e}/`);
     await frame.waitForLoadState('domcontentloaded');
     expect(await frame.evaluate(() => [navigator.language, navigator.languages[0]])).toEqual(['uz-Latn', 'uz-Latn']);
     // changing the language drops the idle frame, so the next open starts in the new one
