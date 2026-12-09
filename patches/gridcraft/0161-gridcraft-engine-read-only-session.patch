@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: office <office@localhost>
 Date: Sun, 8 Nov 2026 12:00:00 +0500
-Subject: [PATCH] engine: a read-only session refuses every command that changes the workbook
+Subject: [PATCH 68/90] engine: a read-only session refuses every command that
+ changes the workbook
 
 docs/phase5/r6.md, owner 2026-11-08: a read-only session must not be changeable at all, not even for one frame. The engine gets
 its own read-only state: `Session::read_only`. While it is set, `execute` refuses every command that changes the workbook before
@@ -10,9 +11,13 @@ it runs (`EngineError::Disabled`): every undoable command except the zoom comman
 nevertheless left a clean workbook dirty is put back (workbook, selection, calculation) with a `read-only safety net` warning
 and an error, so no frame ever shows it. A host sets the flag; nothing changes while it is false. Unit test included.
 ---
+ crates/engine/src/cmd/mod.rs | 12 +++++++++++-
+ crates/engine/src/lib.rs     | 18 ++++++++++++++++++
+ crates/engine/src/tests.rs   | 22 ++++++++++++++++++++++
+ 3 files changed, 51 insertions(+), 1 deletion(-)
 
 diff --git a/crates/engine/src/cmd/mod.rs b/crates/engine/src/cmd/mod.rs
-index 9404050..c81756e 100644
+index 5466ad57..0a8839b0 100644
 --- a/crates/engine/src/cmd/mod.rs
 +++ b/crates/engine/src/cmd/mod.rs
 @@ -61,7 +61,7 @@ pub struct CommandInfo {
@@ -42,10 +47,10 @@ index 9404050..c81756e 100644
  pub fn is_secret_param(key: &str) -> bool {
      key == "password" || key.ends_with("Password")
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
-index 80098ed..102fcc4 100644
+index 2ca2d92e..388d0e29 100644
 --- a/crates/engine/src/lib.rs
 +++ b/crates/engine/src/lib.rs
-@@ -278,6 +278,8 @@ pub struct Session {
+@@ -282,6 +282,8 @@ pub struct Session {
      /// Review › Notes › Show All Notes: every note is displayed. An application display setting
      /// (like Excel's comment indicator option), so it's not saved in the file.
      pub show_all_notes: bool,
@@ -54,7 +59,7 @@ index 80098ed..102fcc4 100644
  }
  
  impl Session {
-@@ -369,7 +371,12 @@ impl Session {
+@@ -373,7 +375,12 @@ impl Session {
          if let Err(why) = (spec.enabled)(self) {
              return Err(EngineError::Disabled(id.to_string(), why));
          }
@@ -67,7 +72,7 @@ index 80098ed..102fcc4 100644
          let params = if params.is_null() { Json::Object(Default::default()) } else { params };
          let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)));
          let result = match result {
-@@ -388,6 +395,17 @@ impl Session {
+@@ -392,6 +399,17 @@ impl Session {
                  return Err(EngineError::Internal(id.to_string(), msg));
              }
          };
@@ -83,13 +88,13 @@ index 80098ed..102fcc4 100644
 +            return Err(EngineError::Disabled(id.to_string(), "read-only".into()));
 +        }
          if spec.journal && result.is_ok() {
-             self.journal.push((id.to_string(), cmd::journal_params(&params)));
+             self.journal.push((id.to_string(), cmd::journal_entry(id, &params)));
              if self.journal.len() > 10_000 {
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 94bfe25..5ada490 100644
+index ed920b5b..e33d41e0 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
-@@ -3371,3 +3371,25 @@ fn new_workbooks_are_times_new_roman_12_on_the_interface_paper() {
+@@ -3436,3 +3436,25 @@ fn new_workbooks_are_times_new_roman_12_on_the_interface_paper() {
      s.prefs.num_locale = gridcraft_core::NumLocale::Ru;
      assert_eq!(s.new_sheet_paper(), "A4");
  }

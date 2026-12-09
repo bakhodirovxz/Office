@@ -412,15 +412,9 @@ impl Session {
             return Err(EngineError::Disabled(id.to_string(), "read-only".into()));
         }
         if spec.journal && result.is_ok() {
-            self.journal.push((id.to_string(), cmd::journal_params(&params)));
+            self.journal.push((id.to_string(), cmd::journal_entry(id, &params)));
             if self.journal.len() > 10_000 {
                 self.journal.drain(..5_000);
-            }
-            // A whole file as base64 is not kept in the journal (it was, for the session's life).
-            if id == "file.open"
-                && let Some(o) = self.journal.last_mut().and_then(|(_, p)| p.as_object_mut())
-            {
-                o.remove("base64");
             }
         }
         if spec.undoable

@@ -99,6 +99,18 @@ pub fn journal_params(params: &Json) -> Json {
     }
 }
 
+/// [`journal_params`] for command `id`: a file opened from its bytes is journaled without them, so
+/// a whole file as base64 is neither copied nor kept (it was kept for the session's life). Such an
+/// entry replayed asks for the file.
+pub fn journal_entry(id: &str, params: &Json) -> Json {
+    match params {
+        Json::Object(o) if id == "file.open" => {
+            Json::Object(o.iter().filter(|(k, _)| !is_secret_param(k) && k.as_str() != "base64").map(|(k, v)| (k.clone(), v.clone())).collect())
+        }
+        other => journal_params(other),
+    }
+}
+
 pub fn always(_: &Session) -> std::result::Result<(), String> {
     Ok(())
 }

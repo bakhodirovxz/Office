@@ -39,6 +39,46 @@ fn a_staged_file_opens_without_base64_and_stays_out_of_the_journal() {
 }
 
 #[test]
+fn a_staged_file_is_the_one_source_of_its_open() {
+    let book = |v: &str| {
+        let mut src = s();
+        src.execute("cell.set", json!({"cell": "B2", "input": v})).unwrap();
+        crate::io::save_bytes(&src.doc().unwrap().wb, "b.xlsx").unwrap()
+    };
+    // base64 wins over `staged`, and bytes decoded from it never become the staged file.
+    let mut a = Session::new();
+    let locked = json!({"name": "x.xlsx", "base64": crate::io::base64_encode(&encrypted_book("synthetic-pw-1")), "staged": true});
+    assert!(a.execute("file.open", locked).is_err());
+    assert!(a.staged_file.is_none());
+    // Staged bytes win over `path`: the path is neither read nor kept as the save target.
+    let dir = std::env::temp_dir().join(format!("gc-staged-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let other = dir.join("other.xlsx");
+    std::fs::write(&other, book("7")).unwrap();
+    let mut b = Session::new();
+    b.staged_file = Some(book("42"));
+    b.execute("file.open", json!({"name": "a.xlsx", "staged": true, "path": other.to_str().unwrap()})).unwrap();
+    assert_eq!(v(&b, "B2"), Value::Number(42.0));
+    assert_eq!(b.doc().unwrap().path, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_staged_password_protected_file_comes_back_for_its_password() {
+    const PW: &str = "synthetic-pw-7731";
+    let mut s = Session::new();
+    let encrypted = encrypted_book(PW);
+    s.staged_file = Some(encrypted.clone());
+    let err = s.execute("file.open", json!({"name": "Secret.xlsx", "staged": true})).unwrap_err().to_string();
+    assert!(err.contains(crate::io::PASSWORD_REQUIRED), "{err}");
+    assert_eq!(s.staged_file.as_deref(), Some(&encrypted[..]), "given back for the password dialog");
+    s.execute("file.open", json!({"name": "Secret.xlsx", "staged": true, "password": PW})).unwrap();
+    assert!(s.staged_file.is_none());
+    assert_eq!(v(&s, "A1"), Value::Number(42.0));
+    assert!(s.journal.iter().all(|(_, p)| p.get("password").is_none() && p.get("base64").is_none()));
+}
+
+#[test]
 fn entering_empty_cells_preserves_whole_sheet_formatting() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "existing"})).unwrap();

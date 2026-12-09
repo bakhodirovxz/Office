@@ -8,7 +8,7 @@ use crate::DocState;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64} | {name, staged: true} (the bytes in `Session::staged_file`), plus {password} for a password-protected workbook and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
+        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64} (| {name, staged: true}: host-internal, the bytes an app put in `Session::staged_file`), plus {password} for a password-protected workbook and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension)", has_doc, save),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet)", has_doc, save_as),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64}", has_doc, save_bytes),
@@ -42,29 +42,31 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
-    let staged = bool_param(p, "staged") == Some(true);
-    let (name, bytes) = if let Some(b) = str_param(p, "base64") {
-        (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
-    } else if staged {
+    // One source: base64, else staged bytes, else a path. `staged` and `path` below follow the
+    // source chosen, not the params given.
+    let given_name = || str_param(p, "name").unwrap_or("Book.xlsx").to_string();
+    let (name, bytes, staged, path) = if let Some(b) = str_param(p, "base64") {
+        (given_name(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?, false, None)
+    } else if bool_param(p, "staged") == Some(true) {
         let bytes = s.staged_file.take().ok_or_else(|| bad("file.open", "no staged file"))?;
-        (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), bytes)
+        (given_name(), bytes, true, None)
     } else if let Some(path) = str_param(p, "path") {
         // Already open? Switch to it.
         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
             s.set_active(i);
             return Ok(json!({"index": i, "alreadyOpen": true}));
         }
-        (path.to_string(), crate::io::read_file(path)?)
+        (path.to_string(), crate::io::read_file(path)?, false, Some(path))
     } else {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
     };
     let sniffed = gridcraft_xlsx::sniff(&bytes);
     let encrypted = sniffed == gridcraft_xlsx::Format::Encrypted;
-    let (mut wb, warnings, calculated) = match (str_param(p, "base64"), str_param(p, "path")) {
+    let (mut wb, warnings, calculated) = match path {
         // An XLSX file is read from the file itself, its bytes freed first: they are never held
         // while the workbook is built.
-        (None, Some(path)) if sniffed == gridcraft_xlsx::Format::Xlsx => {
+        Some(path) if sniffed == gridcraft_xlsx::Format::Xlsx => {
             let len = bytes.len();
             drop(bytes);
             crate::io::open_xlsx_file(&name, path, len)?
@@ -87,7 +89,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
             opened
         }
     };
-    wb.source_dir = str_param(p, "path").and_then(crate::io::source_dir);
+    wb.source_dir = path.and_then(crate::io::source_dir);
     let imported =
         matches!(crate::io::FileKind::from_path(&name), Some(crate::io::FileKind::Ods | crate::io::FileKind::Xlsb | crate::io::FileKind::Xls))
             || matches!(sniffed, gridcraft_xlsx::Format::Ods | gridcraft_xlsx::Format::Xlsb | gridcraft_xlsx::Format::Xls);
@@ -99,7 +101,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     // An import has no save target: ordinary Save must ask for a new destination. Neither does a
     // workbook decrypted with its password, so Save never replaces the encrypted original with
     // an unprotected copy.
-    let path = str_param(p, "path").filter(|_| !imported && !encrypted).map(str::to_string);
+    let path = path.filter(|_| !imported && !encrypted).map(str::to_string);
     // Replace an untouched blank Book1 like Excel does.
     if s.documents().len() == 1
         && s.active().is_some_and(|d| d.path.is_none() && !d.is_dirty() && d.undo.is_empty() && d.wb.sheets.iter().all(|sh| sh.cells.is_empty()))
