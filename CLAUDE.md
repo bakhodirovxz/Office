@@ -1,6 +1,8 @@
 # Office suite on the Craft engines — agent working rules
 
-**Current phase: Phase 6 (Mobile)** (branch `phase-6`, worktree `E:/office-wt/phase-6`, plan docs/phase6/PLAN.md; started early 2026-11-01).
+**Current phase: Phase 7 (Plugins)** (branch `phase-7`, worktree `E:/office-wt/phase-7`, plan docs/phase7/PLAN.md; started early 2026-11-03).
+**Phase 6 gate passed 2026-12-09** (owner "Go"; close-out docs/phase6/gate-review.md §9; Docs scope, WP14 still open until the phone).
+Phase 6 fixes and follow-ups still go on `phase-6` and are merged forward, never the other way.
 **Phase 5 gate passed 2026-11-27** (owner "Go"; close-out docs/phase5/gate-review.md §10). Phase 5 fixes, if any, still go on
 `phase-5` and are merged forward, never the other way.
 **Phase 4 gate passed 2026-11-23** (owner "go"; close-out docs/phase4/gate-review.md §11). Phase 4 fixes, if any, still go on
