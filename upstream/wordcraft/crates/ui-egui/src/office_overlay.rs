@@ -246,10 +246,29 @@ pub fn ribbon_drop_down(ctx: &egui::Context, strip: egui::Rect, show: impl FnOnc
     });
     let outside =
         presses.into_iter().any(|p| !rect.contains(p) && !strip.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
-    if ran || esc || outside {
+    // A press outside while a field in it has focus: draw it one more frame so the field sees `lost_focus` and applies its text.
+    let pending = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PEEK_CLOSING))).unwrap_or(false);
+    let (close, pending) = close_step(ran, esc, outside, ctx.memory(|m| m.focused().is_some()), pending);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(PEEK_CLOSING), pending));
+    if close {
         set_ribbon_peek(ctx, false);
+    } else if pending {
+        ctx.request_repaint();
     }
     ran
+}
+
+const PEEK_CLOSING: &str = "office-ribbon-peek-closing";
+
+/// One frame of the drop-down's closing rule: returns (close now, close next frame). A press outside with a field focused waits one frame.
+pub(crate) fn close_step(ran: bool, esc: bool, outside: bool, focused: bool, pending: bool) -> (bool, bool) {
+    if ran || esc || pending {
+        (true, false)
+    } else if outside {
+        (!focused, focused)
+    } else {
+        (false, false)
+    }
 }
 
 /// The phone layout shows the document for reading (wordcraft/0143): a tap does not put a caret in it and the soft keyboard stays down.

@@ -1,0 +1,222 @@
+From: office <office@localhost>
+Date: Wed, 9 Dec 2026 12:00:00 +0500
+Subject: [PATCH] ui-egui: status message priority, Text Width over all pages, drop-down ribbon field focus, translated AutoSave label
+
+Phase 6 gate review W3, W6, W7, W8.
+- W3 chrome.rs: a fresh status message gets room before the left items (they yield to it) and is cut with an ellipsis when even that is short.
+- W6 canvas.rs: Text Width shifts every page by the one shift the page with the least left margin allows, so no page's text is cut off on the left.
+- W7 office_overlay.rs: a press outside the dropped-down ribbon while a field has focus closes it one frame later, so the field sees lost_focus.
+- W8 chrome.rs: the AutoSave label threshold is the English one moved by the translated label's measured width.
+---
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index b36afb0d..7b07c77b 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -438,6 +438,11 @@ fn sane_dim(v: f32, cap: f32) -> f32 {
+     if v.is_finite() { v.clamp(1.0, cap) } else { 72.0 }
+ }
+ 
++/// The horizontal shift (<= 0) every page gets: the smallest one that still keeps each page's text at least `GAP` from the left edge.
++fn text_width_shift(rects: &[Rect], body_x: &[f32], scale: f32) -> f32 {
++    rects.iter().zip(body_x).map(|(r, bx)| GAP - bx * scale - r.min.x).fold(f32::MIN, f32::max).min(0.0)
++}
++
+ /// How many pages fit side by side: as many slots of `slot_px` (a page plus its markup area, on
+ /// screen) as the width holds with a gap around each, like Word's Print Layout when zoomed out.
+ /// At least `min_cols`, never more than `pages` (or 1 when `auto` is off and `min_cols` is 1).
+@@ -714,10 +719,10 @@ pub fn geometry(app: &WordApp, l: &DocLayout, avail: egui::Vec2) -> Geometry {
+         return Geometry { rects, size, scale, cols: 1, bands };
+     }
+     let (mut rects, mut size) = place_pages(&sizes, markup, scale, cols, avail);
+-    if v.fit == "textWidth"
+-        && let Some(first) = l.pages.first()
+-    {
+-        let dx = (GAP - first.body.x * scale - rects.first().map_or(0.0, |r| r.min.x)).min(0.0);
++    if v.fit == "textWidth" && !l.pages.is_empty() {
++        // One shift for all pages, the one the page with the least left margin allows, so no page's text is cut off on the left.
++        let bodies: Vec<f32> = l.pages.iter().map(|p| p.body.x).collect();
++        let dx = text_width_shift(&rects, &bodies, scale);
+         for r in &mut rects {
+             *r = r.translate(vec2(dx, 0.0));
+         }
+@@ -3451,6 +3456,16 @@ mod tests {
+     use super::*;
+     use crate::table_resize::tests::{H, cell, screen, steps, table_window};
+ 
++    #[test]
++    fn text_width_shift_keeps_every_pages_text_reachable() {
++        let rects = [Rect::from_min_size(pos2(100.0, 0.0), vec2(600.0, 800.0)), Rect::from_min_size(pos2(100.0, 0.0), vec2(800.0, 600.0))];
++        // The first page's text starts at 72 pt, the landscape page's at 144 pt: the smaller margin decides.
++        let dx = text_width_shift(&rects, &[72.0, 144.0], 1.0);
++        assert_eq!(dx, GAP - 72.0 - 100.0);
++        assert!(rects.iter().zip([72.0, 144.0]).all(|(r, b)| r.min.x + dx + b >= GAP - 1e-3));
++        assert_eq!(text_width_shift(&rects, &[-500.0, -500.0], 1.0), 0.0, "never shifts right");
++    }
++
+     /// A window-following layout size (#1876, Read Mode): applied at once on entry or when forced,
+     /// held while the window is dragged, applied once the size has been still for the settle time.
+     #[test]
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index df085611..728302bd 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -253,9 +253,15 @@ impl MacTitleBar {
+     }
+ }
+ 
+-/// The title bar width (points) from which the "AutoSave" label has room beside the switch.
++/// The title bar width (points) from which the English "AutoSave" label has room beside the switch; another language's label moves it by
++/// the difference of the two label widths ([`autosave_label_min_w`]).
+ const AUTOSAVE_LABEL_MIN_W: f32 = 370.0;
+ 
++/// The width from which the translated label (`label_w` wide) has room: the English threshold shifted by how much wider or narrower it is.
++fn autosave_label_min_w(label_w: f32, english_w: f32) -> f32 {
++    AUTOSAVE_LABEL_MIN_W + label_w - english_w
++}
++
+ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
+     // office overlay (wordcraft/0195): a phone in landscape with the soft keyboard up keeps its few lines for the page.
+     if crate::office_overlay::tiny(ui.ctx()) {
+@@ -292,7 +298,8 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
+                 let on = app.autosaves();
+                 let label = if block.is_some() { t.text_dim.gamma_multiply(0.6) } else { t.text_dim };
+                 // The search box takes 260 points from the right: below this width the label would sit under it (F11), so only the switch stays.
+-                if full.width() >= AUTOSAVE_LABEL_MIN_W {
++                let label_w = text_width(ui.painter(), tl!("AutoSave"), &regular(11.5), 0.0, label);
++                if full.width() >= autosave_label_min_w(label_w, text_width(ui.painter(), "AutoSave", &regular(11.5), 0.0, label)) {
+                     ui.label(egui::RichText::new(tl!("AutoSave")).font(regular(11.5)).color(label));
+                 }
+                 let (r, resp) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
+@@ -441,6 +448,21 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
+         });
+ }
+ 
++/// `s` cut with a trailing ellipsis until `measure` says it is at most `max_w` wide; empty when not even the ellipsis fits.
++fn ellipsize(s: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> String {
++    if measure(s) <= max_w {
++        return s.to_string();
++    }
++    let mut cut: Vec<char> = s.chars().collect();
++    while cut.pop().is_some() {
++        let t = format!("{}…", cut.iter().collect::<String>().trim_end());
++        if measure(&t) <= max_w {
++            return t;
++        }
++    }
++    String::new()
++}
++
+ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
+     if crate::office_overlay::tiny(ui.ctx()) {
+         return;
+@@ -467,8 +489,11 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
+                 ui.spacing_mut().item_spacing = vec2(14.0, 0.0);
+                 // The right-hand group's width as drawn last frame.
+                 let right_w = ui.ctx().data(|d| d.get_temp::<f32>(right_id)).unwrap_or(if narrow { 200.0 } else { 330.0 });
++                // A fresh status message has priority: the items on the left leave room for it (it is cut with an ellipsis when even that is short).
++                let msg = app.status_msg.as_ref().filter(|(_, at)| crate::now_ms() - at < 6000.0).map(|(m, _)| m.clone());
++                let msg_w = msg.as_deref().map_or(0.0, |m| text_width(ui.painter(), m, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) + 14.0);
+                 let fits = |ui: &Ui, s: &str| {
+-                    ui.available_width() - text_width(ui.painter(), s, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) - 14.0 >= right_w
++                    ui.available_width() - msg_w - text_width(ui.painter(), s, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) - 14.0 >= right_w
+                 };
+                 let l = app.session.layout();
+                 let page = if app.session.selects_whole_story() {
+@@ -538,14 +563,14 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
+                 if app.session.prefs.overtype && fits(ui, tl!("Overtype")) && st(ui, tl!("Overtype")).on_hover_text(tl!("Click to switch back to inserting")).clicked() {
+                     let _ = app.run("text.overtype", json!({"value": false}));
+                 }
+-                if let Some((msg, at)) = &app.status_msg
+-                    && crate::now_ms() - at < 6000.0
+-                    && fits(ui, msg)
+-                {
++                if let Some(msg) = &msg {
+                     let font = TypeRung::Caption.regular();
+                     let track = TypeRung::Caption.tracking();
+-                    paint_text(ui.painter(), pos2(ui.cursor().min.x, ui.cursor().min.y), Align2::LEFT_TOP, msg, &font, track, t.accent_text);
+-                    ui.allocate_space(vec2(text_width(ui.painter(), msg, &font, track, t.accent_text) + 1.0, TypeRung::Caption.line_height()));
++                    let shown = ellipsize(msg, ui.available_width() - right_w - 14.0, |s| text_width(ui.painter(), s, &font, track, t.accent_text));
++                    if !shown.is_empty() {
++                        paint_text(ui.painter(), pos2(ui.cursor().min.x, ui.cursor().min.y), Align2::LEFT_TOP, &shown, &font, track, t.accent_text);
++                        ui.allocate_space(vec2(text_width(ui.painter(), &shown, &font, track, t.accent_text) + 1.0, TypeRung::Caption.line_height()));
++                    }
+                 }
+                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                     ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+@@ -669,6 +694,21 @@ impl WordApp {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn a_status_message_is_cut_with_an_ellipsis_to_the_room_it_has() {
++        let w = |s: &str| s.chars().count() as f32 * 10.0;
++        assert_eq!(ellipsize("saved", 100.0, w), "saved");
++        let cut = ellipsize("not available in this session", 100.0, w);
++        assert!(cut.ends_with('…') && w(&cut) <= 100.0 && cut.len() > 3, "{cut}");
++        assert_eq!(ellipsize("abc", 5.0, w), "", "not even the ellipsis fits");
++    }
++
++    #[test]
++    fn the_autosave_label_threshold_follows_the_label_width() {
++        assert_eq!(autosave_label_min_w(50.0, 50.0), AUTOSAVE_LABEL_MIN_W);
++        assert_eq!(autosave_label_min_w(87.0, 50.0), AUTOSAVE_LABEL_MIN_W + 37.0);
++    }
++
+     fn ctx() -> egui::Context {
+         let ctx = egui::Context::default();
+         crate::theme::install_fonts(&ctx);
+diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
+index abb6d1dc..089e7686 100644
+--- a/crates/ui-egui/src/office_overlay.rs
++++ b/crates/ui-egui/src/office_overlay.rs
+@@ -246,12 +246,31 @@ pub fn ribbon_drop_down(ctx: &egui::Context, strip: egui::Rect, show: impl FnOnc
+     });
+     let outside =
+         presses.into_iter().any(|p| !rect.contains(p) && !strip.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
+-    if ran || esc || outside {
++    // A press outside while a field in it has focus: draw it one more frame so the field sees `lost_focus` and applies its text.
++    let pending = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PEEK_CLOSING))).unwrap_or(false);
++    let (close, pending) = close_step(ran, esc, outside, ctx.memory(|m| m.focused().is_some()), pending);
++    ctx.data_mut(|d| d.insert_temp(egui::Id::new(PEEK_CLOSING), pending));
++    if close {
+         set_ribbon_peek(ctx, false);
++    } else if pending {
++        ctx.request_repaint();
+     }
+     ran
+ }
+ 
++const PEEK_CLOSING: &str = "office-ribbon-peek-closing";
++
++/// One frame of the drop-down's closing rule: returns (close now, close next frame). A press outside with a field focused waits one frame.
++pub(crate) fn close_step(ran: bool, esc: bool, outside: bool, focused: bool, pending: bool) -> (bool, bool) {
++    if ran || esc || pending {
++        (true, false)
++    } else if outside {
++        (!focused, focused)
++    } else {
++        (false, false)
++    }
++}
++
+ /// The phone layout shows the document for reading (wordcraft/0143): a tap does not put a caret in it and the soft keyboard stays down.
+ pub fn phone_reading() -> bool {
+     PHONE_READING.load(std::sync::atomic::Ordering::Relaxed)
+diff --git a/crates/ui-egui/src/office_overlay_tests.rs b/crates/ui-egui/src/office_overlay_tests.rs
+index 572c2e35..cb4e7ef5 100644
+--- a/crates/ui-egui/src/office_overlay_tests.rs
++++ b/crates/ui-egui/src/office_overlay_tests.rs
+@@ -384,3 +384,13 @@ fn the_caret_line_is_scrolled_into_a_tiny_page() {
+     assert!(page.height() < 70.0, "a tiny page: {page:?}");
+     assert!(page.contains_rect(caret), "the caret {caret:?} is inside the page {page:?}");
+ }
++
++#[test]
++fn the_ribbon_drop_down_waits_a_frame_for_a_focused_field() {
++    use o::close_step;
++    assert_eq!(close_step(false, false, true, false, false), (true, false), "a press outside closes it");
++    assert_eq!(close_step(false, false, true, true, false), (false, true), "a focused field gets one more frame");
++    assert_eq!(close_step(false, false, false, true, true), (true, false), "then it closes");
++    assert_eq!(close_step(true, false, false, true, false), (true, false), "a command closes it at once");
++    assert_eq!(close_step(false, false, false, true, false), (false, false));
++}

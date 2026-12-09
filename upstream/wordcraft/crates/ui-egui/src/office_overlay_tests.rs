@@ -384,3 +384,13 @@ fn the_caret_line_is_scrolled_into_a_tiny_page() {
     assert!(page.height() < 70.0, "a tiny page: {page:?}");
     assert!(page.contains_rect(caret), "the caret {caret:?} is inside the page {page:?}");
 }
+
+#[test]
+fn the_ribbon_drop_down_waits_a_frame_for_a_focused_field() {
+    use o::close_step;
+    assert_eq!(close_step(false, false, true, false, false), (true, false), "a press outside closes it");
+    assert_eq!(close_step(false, false, true, true, false), (false, true), "a focused field gets one more frame");
+    assert_eq!(close_step(false, false, false, true, true), (true, false), "then it closes");
+    assert_eq!(close_step(true, false, false, true, false), (true, false), "a command closes it at once");
+    assert_eq!(close_step(false, false, false, true, false), (false, false));
+}
