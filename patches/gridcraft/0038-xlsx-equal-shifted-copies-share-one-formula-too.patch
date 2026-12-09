@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bakhodirovxz <bohodirovasadbek1@gmail.com>
+Date: Mon, 7 Dec 2026 23:19:31 +0500
+Subject: [PATCH] xlsx: equal shifted copies share one formula too
+
+After formulas of their own are shared across the workbook (0033), a
+shifted copy of a shared tree at the same offset is the same formula
+wherever it is: a real 711-sheet workbook has 2.02 million shifted
+copies and 555,000 different ones. Each kept its own `Arc<Formula>`
+(32 bytes and an allocation). The reader now keeps the shifted copies
+read so far by (tree address, offset) and gives an equal one the same
+formula; the map holds the formula, so the tree stays alive and its
+address unique while reading.
+
+On that workbook the model after reading takes 340 MiB instead of 385,
+in 1.33 million allocations instead of 2.80 million.
+---
+ crates/xlsx/src/read.rs                  |  3 +++
+ crates/xlsx/src/sheet_read.rs            | 20 ++++++++++++++------
+ crates/xlsx/src/tests/shared_formulas.rs |  5 ++++-
+ 3 files changed, 21 insertions(+), 7 deletions(-)
+
+diff --git a/crates/xlsx/src/read.rs b/crates/xlsx/src/read.rs
+index e2591873..d5beb381 100644
+--- a/crates/xlsx/src/read.rs
++++ b/crates/xlsx/src/read.rs
+@@ -34,6 +34,8 @@ pub struct Ctx<'a> {
+     /// Formulas of their own (not shifted copies, not legacy arrays) read so far, by text: cells
+     /// anywhere in the workbook with the same formula share it (see `sheet_read::share`).
+     pub formulas: std::collections::HashMap<Box<str>, Arc<gridcraft_model::Formula>>,
++    /// Shifted copies read so far, by (tree address, rows, columns) (see `sheet_read::share`).
++    pub shifted: std::collections::HashMap<(usize, i64, i64), Arc<gridcraft_model::Formula>>,
+ }
+ 
+ impl Ctx<'_> {
+@@ -86,6 +88,7 @@ pub fn read_xlsx(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
+         cell_pictures: vec![],
+         cf_ext_ids: vec![],
+         formulas: Default::default(),
++        shifted: Default::default(),
+     };
+     let root_rels = cx.pkg.rels("")?;
+     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
+diff --git a/crates/xlsx/src/sheet_read.rs b/crates/xlsx/src/sheet_read.rs
+index f768e1e7..636d72c3 100644
+--- a/crates/xlsx/src/sheet_read.rs
++++ b/crates/xlsx/src/sheet_read.rs
+@@ -514,14 +514,14 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
+                     cx.warn("a shared formula refers to a missing master cell; kept the cached value");
+                     return None;
+                 };
+-                Some(Arc::new(match &sh.expr {
++                Some(match &sh.expr {
+                     Some(e) => {
+                         let dr = pos.row as i64 - sh.anchor.row as i64;
+                         let dc = pos.col as i64 - sh.anchor.col as i64;
+-                        Formula::shifted(e.clone(), dr, dc)
++                        share(cx, Formula::shifted(e.clone(), dr, dc))
+                     }
+-                    None => Formula::new(&sh.text),
+-                }))
++                    None => Arc::new(Formula::new(&sh.text)),
++                })
+             }
+         }
+         "array" => {
+@@ -578,9 +578,17 @@ fn is_own(f: &Formula) -> bool {
+ 
+ /// `f`, or the equal formula read before it anywhere in the workbook. Workbooks with many sheets of
+ /// one layout repeat the same formulas sheet after sheet (a 711-sheet workbook: 334,000 formulas
+-/// of their own, 54,000 different ones); each kept its own text and tree. Only formulas of their
+-/// own are shared: a shifted copy is 16 bytes and its tree is already shared.
++/// of their own, 54,000 different ones; 2.02 million shifted copies, 555,000 different); each
++/// kept its own. A shifted copy is the same as another when it moves the same (shared) tree by
++/// the same offset. Legacy array formulas keep their own.
+ fn share(cx: &mut Ctx<'_>, f: Formula) -> Arc<Formula> {
++    if f.array().is_none()
++        && let Some((base, dr, dc)) = f.template().filter(|(_, dr, dc)| *dr != 0 || *dc != 0)
++    {
++        // The map holds the formula, so the tree (and the address in the key) stays alive.
++        let key = (Arc::as_ptr(base) as usize, dr, dc);
++        return cx.shifted.entry(key).or_insert_with(|| Arc::new(f)).clone();
++    }
+     if !is_own(&f) {
+         return Arc::new(f);
+     }
+diff --git a/crates/xlsx/src/tests/shared_formulas.rs b/crates/xlsx/src/tests/shared_formulas.rs
+index d3dd2c78..b90186b7 100644
+--- a/crates/xlsx/src/tests/shared_formulas.rs
++++ b/crates/xlsx/src/tests/shared_formulas.rs
+@@ -194,6 +194,7 @@ fn equal_formulas_of_their_own_share_one_formula() {
+         <row r="7"><c r="E7"><f t="shared" ref="E7:E8" si="0">A1*2</f></c></row>
+         <row r="8"><c r="E8"><f t="shared" si="0"/></c></row>
+         <row r="9"><c r="G9"><f>A1*2</f></c><c r="H9"><f t="array" ref="H9">A1*2</f></c></row>
++        <row r="10"><c r="G10"><f>A2*2</f></c></row>
+         </sheetData>"#;
+     let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
+     let f = |a: &str| wb.sheet(0).unwrap().cell(at(a)).unwrap().formula.clone().unwrap();
+@@ -201,9 +202,11 @@ fn equal_formulas_of_their_own_share_one_formula() {
+     assert!(Arc::ptr_eq(&f("E7"), &f("G9")), "a shared formula's master is shared too");
+     assert!(Arc::ptr_eq(&tree(&wb, "E8"), &tree(&wb, "G9")), "and its group gets the shared tree");
+     assert!(!Arc::ptr_eq(&f("G9"), &f("H9")), "a legacy array formula keeps its own");
++    assert!(Arc::ptr_eq(&f("E8"), &f("G10")), "equal shifted copies share one formula");
+     assert_eq!((text(&wb, "D5"), text(&wb, "E8"), text(&wb, "H9")), ("SUM($A$1:$A$3)".into(), "A2*2".into(), "A1*2".into()));
+     let again = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+-    for a in ["B1", "D5", "E7", "E8", "G9", "H9"] {
++    assert_eq!(text(&wb, "G10"), "A2*2");
++    for a in ["B1", "D5", "E7", "E8", "G9", "H9", "G10"] {
+         assert_eq!(text(&again, a), text(&wb, a), "{a}");
+     }
+ }

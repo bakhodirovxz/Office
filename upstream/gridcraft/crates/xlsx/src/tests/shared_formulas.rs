@@ -194,6 +194,7 @@ fn equal_formulas_of_their_own_share_one_formula() {
         <row r="7"><c r="E7"><f t="shared" ref="E7:E8" si="0">A1*2</f></c></row>
         <row r="8"><c r="E8"><f t="shared" si="0"/></c></row>
         <row r="9"><c r="G9"><f>A1*2</f></c><c r="H9"><f t="array" ref="H9">A1*2</f></c></row>
+        <row r="10"><c r="G10"><f>A2*2</f></c></row>
         </sheetData>"#;
     let (wb, _) = read_xlsx(&minimal(body, &[], "", "")).unwrap();
     let f = |a: &str| wb.sheet(0).unwrap().cell(at(a)).unwrap().formula.clone().unwrap();
@@ -201,9 +202,11 @@ fn equal_formulas_of_their_own_share_one_formula() {
     assert!(Arc::ptr_eq(&f("E7"), &f("G9")), "a shared formula's master is shared too");
     assert!(Arc::ptr_eq(&tree(&wb, "E8"), &tree(&wb, "G9")), "and its group gets the shared tree");
     assert!(!Arc::ptr_eq(&f("G9"), &f("H9")), "a legacy array formula keeps its own");
+    assert!(Arc::ptr_eq(&f("E8"), &f("G10")), "equal shifted copies share one formula");
     assert_eq!((text(&wb, "D5"), text(&wb, "E8"), text(&wb, "H9")), ("SUM($A$1:$A$3)".into(), "A2*2".into(), "A1*2".into()));
     let again = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
-    for a in ["B1", "D5", "E7", "E8", "G9", "H9"] {
+    assert_eq!(text(&wb, "G10"), "A2*2");
+    for a in ["B1", "D5", "E7", "E8", "G9", "H9", "G10"] {
         assert_eq!(text(&again, a), text(&wb, a), "{a}");
     }
 }
