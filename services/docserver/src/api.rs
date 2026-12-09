@@ -355,12 +355,12 @@ async fn file(State(ds): Ds, cl: Cl, Path((sid, ver)): Path<(String, u64)>, req:
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response())
 }
 
-/// The formats the editors hand over as a file (Docs' Save As and exports, the session types for history copies). The bytes are the
-/// client's, served from this origin to whoever holds the link: no program or script type a double click would run.
+/// The formats the editors hand over as a file (Docs' Save As and exports, the session types for history copies; Sheets, Slides and PDF
+/// download their other exports in the browser). The bytes are the client's, served from this origin to whoever holds the link: no
+/// program, script or macro type a double click would run (gate review D2), and the body must be of the type (`ooxml::check_export`).
+/// `html` stays: Docs exports it, and the link is always an attachment.
 const EXPORT_EXTS: &[&str] = &[
-    "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "docx", "docm", "dotx",
-    "dotm", "doc", "odt", "rtf", "txt", "htm", "html", "md", "xml", "epub", "xlsx", "xlsm", "ods",
-    "csv", "tsv", "pptx", "odp",
+    "pdf", "png", "docx", "dotx", "odt", "rtf", "txt", "html", "md", "xml", "xlsx", "pptx",
 ];
 
 /// A direction override or an invisible character: `x\u{202E}fdp.exe` shows as `xexe.pdf`.
@@ -448,9 +448,12 @@ async fn export(
     if body.len() as u64 > ds.max_document_mb << 20 {
         return Err(SessErr::TooLarge.into());
     }
-    let (d, n) = (ds.clone(), name.clone());
+    if !crate::ooxml::check_export(&body, &ext, ds.max_document_mb << 20) {
+        return Err(SessErr::BadDocument(format!("the body is not a .{ext} file")).into());
+    }
+    let (d, n, e) = (ds.clone(), name.clone(), ext.clone());
     let sha = blk(move || {
-        crate::history::need(&d, &rec, "export", "xdfu", d.export_allowed(&rec))?;
+        crate::history::need(&d, &rec, "export", "xdfu", d.export_allowed(&rec, &body, &e))?;
         let sha = d.put_export(&sid, &body)?;
         d.audit(
             "export",
@@ -464,13 +467,14 @@ async fn export(
     json_ok(json!({"url": format!("/ds/exports/{}/{}?t={t}", sha.0, pct(&name)), "fileType": ext}))
 }
 
-/// `GET /ds/exports/{sid}/{name}?t=<export token>` (the name in the path is for show; the token's counts): the session's newest export, as an attachment under its name. No session token: the link
+/// `GET /ds/exports/{sid}/{name}?t=<export token>`: the session's newest export, as an attachment under its name. The path's name must
+/// be the token's (gate review D1: an app that names the download from the URL would otherwise save `update.apk`). No session token: the link
 /// is what the host page opens or its app or back end downloads, so it carries its own, purpose-bound and short-lived token. A script of
 /// another origin cannot read it (the public listener refuses cross-origin requests); a navigation, an app or a server can.
 async fn exported(
     State(ds): Ds,
     cl: Cl,
-    Path((sid, _name)): Path<(String, String)>,
+    Path((sid, path_name)): Path<(String, String)>,
     req: Request,
 ) -> Res {
     let cl = client(cl);
@@ -479,7 +483,7 @@ async fn exported(
     let (tsid, sha, name) = ds
         .export_claims(&t, now())
         .ok_or_else(|| no("bad export token"))?;
-    if tsid != sid {
+    if tsid != sid || path_name != name {
         return Err(not_found());
     }
     let b = blk(move || ds.read_export(&sid, &sha))

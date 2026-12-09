@@ -131,6 +131,12 @@ An adversarial review of the export routes, the wrapper and `api.js`.
   - (4) An export with the same file type as the session (a docx copy in a docx session) goes through `/save` and becomes a new
     version, with every save check intact.
   - (5) xdfu checks the stored document, not the uploaded export bytes. The exporter already holds that working copy.
+    **Fixed 2026-12-09 (gate review D3, branch `p6-dsfix`):** with xdfu on, a docx/xlsx/pptx export body is checked itself, and a
+    recovery copy newer than the last version is checked as well. Left: a pdf, picture or text export of edits newer than the last
+    autosave (no pdf tool in the server).
+- **Phase 6 gate review (2026-12-03), fixed 2026-12-09 (branch `p6-dsfix`):** D1, an export link is served only under the name its
+  token was minted for; D2, `EXPORT_EXTS` holds only the types the editors hand over (no `docm`, `dotm`, `xlsm`, `htm`, nor the types
+  Sheets and Slides download in the browser themselves) and the body must be of its type (`ooxml::check_export`).
 - **Holding:**
   - The token cannot be replayed for another session or file, or used for another purpose (purpose, sid and digest bound;
     HMAC-SHA256).
