@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Wed, 9 Dec 2026 12:00:00 +0500
+Subject: [PATCH] pdfcraft: serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650)
+
+RUSTSEC-2026-0649 and RUSTSEC-2026-0650: serde_json below 1.0.157 is affected; fixed in 1.0.157 (same dependency set). Cargo.lock only.
+---
+ Cargo.lock | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 9c38f875..d6dac9a1 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5735,9 +5735,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "serde_json"
+-version = "1.0.151"
++version = "1.0.157"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
++checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+ dependencies = [
+  "itoa",
+  "memchr",
