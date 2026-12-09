@@ -31,12 +31,16 @@ impl Xdfu {
 }
 
 impl Docserver {
-    /// Whether the editor's own exports (PDF, picture, another format) may leave the server: always with xdfu off; with it on only when
-    /// the session's newest version is known to carry no grif, since an export cannot be stamped here.
-    pub(crate) fn export_allowed(&self, rec: &SessionRecord) -> bool {
+    /// Whether an export `body` (`ext`, the editor's PDF, picture or another format, or a history copy) may leave the server: always
+    /// with xdfu off; with it on only when the session's newest version, a newer recovery copy and, for docx/dotx/xlsx/pptx, the body
+    /// itself carry no grif, since an export cannot be stamped here. Gate review D3: the body check catches a grif typed and not saved.
+    /// `shortcut: a pdf, picture or text export of edits newer than the last autosave cannot be checked; upgrade when the docserver
+    /// calls pdf-cli.`
+    pub(crate) fn export_allowed(&self, rec: &SessionRecord, body: &[u8], ext: &str) -> bool {
         if self.xdfu.is_none() {
             return true;
         }
+        let clean = |b: &[u8], t: &str| matches!(grif_in_ooxml(b, t), Ok(None));
         let Some(b) = rec
             .versions
             .last()
@@ -44,7 +48,16 @@ impl Docserver {
         else {
             return false;
         };
-        matches!(grif_in_ooxml(&b, &rec.file_type), Ok(None))
+        let body_ok = match ext {
+            "docx" | "dotx" => clean(body, "docx"),
+            "xlsx" | "pptx" => clean(body, ext),
+            _ => true,
+        };
+        body_ok
+            && clean(&b, &rec.file_type)
+            && self
+                .autosave_to_promote(rec)
+                .is_none_or(|a| clean(&a, &rec.file_type))
     }
 
     /// `bytes` as a copy for `client` (a network address) of the session `rec`: unchanged unless xdfu is on and the document has the

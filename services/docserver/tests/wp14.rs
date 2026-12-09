@@ -416,29 +416,44 @@ fn a_wrong_key_or_a_mixed_data_folder_stops_the_start() {
 }
 
 /// WP17 mobile embed: an export cannot be stamped, so with xdfu on it is refused for a document with the grif (or one that cannot be
-/// checked) and allowed for one without.
+/// checked) and allowed for one without. Gate review D3: the export body (docx/xlsx/pptx) and a newer recovery copy are checked too.
 #[tokio::test]
 async fn with_xdfu_on_an_export_of_a_grif_document_is_refused() {
     let d = dir("export");
     let ds = on(&d, true);
     let r = ds.routes::<()>();
-    let post = |sid: &str, tok: &str| {
+    let post_as = |sid: &str, tok: &str, name: &str, body: Vec<u8>| {
         let mut req = Request::builder()
             .method("POST")
-            .uri(format!("/ds/session/{sid}/export/a.pdf"))
+            .uri(format!("/ds/session/{sid}/export/{name}"))
             .header("authorization", format!("Bearer {tok}"))
-            .body(Body::from("%PDF"))
+            .body(Body::from(body))
             .unwrap();
         req.extensions_mut()
             .insert(ConnectInfo("127.0.0.1:4000".parse::<SocketAddr>().unwrap()));
         let r = r.clone();
         async move { r.oneshot(req).await.unwrap().status() }
     };
+    let post = |sid: &str, tok: &str| post_as(sid, tok, "a.pdf", b"%PDF-1.7".to_vec());
     let (sid, tok) = session(&ds, &r, "k1", &docx("Х.Д.Ф.У. buyruq")).await;
     assert_eq!(post(&sid, &tok).await, StatusCode::FORBIDDEN);
     let (sid, tok) = session(&ds, &r, "k2", b"not a package").await;
     assert_eq!(post(&sid, &tok).await, StatusCode::FORBIDDEN);
     let (sid, tok) = session(&ds, &r, "k3", &docx("ordinary text")).await;
     assert_eq!(post(&sid, &tok).await, StatusCode::OK);
+
+    // gate review D3: the stored version has no grif, the export body does (typed, not saved yet): an OOXML body is checked itself
+    let grif = docx("Х.Д.Ф.У. buyruq");
+    assert_eq!(
+        post_as(&sid, &tok, "a.docx", grif.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_as(&sid, &tok, "a.docx", docx("still ordinary")).await,
+        StatusCode::OK
+    );
+    // a pdf cannot be checked itself; a newer recovery copy with the grif refuses it
+    ds.put_autosave(&sid, &grif, now()).unwrap();
+    assert_eq!(post(&sid, &tok).await, StatusCode::FORBIDDEN);
     let _ = std::fs::remove_dir_all(d);
 }

@@ -66,6 +66,36 @@ pub fn check(bytes: &[u8], file_type: &str, max_bytes: u64) -> Result<(), DocErr
     Ok(())
 }
 
+/// The body of an export is what its extension says (gate review D2): a link from this server must not hand out other bytes under a
+/// document's name. `ext` is one of `api::EXPORT_EXTS`; the text types must be UTF-8 without NUL.
+pub fn check_export(bytes: &[u8], ext: &str, max_bytes: u64) -> bool {
+    match ext {
+        "pdf" | "docx" | "xlsx" | "pptx" => check(bytes, ext, max_bytes).is_ok(),
+        "dotx" => check(bytes, "docx", max_bytes).is_ok(),
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "rtf" => bytes.starts_with(b"{\\rtf"),
+        "odt" => {
+            let mime = zip::ZipArchive::new(Cursor::new(bytes))
+                .ok()
+                .and_then(|mut z| {
+                    let mut s = String::new();
+                    std::io::Read::read_to_string(
+                        &mut std::io::Read::take(z.by_name("mimetype").ok()?, 64),
+                        &mut s,
+                    )
+                    .ok()?;
+                    Some(s)
+                });
+            bytes.len() as u64 <= max_bytes
+                && mime.is_some_and(|m| m == "application/vnd.oasis.opendocument.text")
+        }
+        "txt" | "md" | "html" | "xml" => {
+            std::str::from_utf8(bytes).is_ok_and(|s| !s.contains('\0'))
+        }
+        _ => false,
+    }
+}
+
 /// Generator names that stand for "nobody": what the host's server-side blank-file makers write as `dc:creator`.
 const GENERATORS: [&str; 3] = ["python-docx", "openpyxl", "python-pptx"];
 
@@ -173,6 +203,47 @@ pub(crate) mod tests {
         ));
         assert_eq!(check(b"%PDF-1.7 x", "pdf", 1 << 20), Ok(()));
         assert!(matches!(check(&docx, "pdf", 1 << 20), Err(DocErr::Bad(_))));
+    }
+
+    /// Gate review D2: an export's body must be of its named type.
+    #[test]
+    fn an_export_body_is_of_its_named_type() {
+        let docx = package(&[("[Content_Types].xml", b"x"), ("word/document.xml", b"x")]);
+        let xlsx = package(&[("[Content_Types].xml", b"x"), ("xl/workbook.xml", b"x")]);
+        let odt = package(&[("mimetype", b"application/vnd.oasis.opendocument.text")]);
+        let ods = package(&[(
+            "mimetype",
+            b"application/vnd.oasis.opendocument.spreadsheet",
+        )]);
+        let m = 1 << 20;
+        for (b, ext) in [
+            (&b"%PDF-1.7 x"[..], "pdf"),
+            (&docx, "docx"),
+            (&docx, "dotx"),
+            (&xlsx, "xlsx"),
+            (b"\x89PNG\r\n\x1a\nrest", "png"),
+            (b"{\\rtf1 x}", "rtf"),
+            (&odt, "odt"),
+            ("Ҳошия\r\n".as_bytes(), "txt"),
+            (b"<html></html>", "html"),
+        ] {
+            assert!(check_export(b, ext, m), "{ext}");
+        }
+        for (b, ext) in [
+            (&b"MZ\x90\x00"[..], "pdf"),
+            (&docx, "xlsx"),
+            (&xlsx, "docx"),
+            (&docx, "png"),
+            (b"MZ", "rtf"),
+            (&ods, "odt"),
+            (&docx, "odt"),
+            (b"MZ\x90\x00\x03", "txt"),
+            (b"\xff\xfe<\x00", "html"),
+            (b"%PDF-1.7", "exe"),
+        ] {
+            assert!(!check_export(b, ext, m), "{ext}");
+        }
+        assert!(!check_export(&odt, "odt", 10));
     }
 
     #[test]

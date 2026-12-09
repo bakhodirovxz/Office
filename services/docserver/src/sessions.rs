@@ -648,7 +648,7 @@ impl Docserver {
 
     /// The bytes of `autosave.bin` when they should become a version at close: an edit session, stored after the last version,
     /// different from it, intact (its digest) and a sound document of the session's type (the checks of a save body).
-    fn autosave_to_promote(&self, rec: &SessionRecord) -> Option<Vec<u8>> {
+    pub(crate) fn autosave_to_promote(&self, rec: &SessionRecord) -> Option<Vec<u8>> {
         let a = rec.autosave.as_ref()?;
         let last = rec.versions.last()?;
         if !rec.perms.edit || a.after != rec.versions.len() as u64 || a.sha256 == last.sha256 {
