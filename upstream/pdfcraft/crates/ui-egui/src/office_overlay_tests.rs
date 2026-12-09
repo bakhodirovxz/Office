@@ -128,16 +128,14 @@ fn web_theme_param_keeps_own_on_garbage() {
 
 #[test]
 fn a_small_window_closes_the_panels_for_the_session_only() {
-    let mut app = crate::PdfCraftApp::default();
-    app.left_open = true;
-    app.right = Some(crate::RightPanel::Comments);
+    let mut app = crate::PdfCraftApp { left_open: true, right: Some(crate::RightPanel::Comments), ..Default::default() };
     app.close_panels_for_small_window();
     assert!(!app.left_open && app.right.is_none() && app.right_panel_closed);
     let mut restored = crate::PdfCraftApp::default();
     restored.restore(&app.persist());
     assert!(restored.left_open, "the saved layout keeps the Tools panel");
     assert_eq!(restored.right, Some(crate::RightPanel::Comments));
-    assert_eq!(restored.right_panel_closed, false);
+    assert!(!restored.right_panel_closed);
     // A panel the user opened afterwards is saved as it is.
     app.right = Some(crate::RightPanel::Bookmarks);
     let mut again = crate::PdfCraftApp::default();

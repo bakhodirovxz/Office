@@ -84,26 +84,24 @@ index 44a2f134..c8a580cd 100644
          chrome::tab_strip(self, ui);
          chrome::mode_bar(self, ui);
 diff --git a/crates/ui-egui/src/office_overlay_tests.rs b/crates/ui-egui/src/office_overlay_tests.rs
-index 26a78c90..1134278a 100644
+index 26a78c90..0a6c239e 100644
 --- a/crates/ui-egui/src/office_overlay_tests.rs
 +++ b/crates/ui-egui/src/office_overlay_tests.rs
-@@ -125,3 +125,22 @@ fn web_theme_param_keeps_own_on_garbage() {
+@@ -125,3 +125,20 @@ fn web_theme_param_keeps_own_on_garbage() {
      assert_eq!(o::theme_at_start(Light, Some("bogus")), Light);
      assert_eq!(o::theme_at_start(Light, Some("dark")), Dark);
  }
 +
 +#[test]
 +fn a_small_window_closes_the_panels_for_the_session_only() {
-+    let mut app = crate::PdfCraftApp::default();
-+    app.left_open = true;
-+    app.right = Some(crate::RightPanel::Comments);
++    let mut app = crate::PdfCraftApp { left_open: true, right: Some(crate::RightPanel::Comments), ..Default::default() };
 +    app.close_panels_for_small_window();
 +    assert!(!app.left_open && app.right.is_none() && app.right_panel_closed);
 +    let mut restored = crate::PdfCraftApp::default();
 +    restored.restore(&app.persist());
 +    assert!(restored.left_open, "the saved layout keeps the Tools panel");
 +    assert_eq!(restored.right, Some(crate::RightPanel::Comments));
-+    assert_eq!(restored.right_panel_closed, false);
++    assert!(!restored.right_panel_closed);
 +    // A panel the user opened afterwards is saved as it is.
 +    app.right = Some(crate::RightPanel::Bookmarks);
 +    let mut again = crate::PdfCraftApp::default();
