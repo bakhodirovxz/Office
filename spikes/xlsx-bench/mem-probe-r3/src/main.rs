@@ -155,6 +155,17 @@ fn census(wb: &gridcraft_model::Workbook) {
     println!("census: vertical-run members {vmem}; left over {} of which horizontal-chain members {hmem} in {hgroups} chains ({hgroups_long} of 8+), singles {single}", hmem + single);
     println!("census: own formulas {own} ({:.1} MiB text), distinct texts {}, duplicates {dup} ({:.1} MiB of their text)", mb(own_text_bytes), own_texts.len(), mb(dup_bytes));
     println!("census: cond formats {ncf} with {} distinct styles", cf_styles.len());
+    let mut shifted_keys: HashSet<(usize, i64, i64)> = HashSet::new();
+    let mut nshift = 0usize;
+    for sh in &wb.sheets {
+        for (_, cell) in sh.cells.iter() {
+            if let Some((b, dr, dc)) = cell.formula.as_ref().and_then(|f| f.template()).filter(|(_, dr, dc)| *dr != 0 || *dc != 0) {
+                nshift += 1;
+                shifted_keys.insert((Arc::as_ptr(b) as usize, dr, dc));
+            }
+        }
+    }
+    println!("census: shifted copies {nshift}, distinct (tree, offset) {}", shifted_keys.len());
 }
 
 fn main() {
