@@ -23,7 +23,9 @@
 //! - `gridcraft:saved` (from the parent): `{ ok }`, the answer to one `gridcraft:save`, in order.
 //!   `ok: false` marks the workbook unsaved again.
 //! - `gridcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
-//! - `gridcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file.
+//! - `gridcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file. Every `gridcraft:open` gets
+//!   exactly one `opened` or `failed`: one without bytes fails, and one a newer open overtakes before it is shown fails with
+//!   `{ error: "replaced by a newer open", name }`.
 //!
 //! Only the parent window on the page's own origin is heard or answered. In host mode the page
 //! starts with an empty workbook instead of a sample, and the parent guards leaving the page.
@@ -353,11 +355,26 @@ impl Bridge {
             match string(&data, "type").as_deref() {
                 Some("gridcraft:open") => {
                     let name = string(&data, "name").filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Book.xlsx".to_string());
-                    let Some(bytes) = bytes(&data) else { return };
+                    let Some(bytes) = bytes(&data) else {
+                        bridge.send(&[
+                            ("type", "gridcraft:failed".into()),
+                            ("error", "the open message has no bytes".into()),
+                            ("name", name.as_str().into()),
+                        ]);
+                        return;
+                    };
                     bridge.read_only.set(flag(&data, "readOnly", false));
                     bridge.can_download.set(flag(&data, "canDownload", true));
                     bridge.can_print.set(flag(&data, "canPrint", true));
-                    *bridge.to_open.borrow_mut() = Some((name, bytes));
+                    let replaced = bridge.to_open.borrow_mut().replace((name, bytes));
+                    // Every open gets one answer: one overtaken before the next frame showed it is answered now.
+                    if let Some((old, _)) = replaced {
+                        bridge.send(&[
+                            ("type", "gridcraft:failed".into()),
+                            ("error", "replaced by a newer open".into()),
+                            ("name", old.as_str().into()),
+                        ]);
+                    }
                 }
                 Some("gridcraft:requestSave") => bridge.save_requested.set(true),
                 Some("gridcraft:saved") => bridge.acks.borrow_mut().push(flag(&data, "ok", false)),
