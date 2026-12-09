@@ -202,7 +202,7 @@ impl Bridge {
         app.session.read_only = self.read_only.get();
         if let Some((name, bytes)) = self.to_open.borrow_mut().take() {
             app.read_only_notice = app.ui.language.tr(READ_ONLY).to_string();
-            self.open(app, name, &bytes);
+            self.open(app, name, bytes);
         }
         if self.save_requested.replace(false) && !self.read_only.get() {
             let name = xlsx_name(&self.name.borrow());
@@ -308,10 +308,13 @@ impl Bridge {
     }
 
     /// The opened file replaces every workbook shown.
-    fn open(&self, app: &mut SheetApp, name: String, bytes: &[u8]) {
+    fn open(&self, app: &mut SheetApp, name: String, bytes: Vec<u8>) {
         let before = app.session.documents().len();
-        let b64 = gridcraft_engine::io::base64_encode(bytes);
-        if let Err(e) = app.run("file.open", json!({"name": &name, "base64": b64})) {
+        // Handed over as they are, freed once read: as base64 a large file was held three times while it opened.
+        app.session.staged_file = Some(bytes);
+        let opened = app.run("file.open", json!({"name": &name, "staged": true}));
+        app.session.staged_file = None;
+        if let Err(e) = opened {
             return self.post_failed(&e);
         }
         let shown = app.session.active_index();
