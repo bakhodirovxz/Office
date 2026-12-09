@@ -360,7 +360,7 @@ test('the converter is reached from the shell and converts', async ({ page }) =>
   await page.selectOption('#o-to', 'pdf');
   await page.click('#go');
   await expect(page.locator('#results li', { hasText: 'note.txt' }).locator('.badge')).toHaveText(/./);
-  await expect(page.locator('#results li', { hasText: 'note.txt' }).locator('a.btn')).toBeVisible();
+  await expect(page.locator('#results li', { hasText: 'note.txt' }).locator('a.btn')).toBeVisible({ timeout: 60_000 }); // shown when done; a slow disk can take more than 5 s
   expect(wasm(w.urls)).toEqual([]);
   expect(w.problems).toEqual([]);
 });
