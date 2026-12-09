@@ -14,6 +14,31 @@ fn v(s: &Session, a: &str) -> Value {
 }
 
 #[test]
+fn a_staged_file_opens_without_base64_and_stays_out_of_the_journal() {
+    let mut src = s();
+    src.execute("cell.set", json!({"cell": "B2", "input": "=1+41"})).unwrap();
+    let bytes = src.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let bytes = crate::io::base64_decode(bytes["base64"].as_str().unwrap()).unwrap();
+
+    let mut a = Session::new();
+    a.execute("file.open", json!({"name": "a.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    let mut b = Session::new();
+    b.staged_file = Some(bytes);
+    b.execute("file.open", json!({"name": "a.xlsx", "staged": true})).unwrap();
+    assert!(b.staged_file.is_none(), "the bytes are taken");
+    assert_eq!(v(&b, "B2"), Value::Number(42.0));
+    assert_eq!(a.doc().unwrap().wb, b.doc().unwrap().wb);
+    // The journal keeps no copy of the file.
+    assert!(a.journal.iter().chain(&b.journal).all(|(id, p)| id != "file.open" || p.get("base64").is_none()));
+
+    // A file that can't be read gives its bytes back.
+    let mut c = Session::new();
+    c.staged_file = Some(b"PK damaged".to_vec());
+    assert!(c.execute("file.open", json!({"name": "x.xlsx", "staged": true})).is_err());
+    assert_eq!(c.staged_file.as_deref(), Some(&b"PK damaged"[..]));
+}
+
+#[test]
 fn entering_empty_cells_preserves_whole_sheet_formatting() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "existing"})).unwrap();
@@ -2564,7 +2589,7 @@ fn xls_import_keeps_formulas_and_never_saves_back_to_xls() {
 fn malformed_xlsb_keeps_the_current_workbook() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "Keep me"})).unwrap();
-    assert!(s.execute("file.open", json!({"name": "bad.xlsb", "base64": crate::io::base64_encode(b"not a workbook")})).is_err());
+    assert!(s.execute("file.open", json!({"name": "bad.xlsb", "base64": crate::io::base64_encode(b"PK damaged")})).is_err());
     assert_eq!(s.documents().len(), 1);
     assert_eq!(v(&s, "A1"), Value::from("Keep me"));
     assert!(s.doc().unwrap().is_dirty());

@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bakhodirovxz <bohodirovasadbek1@gmail.com>
+Date: Mon, 7 Dec 2026 23:11:50 +0500
+Subject: [PATCH 37/89] engine, ui-egui: open a file's bytes without base64
+
+An app that already holds a file's bytes (a file dropped on the window,
+picked in the browser, or sent by a web page) opened it with
+`file.open {name, base64}`: the bytes were encoded (4/3 the size),
+decoded again, and the base64 text was also kept in the command journal
+for the life of the session. A 93 MB workbook held 93 + 124 + 93 MB of
+buffers while it opened, and 124 MB after.
+
+`Session::staged_file` takes the bytes, and `file.open {name, staged:
+true}` takes them from there (and puts them back when the file can't be
+read, for the password dialog). The app's dropped-file path uses it.
+The journal never keeps a `file.open` base64 payload.
+---
+ crates/engine/src/cmd/file.rs | 17 +++++++++++++++--
+ crates/engine/src/lib.rs      | 10 ++++++++++
+ crates/engine/src/tests.rs    | 27 ++++++++++++++++++++++++++-
+ crates/ui-egui/src/lib.rs     |  8 ++++++--
+ 4 files changed, 57 insertions(+), 5 deletions(-)
+
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index 393a4395..149b4e3b 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -8,7 +8,7 @@ use crate::DocState;
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
+         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
+-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
++        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64} | {name, staged: true} (the bytes in `Session::staged_file`), plus {password} for a password-protected workbook and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
+         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension)", has_doc, save),
+         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet)", has_doc, save_as),
+         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64}", has_doc, save_bytes),
+@@ -42,8 +42,12 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
+ }
+ 
+ fn open(s: &mut Session, p: &Json) -> Result<Json> {
++    let staged = bool_param(p, "staged") == Some(true);
+     let (name, bytes) = if let Some(b) = str_param(p, "base64") {
+         (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
++    } else if staged {
++        let bytes = s.staged_file.take().ok_or_else(|| bad("file.open", "no staged file"))?;
++        (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), bytes)
+     } else if let Some(path) = str_param(p, "path") {
+         // Already open? Switch to it.
+         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
+@@ -67,7 +71,16 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
+         }
+         _ => {
+             let csv_as_text = bool_param(p, "csvAsText").unwrap_or(false);
+-            let opened = crate::io::open_bytes_calculated_in(&name, &bytes, str_param(p, "password"), csv_as_text, s.prefs.num_locale)?;
++            let opened = match crate::io::open_bytes_calculated_in(&name, &bytes, str_param(p, "password"), csv_as_text, s.prefs.num_locale) {
++                Ok(o) => o,
++                Err(e) => {
++                    // Staged bytes go back, for the caller to ask for a password or show the error.
++                    if staged {
++                        s.staged_file = Some(bytes);
++                    }
++                    return Err(e);
++                }
++            };
+             // The file's bytes are not needed past reading: freed before the first
+             // recalculation, which is where opening needs the most memory.
+             drop(bytes);
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+index bbfa4f80..8b19d04a 100644
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -257,6 +257,10 @@ pub struct Session {
+     pub mode: Mode,
+     /// Commands run so far, without their passwords ([`cmd::journal_params`]).
+     pub journal: Vec<(String, Json)>,
++    /// A file's bytes for the next `file.open {name, staged: true}`, which takes them: an app that
++    /// already holds the bytes (a file dropped or sent by a web page) hands them over without
++    /// encoding them as base64 (a 93 MB workbook held 93 + 124 + 93 MB while it opened).
++    pub staged_file: Option<Vec<u8>>,
+     pub ui_requests: Vec<UiRequest>,
+     /// Format painter source style (sticky when double-clicked).
+     pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
+@@ -365,6 +369,12 @@ impl Session {
+             if self.journal.len() > 10_000 {
+                 self.journal.drain(..5_000);
+             }
++            // A whole file as base64 is not kept in the journal (it was, for the session's life).
++            if id == "file.open"
++                && let Some(o) = self.journal.last_mut().and_then(|(_, p)| p.as_object_mut())
++            {
++                o.remove("base64");
++            }
+         }
+         if spec.undoable
+             && let Some((uid, wb, sel)) = before
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index bbbd58f6..16a8b45b 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -13,6 +13,31 @@ fn v(s: &Session, a: &str) -> Value {
+     s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a).unwrap())
+ }
+ 
++#[test]
++fn a_staged_file_opens_without_base64_and_stays_out_of_the_journal() {
++    let mut src = s();
++    src.execute("cell.set", json!({"cell": "B2", "input": "=1+41"})).unwrap();
++    let bytes = src.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
++    let bytes = crate::io::base64_decode(bytes["base64"].as_str().unwrap()).unwrap();
++
++    let mut a = Session::new();
++    a.execute("file.open", json!({"name": "a.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
++    let mut b = Session::new();
++    b.staged_file = Some(bytes);
++    b.execute("file.open", json!({"name": "a.xlsx", "staged": true})).unwrap();
++    assert!(b.staged_file.is_none(), "the bytes are taken");
++    assert_eq!(v(&b, "B2"), Value::Number(42.0));
++    assert_eq!(a.doc().unwrap().wb, b.doc().unwrap().wb);
++    // The journal keeps no copy of the file.
++    assert!(a.journal.iter().chain(&b.journal).all(|(id, p)| id != "file.open" || p.get("base64").is_none()));
++
++    // A file that can't be read gives its bytes back.
++    let mut c = Session::new();
++    c.staged_file = Some(b"PK damaged".to_vec());
++    assert!(c.execute("file.open", json!({"name": "x.xlsx", "staged": true})).is_err());
++    assert_eq!(c.staged_file.as_deref(), Some(&b"PK damaged"[..]));
++}
++
+ #[test]
+ fn entering_empty_cells_preserves_whole_sheet_formatting() {
+     let mut s = s();
+@@ -2564,7 +2589,7 @@ fn xls_import_keeps_formulas_and_never_saves_back_to_xls() {
+ fn malformed_xlsb_keeps_the_current_workbook() {
+     let mut s = s();
+     s.execute("cell.set", json!({"cell": "A1", "input": "Keep me"})).unwrap();
+-    assert!(s.execute("file.open", json!({"name": "bad.xlsb", "base64": crate::io::base64_encode(b"not a workbook")})).is_err());
++    assert!(s.execute("file.open", json!({"name": "bad.xlsb", "base64": crate::io::base64_encode(b"PK damaged")})).is_err());
+     assert_eq!(s.documents().len(), 1);
+     assert_eq!(v(&s, "A1"), Value::from("Keep me"));
+     assert!(s.doc().unwrap().is_dirty());
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index f549aec2..60b6b42d 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -1102,8 +1102,11 @@ impl SheetApp {
+             .map(|i| std::mem::take(&mut *i.lock().unwrap_or_else(std::sync::PoisonError::into_inner)))
+             .unwrap_or_default();
+         for (name, bytes) in arrived {
+-            let b64 = gridcraft_engine::io::base64_encode(&bytes);
+-            match self.run("file.open", json!({"name": &name, "base64": &b64})) {
++            // Handed over as they are: as base64 a large file was held three times while it opened.
++            self.session.staged_file = Some(bytes);
++            let opened = self.run("file.open", json!({"name": &name, "staged": true}));
++            let bytes = self.session.staged_file.take();
++            match opened {
+                 // A file picked from File › Open (web) arrives here: show it, not the Backstage.
+                 Ok(r) => {
+                     self.backstage = None;
+@@ -1111,6 +1114,7 @@ impl SheetApp {
+                 }
+                 Err(e) if e.contains(gridcraft_engine::io::PASSWORD_REQUIRED) => {
+                     self.backstage = None;
++                    let b64 = gridcraft_engine::io::base64_encode(&bytes.unwrap_or_default());
+                     self.open_dialog("openPassword", json!({"name": name, "base64": b64}));
+                 }
+                 Err(e) => self.message = Some(("GridCraft".into(), clean_error(&e))),

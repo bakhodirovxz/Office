@@ -8,7 +8,7 @@ use crate::DocState;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
+        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64} | {name, staged: true} (the bytes in `Session::staged_file`), plus {password} for a password-protected workbook and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension)", has_doc, save),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet)", has_doc, save_as),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64}", has_doc, save_bytes),
@@ -42,8 +42,12 @@ fn new_workbook(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 fn open(s: &mut Session, p: &Json) -> Result<Json> {
+    let staged = bool_param(p, "staged") == Some(true);
     let (name, bytes) = if let Some(b) = str_param(p, "base64") {
         (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), crate::io::base64_decode(b).ok_or_else(|| bad("file.open", "invalid base64"))?)
+    } else if staged {
+        let bytes = s.staged_file.take().ok_or_else(|| bad("file.open", "no staged file"))?;
+        (str_param(p, "name").unwrap_or("Book.xlsx").to_string(), bytes)
     } else if let Some(path) = str_param(p, "path") {
         // Already open? Switch to it.
         if let Some(i) = s.documents().iter().position(|d| d.path.as_deref() == Some(path)) {
@@ -67,7 +71,16 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         }
         _ => {
             let csv_as_text = bool_param(p, "csvAsText").unwrap_or(false);
-            let opened = crate::io::open_bytes_calculated_in(&name, &bytes, str_param(p, "password"), csv_as_text, s.prefs.num_locale)?;
+            let opened = match crate::io::open_bytes_calculated_in(&name, &bytes, str_param(p, "password"), csv_as_text, s.prefs.num_locale) {
+                Ok(o) => o,
+                Err(e) => {
+                    // Staged bytes go back, for the caller to ask for a password or show the error.
+                    if staged {
+                        s.staged_file = Some(bytes);
+                    }
+                    return Err(e);
+                }
+            };
             // The file's bytes are not needed past reading: freed before the first
             // recalculation, which is where opening needs the most memory.
             drop(bytes);
