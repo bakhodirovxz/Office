@@ -527,6 +527,9 @@ pub struct PdfCraftApp {
     /// The user closed the right panel, so opening a document leaves it closed instead of
     /// showing its comments or bookmarks (#1590). Remembered across restarts.
     pub right_panel_closed: bool,
+    /// The panel state a small window closed for this session (`close_panels_for_small_window`); `persist` saves it, not the closed state,
+    /// so a short laptop window does not reset the desktop layout (pdfcraft/0134).
+    panels_before_auto_close: Option<(bool, Option<RightPanel>, bool)>,
     pub quick_tool: QuickTool,
     /// The tool to go back to when Space, held for a temporary Hand, is released.
     space_hand: Option<QuickTool>,
@@ -917,6 +920,7 @@ impl PdfCraftApp {
             right_before_read: None,
             comments_panel_closed: false,
             right_panel_closed: false,
+            panels_before_auto_close: None,
             quick_tool: QuickTool::Select,
             space_hand: None,
             comment_prefs: Default::default(),
@@ -2251,13 +2255,33 @@ impl PdfCraftApp {
         }
     }
 
+    /// Close both side panels for this session only: `persist` keeps what was open before, for each part the user has not changed since.
+    pub(crate) fn close_panels_for_small_window(&mut self) {
+        self.panels_before_auto_close = Some((self.left_open, self.right, self.right_panel_closed));
+        self.left_open = false;
+        self.right = None;
+        self.right_panel_closed = true;
+    }
+
     /// Serialize the user's persistent state (recent files, theme). Local only.
     pub fn persist(&self) -> String {
+        let (mut left_open, mut right, mut right_closed) = (self.left_open, self.right, self.right_panel_closed);
+        if let Some((l, r, c)) = &self.panels_before_auto_close {
+            if !left_open {
+                left_open = *l;
+            }
+            if right.is_none() {
+                right = *r;
+            }
+            if right_closed {
+                right_closed = *c;
+            }
+        }
         let trusted: Vec<String> = self.session.trusted_certificates().iter().map(pdfcraft_engine::sign::x509::to_pem).collect();
         let mut v = serde_json::json!({
             "docking": self.docking,
-            "docking_left_open": self.left_open,
-            "docking_right": self.right,
+            "docking_left_open": left_open,
+            "docking_right": right,
             "recent": self.recent,
             "reopen_last_session": self.reopen_last_session,
             // Kept only while the preference is on.
@@ -2312,7 +2336,7 @@ impl PdfCraftApp {
             "combine_view": self.combine_view.as_str(),
             "combine_zoom": self.combine_zoom,
             "comments_panel_closed": self.comments_panel_closed,
-            "right_panel_closed": self.right_panel_closed,
+            "right_panel_closed": right_closed,
         });
         // Set apart: one more key inside the macro above passes serde_json's recursion limit.
         v["redact_prefs"] = self.redact_defaults.to_json();
@@ -3181,9 +3205,7 @@ impl eframe::App for PdfCraftApp {
         let short = ctx.content_rect().height() < 480.0;
         if (office_overlay::narrow(&ctx) || short) && !ctx.data(|d| d.get_temp::<bool>(narrow_seen).unwrap_or(false)) {
             ctx.data_mut(|d| d.insert_temp(narrow_seen, true));
-            self.left_open = false;
-            self.right = None;
-            self.right_panel_closed = true;
+            self.close_panels_for_small_window();
         }
         chrome::tab_strip(self, ui);
         chrome::mode_bar(self, ui);
