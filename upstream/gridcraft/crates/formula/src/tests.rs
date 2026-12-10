@@ -13,6 +13,41 @@ fn quoted_sheet_qualified_name_keeps_quotes() {
 }
 
 #[test]
+fn linked_workbook_references_round_trip() {
+    // As Excel writes them in files: `[n]` is the link's position in the workbook's external references.
+    for f in [
+        "[1]Sheet1!A1",
+        "'[2]My sheet'!B2:C9",
+        "[1]!Total",
+        "[1]Sheet1!Total",
+        "SUM([1]Sheet1!$A$1:$B$5)+'[2]My sheet'!C3",
+        "IF([1]Лист1!A1>0,[1]Лист1!A:A,[2]Sheet1!3:3)",
+        "'[1]2019'!A1",
+        "'[1]A1'!B2",
+        "'[1]It''s'!B2",
+        "SUM([1]Sheet1:Sheet3!A1)",
+        "SUM('[1]Jan 1:Mar'!A1)",
+        "Table1[Col]+[1]Sheet1!A1",
+    ] {
+        assert_eq!(rt(f), f);
+    }
+    let book = |f: &str| match parse(f).unwrap() {
+        Expr::Ref(r) => r.sheet,
+        other => panic!("{f}: {other:?}"),
+    };
+    assert_eq!(book("[1]Sheet1!A1"), SheetSel::Named("[1]Sheet1".into()));
+    assert_eq!(book("[1]Sheet1:Sheet3!A1"), SheetSel::Span("[1]Sheet1".into(), "Sheet3".into()));
+    assert_eq!(parse("[1]!Total").unwrap(), Expr::Name("[1]!Total".into()));
+    assert_eq!(split_book("[12]Sheet1"), Some((12, "Sheet1")));
+    assert_eq!(split_book("[3]"), Some((3, "")));
+    assert_eq!(split_book("[x]Sheet1"), None);
+    assert_eq!(split_book("Sheet1"), None);
+    // Not a link: structured references stay what they were.
+    assert!(matches!(parse("[1]*2").unwrap(), Expr::Binary(..)));
+    assert!(matches!(parse("Table1[1]").unwrap(), Expr::Struct(_)));
+}
+
+#[test]
 fn intersection_with_deleted_operand_reparses() {
     // Deleting the columns of an intersection operand prints `A1:B2 #REF!`; that text must parse back.
     assert_eq!(rt("A1:B2 #REF!"), "A1:B2 #REF!");
