@@ -112,6 +112,24 @@ or a GPO registry preference. `16.0` covers Office 2016, 2019, 2021 and Microsof
 
 SignPath Foundation offers free code signing for open-source projects. It is the chosen path for releases (2026-11-05): the CI workflow `.github/workflows/ms-addin.yml` and `docs/ms-addin/CODE-SIGNING-POLICY.md` are prepared; applying, MFA and the first release are the maintainer's steps (`docs/ms-addin/PLAN.md` section 12). Nothing has been sent to SignPath.
 
+## Troubleshooting: installed without an error, but the tab is not in Word
+
+Run `integrations/ms-office/diagnose.ps1` on that PC, **logged on as the user who does not see the add-in** (read-only; `-Fix`
+repairs only what Office itself changed). It checks, in this order of likelihood:
+
+1. **Office disabled it.** After a crash or a hang while the add-in was loaded (0.2.0 froze Word for minutes on large text-box
+   documents; fixed in 0.2.1), Office puts it under *Disabled Items* (`HKCU\Software\Microsoft\Office\<ver>\<App>\Resiliency\DisabledItems`)
+   or sets `LoadBehavior` to 2. A reinstall does not clear either. Word: File > Options > Add-ins > Manage: *Disabled Items* >
+   Go > select it > Enable (or COM Add-ins > tick it), or `diagnose.ps1 -Fix`. Seen on the dev PC on 2026-12-10.
+2. **Installed for another account.** The default MSI is per-user: an install run by an admin account (or "Run as") registers
+   the add-in for that account only. Install as the user, or deploy the per-machine MSI.
+3. **Policy:** "Block all unmanaged add-ins" without our ProgId in "List of managed add-ins" (see above), or all add-ins disabled.
+4. **AppLocker/WDAC** blocking the DLLs in the install folder (the release DLLs are unsigned, see Signing).
+5. **.NET Framework 4.x** missing, or the DLL carrying the internet mark (`Unblock-File`).
+
+For a fleet, the "List of managed add-ins" policy with value `1` prevents 1-3: Office then always loads the add-in and never
+disables it.
+
 ## Tested / not tested (2026-11-05)
 
 Tested on the dev PC: build, `wix msi validate`, per-user install, upgrade, uninstall, signing with the dev certificate.
