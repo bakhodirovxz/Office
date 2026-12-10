@@ -1408,3 +1408,60 @@ fn cleared_formatted_cells_stay_formatted_empty_cells() {
     assert_eq!(wb.sheet(0).unwrap().cells.style_only_len(), 640);
     assert_eq!(wb.sheet(0).unwrap().value(c("K1")), Value::Number(0.0));
 }
+
+/// `[n]Sheet!A1` reads the cached values of linked workbook n, as Excel does while that workbook is closed.
+#[test]
+fn linked_workbook_references_read_the_cache() {
+    use gridcraft_model::{LinkedBook, LinkedName, LinkedSheet};
+    let mut t = T::new();
+    let mut data = LinkedSheet { name: "My sheet".into(), ..Default::default() };
+    for (at, v) in [
+        ("A1", Value::Number(10.0)),
+        ("A2", Value::Number(5.0)),
+        ("B1", Value::Text("x".into())),
+        ("B2", Value::Bool(true)),
+        ("C1", Value::Error(CellError::Div0)),
+        ("D5", Value::Number(7.0)),
+    ] {
+        data.cells.insert(c(at), v);
+    }
+    let names = vec![
+        LinkedName { name: "Total".into(), sheet: None, formula: "'My sheet'!$A$1:$A$2".into() },
+        LinkedName { name: "Here".into(), sheet: Some(0), formula: "$D$5".into() },
+    ];
+    t.wb.linked = vec![LinkedBook::default(), LinkedBook { sheets: vec![data, LinkedSheet { name: "Empty".into(), ..Default::default() }], names }];
+    t.set("A1", "='[2]My sheet'!A1");
+    t.set("A2", "=SUM('[2]My sheet'!A1:A9,'[2]My sheet'!D:D)*2");
+    t.set("A3", "=A1+A2");
+    t.set("A4", "='[2]My sheet'!Z99");
+    t.set("A5", "=[2]Empty!A1&\"|\"&'[2]My sheet'!B1&'[2]My sheet'!B2");
+    t.set("A6", "='[2]My sheet'!C1");
+    t.set("A7", "=[2]Nope!A1");
+    t.set("A8", "=[3]Empty!A1+[1]Empty!A1");
+    t.set("A9", "=SUM([2]!Total)+'[2]My sheet'!Here");
+    t.set("A10", "=VLOOKUP(5,'[2]My sheet'!A1:B2,2,FALSE)");
+    t.set("A11", "=SUM('[2]My sheet:Empty'!A1)");
+    t.set("A12", "=[2]!Missing");
+    t.set("A13", "=COUNTA('[2]My sheet'!A:A)+ROWS('[2]My sheet'!A1:A3)");
+    let expect = |t: &T| {
+        assert_eq!(t.num("A1"), 10.0);
+        assert_eq!(t.num("A2"), 44.0);
+        assert_eq!(t.num("A3"), 54.0);
+        assert_eq!(t.get("A4"), Value::Number(0.0), "a cell the cache doesn't hold is blank");
+        assert_eq!(t.get("A5"), Value::Text("|xTRUE".into()));
+        assert_eq!(t.get("A6"), Value::Error(CellError::Div0));
+        assert_eq!(t.get("A7"), Value::Error(CellError::Ref), "unknown sheet");
+        assert_eq!(t.get("A8"), Value::Error(CellError::Ref), "unknown book");
+        assert_eq!(t.num("A9"), 22.0);
+        assert_eq!(t.get("A10"), Value::Bool(true));
+        assert_eq!(t.num("A11"), 10.0, "a span of the link's sheets");
+        assert_eq!(t.get("A12"), Value::Error(CellError::Ref), "unknown name");
+        assert_eq!(t.num("A13"), 5.0);
+    };
+    expect(&t);
+    t.calc.recalc_all(&mut t.wb);
+    expect(&t);
+    // A link has no precedents in this workbook: editing a cell doesn't disturb it, and the chain still follows A1.
+    t.set("A1", "='[2]My sheet'!A2");
+    assert_eq!((t.num("A1"), t.num("A3")), (5.0, 49.0));
+}

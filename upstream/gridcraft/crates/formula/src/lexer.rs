@@ -67,6 +67,32 @@ fn starts_range_end(c: Option<char>) -> bool {
     c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '$')
 }
 
+/// For `[n]Sheet!`, `[n]Sheet1:Sheet3!` or `[n]!` starting at `i` (the `[`): the position of the span's `:` and of the `!`.
+fn book_sheet_end(ch: &dyn Fn(usize) -> Option<char>, i: usize) -> Option<(Option<usize>, usize)> {
+    let mut j = i + 1;
+    while ch(j).is_some_and(|c| c.is_ascii_digit()) {
+        j += 1;
+    }
+    if j == i + 1 || ch(j) != Some(']') {
+        return None;
+    }
+    let word_end = |mut k: usize| {
+        while ch(k).is_some_and(is_word_char) {
+            k += 1;
+        }
+        k
+    };
+    let k = word_end(j + 1);
+    match ch(k) {
+        Some('!') => Some((None, k)),
+        Some(':') if k > j + 1 => {
+            let e = word_end(k + 1);
+            (e > k + 1 && ch(e) == Some('!')).then_some((Some(k), e))
+        }
+        _ => None,
+    }
+}
+
 /// Tokenizes formula text (without the leading `=`).
 pub fn tokenize(src: &str) -> Result<Vec<Token>, LexError> {
     tokenize_locale(src, crate::FormulaLocale::En)
@@ -171,6 +197,18 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 i += len;
             }
             '[' => {
+                // A linked workbook's sheet as files write it: `[1]Sheet1!`, `[1]Sheet1:Sheet3!`, or the book alone `[1]!`.
+                let after_table = out.last().is_some_and(|t: &Token| t.end == start && matches!(t.tok, Tok::Word(_)));
+                if !after_table && let Some((colon, bang)) = book_sheet_end(&ch, i) {
+                    let text = |a: usize, b: usize| -> String { chars.get(a..b).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default() };
+                    let tok = match colon {
+                        Some(k) => Tok::Sheet(text(i, k), Some(text(k + 1, bang))),
+                        None => Tok::Sheet(text(i, bang), None),
+                    };
+                    push(&mut out, tok, bang + 1);
+                    i = bang + 1;
+                    continue;
+                }
                 // Structured reference body: balanced brackets.
                 let mut depth = 0;
                 let mut j = i;

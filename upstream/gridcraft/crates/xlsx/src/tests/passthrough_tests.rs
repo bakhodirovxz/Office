@@ -358,6 +358,63 @@ fn printer_settings_and_page_setup_id_survive_save() {
     assert_eq!(out.parts.get(&target).unwrap(), &bin);
 }
 
+/// The cached values of each linked workbook are read (read-only) for `[n]` references, in `<externalReferences>` order;
+/// the parts are still written back as they were.
+#[test]
+fn linked_workbook_caches_are_read() {
+    use gridcraft_core::{CellError, CellRef, Value};
+    let (wb, _) = read_xlsx(&rich_package()).unwrap();
+    assert_eq!(wb.linked.len(), 1);
+    assert_eq!(wb.linked[0].sheets[0].name, "Sheet1");
+    assert_eq!(wb.linked[0].sheets[0].cells.get(&CellRef::new(0, 0)), Some(&Value::Number(7.0)));
+
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><externalReferences><externalReference r:id="rId2"/><externalReference r:id="rId3"/></externalReferences></workbook>"#
+    );
+    let dde = format!(r#"<?xml version="1.0"?><externalLink xmlns="{NS_MAIN}"><ddeLink ddeService="Excel" ddeTopic="x"/></externalLink>"#);
+    let link = format!(
+        r#"<?xml version="1.0"?><externalLink xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><externalBook r:id="rId1"><sheetNames><sheetName val="Jan"/><sheetName val="My sheet"/></sheetNames><definedNames><definedName name="Total" refersTo="='My sheet'!$A$1:$A$3"/><definedName name="Here" refersTo="=$B$1" sheetId="1"/></definedNames><sheetDataSet><sheetData sheetId="1" refreshError="1"><row r="1"><cell r="A1"><v>1.5</v></cell><cell r="B1" t="str"><v>x &amp; y</v></cell></row><row r="2"><cell r="A2" t="b"><v>1</v></cell><cell r="B2" t="e"><v>#N/A</v></cell><cell r="C2"/></row></sheetData><sheetData sheetId="9"><row r="1"><cell r="A1"><v>3</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>"#
+    );
+    let wb_rels = rels(&[
+        ("rId1", "worksheet", "worksheets/sheet1.xml"),
+        ("rId2", "externalLink", "externalLinks/externalLink1.xml"),
+        ("rId3", "externalLink", "externalLinks/externalLink2.xml"),
+    ]);
+    let sheet = format!(
+        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData><row r="1"><c r="A1"><f>'[2]My sheet'!A1+[2]!Total</f><v>3</v></c></row></sheetData></worksheet>"#
+    );
+    let bytes = make_zip(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ("xl/externalLinks/externalLink1.xml", dde.as_bytes()),
+        ("xl/externalLinks/externalLink2.xml", link.as_bytes()),
+    ]);
+    let (wb, rep) = read_xlsx(&bytes).unwrap();
+    assert_eq!(wb.linked.len(), 2, "{:?}", rep.warnings);
+    assert!(wb.linked[0].sheets.is_empty(), "a DDE link has no cache");
+    let book = &wb.linked[1];
+    assert_eq!(book.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Jan", "My sheet"]);
+    assert!(book.sheets[0].cells.is_empty());
+    let cells: Vec<(String, Value)> = book.sheets[1].cells.iter().map(|(c, v)| (c.a1(), v.clone())).collect();
+    assert_eq!(
+        cells,
+        [
+            ("A1".to_string(), Value::Number(1.5)),
+            ("B1".to_string(), Value::Text("x & y".into())),
+            ("A2".to_string(), Value::Bool(true)),
+            ("B2".to_string(), Value::Error(CellError::NA)),
+        ]
+    );
+    assert_eq!((book.names[0].name.as_str(), book.names[0].sheet, book.names[0].formula.as_str()), ("Total", None, "'My sheet'!$A$1:$A$3"));
+    assert_eq!((book.names[1].name.as_str(), book.names[1].sheet, book.names[1].formula.as_str()), ("Here", Some(1), "$B$1"));
+    // The formula reads the cache and is written back as it was.
+    let sx = Unpacked::new(&write_xlsx(&wb).unwrap()).text("xl/worksheets/sheet1.xml");
+    assert!(sx.contains("<f>'[2]My sheet'!A1+[2]!Total</f>"), "{sx}");
+}
+
 #[test]
 fn damaged_kept_content_is_dropped_without_failing_the_read() {
     let ct = CONTENT_TYPES.replace("</Types>", r#"<Override PartName="/customXml/item2.xml" ContentType="application/xml"/></Types>"#);

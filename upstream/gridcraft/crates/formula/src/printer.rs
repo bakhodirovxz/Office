@@ -8,6 +8,10 @@ use crate::ast::*;
 
 /// Whether a sheet name needs quotes in a reference.
 pub fn needs_quotes(name: &str) -> bool {
+    // A linked workbook's sheet `[1]Sheet1` is quoted when its sheet name is, the book alone `[1]` never (as Excel writes them).
+    if let Some((_, sheet)) = split_book(name) {
+        return !sheet.is_empty() && needs_quotes(sheet);
+    }
     if name.is_empty() {
         return true;
     }

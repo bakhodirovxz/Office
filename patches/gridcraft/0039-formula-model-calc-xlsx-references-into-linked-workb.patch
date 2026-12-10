@@ -1,0 +1,746 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: bakhodirovxz <bohodirovasadbek1@gmail.com>
+Date: Thu, 10 Dec 2026 12:43:43 +0500
+Subject: [PATCH] formula, model, calc, xlsx: references into linked workbooks
+ read their cached values
+
+A formula such as `[1]Sheet1!A1`, `'[2]My sheet'!B2:C9` or `[1]!Name` reads
+another workbook. Excel evaluates it, while that workbook is closed, from the
+values the file caches in `xl/externalLinks/externalLinkN.xml`; a cell the
+cache doesn't hold is blank. GridCraft kept the parts but could not read them:
+the quoted form named an unknown sheet and became #REF! on recalculation, the
+unquoted form did not parse. On a real 711-sheet workbook a full recalculation
+turned 1,292 formulas that Excel has as numbers into #REF!.
+
+- formula: `[n]Sheet!`, `[n]Sheet1:Sheet3!` and `[n]!` lex as a sheet prefix
+  `[n]Sheet` (sheet names cannot hold `[`); the printer quotes it when the sheet
+  name needs quotes, as Excel writes it, so the formula text round-trips.
+- model: `Workbook::linked` holds each link's cached sheets and defined names
+  (read-only, not in JSON); linked sheets get evaluator sheet numbers past any
+  real sheet.
+- calc: a reference to a linked sheet reads the cache (cells, ranges, spans,
+  the link's names); an unknown link or sheet is #REF! as before. Links have no
+  precedents in the workbook, and a link's name is not volatile.
+- xlsx: the cache of each `<externalReference>` is read in order; the parts are
+  still written back as they were. Nothing follows a link or opens the file.
+
+On that workbook every formula's value after a full recalculation now equals
+Excel's except 40 cells Excel stored no value for (1,333 mismatches before).
+---
+ crates/calc/src/eval.rs                    | 47 ++++++++++-
+ crates/calc/src/recalc.rs                  | 19 ++++-
+ crates/calc/src/tests.rs                   | 57 +++++++++++++
+ crates/engine/src/tests.rs                 | 23 +++++
+ crates/formula/src/ast.rs                  | 10 +++
+ crates/formula/src/lexer.rs                | 38 +++++++++
+ crates/formula/src/lib.rs                  |  2 +-
+ crates/formula/src/printer.rs              |  4 +
+ crates/formula/src/tests.rs                | 35 ++++++++
+ crates/model/src/lib.rs                    |  2 +
+ crates/model/src/linked.rs                 | 98 ++++++++++++++++++++++
+ crates/model/src/workbook.rs               |  4 +
+ crates/xlsx/src/lib.rs                     |  1 +
+ crates/xlsx/src/linked.rs                  | 68 +++++++++++++++
+ crates/xlsx/src/read.rs                    |  1 +
+ crates/xlsx/src/tests/passthrough_tests.rs | 57 +++++++++++++
+ 16 files changed, 458 insertions(+), 8 deletions(-)
+ create mode 100644 crates/model/src/linked.rs
+ create mode 100644 crates/xlsx/src/linked.rs
+
+diff --git a/crates/calc/src/eval.rs b/crates/calc/src/eval.rs
+index 5301a144..b7f65259 100644
+--- a/crates/calc/src/eval.rs
++++ b/crates/calc/src/eval.rs
+@@ -7,7 +7,7 @@
+ use std::sync::Arc;
+ 
+ use gridcraft_core::{Array, CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, compare};
+-use gridcraft_formula::{BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp};
++use gridcraft_formula::{BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp, split_book};
+ use gridcraft_functions::{Arg, Ctx};
+ use gridcraft_model::Workbook;
+ 
+@@ -141,9 +141,15 @@ impl<'h> Evaluator<'h> {
+         let wb = self.host.workbook();
+         match s {
+             SheetSel::Current => Ok(vec![self.sheet]),
+-            SheetSel::Named(n) => wb.sheet_index(n).map(|i| vec![i]).ok_or(CellError::Ref),
++            // A linked workbook's sheet `[1]Sheet1` reads the link's cached values.
++            SheetSel::Named(n) => wb.sheet_index(n).or_else(|| wb.linked_sheet_index(n)).map(|i| vec![i]).ok_or(CellError::Ref),
+             SheetSel::Span(a, b) => {
+-                let (i, j) = (wb.sheet_index(a).ok_or(CellError::Ref)?, wb.sheet_index(b).ok_or(CellError::Ref)?);
++                let (i, j) = match split_book(a) {
++                    // A span of a linked workbook's sheets, `[1]Jan:Mar`.
++                    Some((n, _)) => (wb.linked_sheet_index(a), wb.linked_sheet_index(&format!("[{n}]{b}"))),
++                    None => (wb.sheet_index(a), wb.sheet_index(b)),
++                };
++                let (i, j) = (i.ok_or(CellError::Ref)?, j.ok_or(CellError::Ref)?);
+                 Ok((i.min(j)..=i.max(j)).collect())
+             }
+         }
+@@ -186,7 +192,8 @@ impl<'h> Evaluator<'h> {
+     /// Trims the bottom/right of an area to the sheet's used range (keeps the top-left so
+     /// positions stay right).
+     pub fn trim(&mut self, a: &Area) -> RangeRef {
+-        if self.host.workbook().sheet(a.sheet).is_none() {
++        let wb = self.host.workbook();
++        if wb.sheet(a.sheet).is_none() && wb.linked_sheet(a.sheet).is_none() {
+             return a.range;
+         }
+         let used = self.host.used_range(a.sheet);
+@@ -264,6 +271,7 @@ impl<'h> Evaluator<'h> {
+         let (scope_sheet, bare) = match n.split_once('!') {
+             Some((s, b)) => match wb.sheet_index(s.trim_matches('\'')) {
+                 Some(i) => (i, b),
++                None if split_book(s).is_some() => return self.linked_name(s, b),
+                 None => return err(CellError::Name),
+             },
+             None => (self.sheet, n),
+@@ -300,6 +308,35 @@ impl<'h> Evaluator<'h> {
+         err(CellError::Name)
+     }
+ 
++    /// A linked workbook's defined name, `[1]!Total` or `[1]Sheet1!Total`, from the link's cached values (`#REF!` when the
++    /// link doesn't have it).
++    fn linked_name(&mut self, book: &str, name: &str) -> Ev {
++        let wb = self.host.workbook();
++        let (Some(def), Some((n, _))) = (wb.linked_name(book, name), split_book(book)) else { return err(CellError::Ref) };
++        let Ok(expr) = gridcraft_formula::parse(&def.formula) else { return err(CellError::Ref) };
++        let scope = def.sheet.and_then(|s| wb.linked.get((n as usize).checked_sub(1)?)?.sheets.get(s)).map(|s| s.name.clone());
++        // In this workbook's terms: the link's sheets are `[n]Sheet1`, its names `[n]!Name`.
++        let expr = expr.map(&mut |x| match x {
++            Expr::Ref(Reference { sheet, kind }) => {
++                let sheet = match sheet {
++                    SheetSel::Named(s) => SheetSel::Named(format!("[{n}]{s}")),
++                    SheetSel::Span(a, b) => SheetSel::Span(format!("[{n}]{a}"), b),
++                    SheetSel::Current => match &scope {
++                        Some(s) => SheetSel::Named(format!("[{n}]{s}")),
++                        None => return Expr::Error(CellError::Ref),
++                    },
++                };
++                Expr::Ref(Reference { sheet, kind })
++            }
++            Expr::Name(x) => Expr::Name(match x.split_once('!') {
++                Some((s, b)) => format!("[{n}]{s}!{b}"),
++                None => format!("[{n}]!{x}"),
++            }),
++            other => other,
++        });
++        self.eval(&expr)
++    }
++
+     fn structured(&mut self, s: &StructRef) -> Ev {
+         let wb = self.host.workbook();
+         let found = if s.table.is_empty() {
+@@ -1768,6 +1805,8 @@ pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
+         {
+             dynamic = true
+         }
++        // A linked workbook's name reads the link's cached values, which never change.
++        Expr::Name(n) if n.split_once('!').is_some_and(|(s, _)| split_book(s).is_some()) => {}
+         Expr::Name(_) | Expr::Struct(_) => dynamic = true,
+         Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => dynamic = true,
+         // A range ending in a function's result (`A1:INDEX(B1:B9,n)`) covers the cells between
+diff --git a/crates/calc/src/recalc.rs b/crates/calc/src/recalc.rs
+index 55d1169d..1a890b95 100644
+--- a/crates/calc/src/recalc.rs
++++ b/crates/calc/src/recalc.rs
+@@ -1202,12 +1202,22 @@ impl Host for PassHost<'_> {
+                 }
+             }
+         }
+-        self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_default()
++        self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_else(|| self.wb.linked_value(sheet, c))
+     }
+     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
+         let (h, w) = (range.height() as usize, range.width() as usize);
+         let mut out = vec![Value::Empty; h * w];
+-        let Some(sh) = self.wb.sheet(sheet) else { return out };
++        let Some(sh) = self.wb.sheet(sheet) else {
++            // A linked workbook's sheet: its cached cells.
++            for (c, v) in self.wb.linked_sheet(sheet).into_iter().flat_map(|s| s.cells.range(range.start..=range.end)) {
++                if range.contains(*c)
++                    && let Some(slot) = out.get_mut((c.row - range.start.row) as usize * w + (c.col - range.start.col) as usize)
++                {
++                    *slot = v.clone();
++                }
++            }
++            return out;
++        };
+         // Sparse walk: only stored cells; formula cells that are (or were) dirty go through
+         // `compute`, constants are copied straight from the store.
+         let mut formulas: Vec<(usize, CellRef)> = Vec::new();
+@@ -1302,7 +1312,10 @@ impl Host for PassHost<'_> {
+     }
+     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
+         let wb = self.wb;
+-        *self.used.entry(sheet).or_insert_with(|| wb.sheet(sheet).and_then(|s| s.used_range()))
++        *self.used.entry(sheet).or_insert_with(|| match wb.sheet(sheet) {
++            Some(s) => s.used_range(),
++            None => wb.linked_sheet(sheet).and_then(|s| s.used_range()),
++        })
+     }
+     fn now_serial(&self) -> f64 {
+         self.now
+diff --git a/crates/calc/src/tests.rs b/crates/calc/src/tests.rs
+index 86488e9d..51fd9f77 100644
+--- a/crates/calc/src/tests.rs
++++ b/crates/calc/src/tests.rs
+@@ -1408,3 +1408,60 @@ fn cleared_formatted_cells_stay_formatted_empty_cells() {
+     assert_eq!(wb.sheet(0).unwrap().cells.style_only_len(), 640);
+     assert_eq!(wb.sheet(0).unwrap().value(c("K1")), Value::Number(0.0));
+ }
++
++/// `[n]Sheet!A1` reads the cached values of linked workbook n, as Excel does while that workbook is closed.
++#[test]
++fn linked_workbook_references_read_the_cache() {
++    use gridcraft_model::{LinkedBook, LinkedName, LinkedSheet};
++    let mut t = T::new();
++    let mut data = LinkedSheet { name: "My sheet".into(), ..Default::default() };
++    for (at, v) in [
++        ("A1", Value::Number(10.0)),
++        ("A2", Value::Number(5.0)),
++        ("B1", Value::Text("x".into())),
++        ("B2", Value::Bool(true)),
++        ("C1", Value::Error(CellError::Div0)),
++        ("D5", Value::Number(7.0)),
++    ] {
++        data.cells.insert(c(at), v);
++    }
++    let names = vec![
++        LinkedName { name: "Total".into(), sheet: None, formula: "'My sheet'!$A$1:$A$2".into() },
++        LinkedName { name: "Here".into(), sheet: Some(0), formula: "$D$5".into() },
++    ];
++    t.wb.linked = vec![LinkedBook::default(), LinkedBook { sheets: vec![data, LinkedSheet { name: "Empty".into(), ..Default::default() }], names }];
++    t.set("A1", "='[2]My sheet'!A1");
++    t.set("A2", "=SUM('[2]My sheet'!A1:A9,'[2]My sheet'!D:D)*2");
++    t.set("A3", "=A1+A2");
++    t.set("A4", "='[2]My sheet'!Z99");
++    t.set("A5", "=[2]Empty!A1&\"|\"&'[2]My sheet'!B1&'[2]My sheet'!B2");
++    t.set("A6", "='[2]My sheet'!C1");
++    t.set("A7", "=[2]Nope!A1");
++    t.set("A8", "=[3]Empty!A1+[1]Empty!A1");
++    t.set("A9", "=SUM([2]!Total)+'[2]My sheet'!Here");
++    t.set("A10", "=VLOOKUP(5,'[2]My sheet'!A1:B2,2,FALSE)");
++    t.set("A11", "=SUM('[2]My sheet:Empty'!A1)");
++    t.set("A12", "=[2]!Missing");
++    t.set("A13", "=COUNTA('[2]My sheet'!A:A)+ROWS('[2]My sheet'!A1:A3)");
++    let expect = |t: &T| {
++        assert_eq!(t.num("A1"), 10.0);
++        assert_eq!(t.num("A2"), 44.0);
++        assert_eq!(t.num("A3"), 54.0);
++        assert_eq!(t.get("A4"), Value::Number(0.0), "a cell the cache doesn't hold is blank");
++        assert_eq!(t.get("A5"), Value::Text("|xTRUE".into()));
++        assert_eq!(t.get("A6"), Value::Error(CellError::Div0));
++        assert_eq!(t.get("A7"), Value::Error(CellError::Ref), "unknown sheet");
++        assert_eq!(t.get("A8"), Value::Error(CellError::Ref), "unknown book");
++        assert_eq!(t.num("A9"), 22.0);
++        assert_eq!(t.get("A10"), Value::Bool(true));
++        assert_eq!(t.num("A11"), 10.0, "a span of the link's sheets");
++        assert_eq!(t.get("A12"), Value::Error(CellError::Ref), "unknown name");
++        assert_eq!(t.num("A13"), 5.0);
++    };
++    expect(&t);
++    t.calc.recalc_all(&mut t.wb);
++    expect(&t);
++    // A link has no precedents in this workbook: editing a cell doesn't disturb it, and the chain still follows A1.
++    t.set("A1", "='[2]My sheet'!A2");
++    assert_eq!((t.num("A1"), t.num("A3")), (5.0, 49.0));
++}
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index ae871611..173ce57b 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -1900,6 +1900,29 @@ fn save_as_into_another_folder_keeps_linked_workbooks_on_the_same_file() {
+     std::fs::remove_dir_all(a).unwrap();
+ }
+ 
++/// Recalculating a workbook with a link reads the link's cached values (the linked file is never opened), as Excel does
++/// while the linked workbook is closed; the link and the formula text are saved as they were read.
++#[test]
++fn recalculating_reads_linked_workbooks_from_their_cached_values() {
++    let mut s = s();
++    let bytes = linked_workbook("C:/never/opened/Source.xlsx");
++    s.execute("file.open", json!({"name": "Dest.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
++    s.execute("cell.set", json!({"cell": "C1", "input": "=B1*2+[1]Sheet1!A1"})).unwrap();
++    s.execute("cell.set", json!({"cell": "D1", "input": "=SUM([1]Sheet1!A1:C9)+COUNTBLANK([1]Sheet1!Z9)"})).unwrap();
++    s.execute("cell.set", json!({"cell": "E1", "input": "=[1]Other!A1"})).unwrap();
++    s.execute("formulas.calculateNow", json!({})).unwrap();
++    assert_eq!(v(&s, "B1"), Value::Number(10.0), "the cache, not #REF!");
++    assert_eq!((v(&s, "C1"), v(&s, "D1")), (Value::Number(30.0), Value::Number(11.0)));
++    assert_eq!(v(&s, "E1"), Value::Error(gridcraft_core::CellError::Ref), "a sheet the link doesn't have");
++    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
++    let saved = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
++    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
++    let mut sheet = String::new();
++    std::io::Read::read_to_string(&mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut sheet).unwrap();
++    assert!(sheet.contains("<f>[1]Sheet1!A1</f>") && sheet.contains("<f>[1]Other!A1</f>"), "{sheet}");
++    assert!(zip.by_name("xl/externalLinks/externalLink1.xml").is_ok());
++}
++
+ /// A typo like `report.cvs` must not quietly write an XLSX under that name and adopt it as the
+ /// document's file.
+ #[test]
+diff --git a/crates/formula/src/ast.rs b/crates/formula/src/ast.rs
+index 9b04140c..401ca45a 100644
+--- a/crates/formula/src/ast.rs
++++ b/crates/formula/src/ast.rs
+@@ -39,6 +39,16 @@ pub enum SheetSel {
+     Span(String, String),
+ }
+ 
++/// A sheet of a linked workbook as files name it: `[2]Sheet1` → (2, `Sheet1`), the book alone `[2]` → (2, ``) (as in
++/// `[2]!Name`). `n` is the link's position in the workbook's external references, from 1. Sheet names cannot hold `[`.
++pub fn split_book(name: &str) -> Option<(u32, &str)> {
++    let (n, sheet) = name.strip_prefix('[')?.split_once(']')?;
++    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
++        return None;
++    }
++    Some((n.parse().ok()?, sheet))
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+ pub struct Reference {
+     pub sheet: SheetSel,
+diff --git a/crates/formula/src/lexer.rs b/crates/formula/src/lexer.rs
+index 4c41d360..b5ea028c 100644
+--- a/crates/formula/src/lexer.rs
++++ b/crates/formula/src/lexer.rs
+@@ -67,6 +67,32 @@ fn starts_range_end(c: Option<char>) -> bool {
+     c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '$')
+ }
+ 
++/// For `[n]Sheet!`, `[n]Sheet1:Sheet3!` or `[n]!` starting at `i` (the `[`): the position of the span's `:` and of the `!`.
++fn book_sheet_end(ch: &dyn Fn(usize) -> Option<char>, i: usize) -> Option<(Option<usize>, usize)> {
++    let mut j = i + 1;
++    while ch(j).is_some_and(|c| c.is_ascii_digit()) {
++        j += 1;
++    }
++    if j == i + 1 || ch(j) != Some(']') {
++        return None;
++    }
++    let word_end = |mut k: usize| {
++        while ch(k).is_some_and(is_word_char) {
++            k += 1;
++        }
++        k
++    };
++    let k = word_end(j + 1);
++    match ch(k) {
++        Some('!') => Some((None, k)),
++        Some(':') if k > j + 1 => {
++            let e = word_end(k + 1);
++            (e > k + 1 && ch(e) == Some('!')).then_some((Some(k), e))
++        }
++        _ => None,
++    }
++}
++
+ /// Tokenizes formula text (without the leading `=`).
+ pub fn tokenize(src: &str) -> Result<Vec<Token>, LexError> {
+     tokenize_locale(src, crate::FormulaLocale::En)
+@@ -171,6 +197,18 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
+                 i += len;
+             }
+             '[' => {
++                // A linked workbook's sheet as files write it: `[1]Sheet1!`, `[1]Sheet1:Sheet3!`, or the book alone `[1]!`.
++                let after_table = out.last().is_some_and(|t: &Token| t.end == start && matches!(t.tok, Tok::Word(_)));
++                if !after_table && let Some((colon, bang)) = book_sheet_end(&ch, i) {
++                    let text = |a: usize, b: usize| -> String { chars.get(a..b).map(|s| s.iter().map(|c| c.1).collect()).unwrap_or_default() };
++                    let tok = match colon {
++                        Some(k) => Tok::Sheet(text(i, k), Some(text(k + 1, bang))),
++                        None => Tok::Sheet(text(i, bang), None),
++                    };
++                    push(&mut out, tok, bang + 1);
++                    i = bang + 1;
++                    continue;
++                }
+                 // Structured reference body: balanced brackets.
+                 let mut depth = 0;
+                 let mut j = i;
+diff --git a/crates/formula/src/lib.rs b/crates/formula/src/lib.rs
+index 88d09a8a..5b33f18f 100644
+--- a/crates/formula/src/lib.rs
++++ b/crates/formula/src/lib.rs
+@@ -10,7 +10,7 @@ pub mod lexer;
+ pub mod parser;
+ pub mod printer;
+ 
+-pub use ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp};
++pub use ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp, split_book};
+ pub use input::{FormulaLocale, parse_input, print_input};
+ pub use parser::{MAX_FORMULA_LEN, ParseError, normalize_function_name, parse};
+ pub use printer::{print, print_r1c1, quote_sheet};
+diff --git a/crates/formula/src/printer.rs b/crates/formula/src/printer.rs
+index 3975a7c6..d5ebbb7a 100644
+--- a/crates/formula/src/printer.rs
++++ b/crates/formula/src/printer.rs
+@@ -8,6 +8,10 @@ use crate::ast::*;
+ 
+ /// Whether a sheet name needs quotes in a reference.
+ pub fn needs_quotes(name: &str) -> bool {
++    // A linked workbook's sheet `[1]Sheet1` is quoted when its sheet name is, the book alone `[1]` never (as Excel writes them).
++    if let Some((_, sheet)) = split_book(name) {
++        return !sheet.is_empty() && needs_quotes(sheet);
++    }
+     if name.is_empty() {
+         return true;
+     }
+diff --git a/crates/formula/src/tests.rs b/crates/formula/src/tests.rs
+index a661d3d4..a44b5142 100644
+--- a/crates/formula/src/tests.rs
++++ b/crates/formula/src/tests.rs
+@@ -12,6 +12,41 @@ fn quoted_sheet_qualified_name_keeps_quotes() {
+     assert_eq!(rt("'It''s'!Total+1"), "'It''s'!Total+1");
+ }
+ 
++#[test]
++fn linked_workbook_references_round_trip() {
++    // As Excel writes them in files: `[n]` is the link's position in the workbook's external references.
++    for f in [
++        "[1]Sheet1!A1",
++        "'[2]My sheet'!B2:C9",
++        "[1]!Total",
++        "[1]Sheet1!Total",
++        "SUM([1]Sheet1!$A$1:$B$5)+'[2]My sheet'!C3",
++        "IF([1]Лист1!A1>0,[1]Лист1!A:A,[2]Sheet1!3:3)",
++        "'[1]2019'!A1",
++        "'[1]A1'!B2",
++        "'[1]It''s'!B2",
++        "SUM([1]Sheet1:Sheet3!A1)",
++        "SUM('[1]Jan 1:Mar'!A1)",
++        "Table1[Col]+[1]Sheet1!A1",
++    ] {
++        assert_eq!(rt(f), f);
++    }
++    let book = |f: &str| match parse(f).unwrap() {
++        Expr::Ref(r) => r.sheet,
++        other => panic!("{f}: {other:?}"),
++    };
++    assert_eq!(book("[1]Sheet1!A1"), SheetSel::Named("[1]Sheet1".into()));
++    assert_eq!(book("[1]Sheet1:Sheet3!A1"), SheetSel::Span("[1]Sheet1".into(), "Sheet3".into()));
++    assert_eq!(parse("[1]!Total").unwrap(), Expr::Name("[1]!Total".into()));
++    assert_eq!(split_book("[12]Sheet1"), Some((12, "Sheet1")));
++    assert_eq!(split_book("[3]"), Some((3, "")));
++    assert_eq!(split_book("[x]Sheet1"), None);
++    assert_eq!(split_book("Sheet1"), None);
++    // Not a link: structured references stay what they were.
++    assert!(matches!(parse("[1]*2").unwrap(), Expr::Binary(..)));
++    assert!(matches!(parse("Table1[1]").unwrap(), Expr::Struct(_)));
++}
++
+ #[test]
+ fn intersection_with_deleted_operand_reparses() {
+     // Deleting the columns of an intersection operand prints `A1:B2 #REF!`; that text must parse back.
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index eeba19cf..6a5bfd50 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -9,6 +9,7 @@ pub mod cell;
+ mod cellmap;
+ pub mod features;
+ pub mod lines;
++pub mod linked;
+ pub mod password;
+ pub mod preserved;
+ pub mod sheet;
+@@ -19,6 +20,7 @@ pub mod workbook;
+ pub use cell::{Cell, CellPicture, Formula, FormulaRuns};
+ pub use features::*;
+ pub use lines::{LineEntry, LineMap};
++pub use linked::{LINKED_SHEET, LinkedBook, LinkedName, LinkedSheet};
+ pub use password::PasswordHash;
+ pub use preserved::{Preserved, PreservedPart, PreservedRel, PreservedSheet, PreservedXml};
+ pub use sheet::{DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, LineIndex, Sheet, SheetViewMode, Visibility, points_to_chars};
+diff --git a/crates/model/src/linked.rs b/crates/model/src/linked.rs
+new file mode 100644
+index 00000000..7c8df165
+--- /dev/null
++++ b/crates/model/src/linked.rs
+@@ -0,0 +1,98 @@
++//! Linked workbooks' cached values (`xl/externalLinks/externalLinkN.xml`): what formulas such as `[1]Sheet1!A1` read,
++//! as Excel reads them while the linked workbook is closed. Read-only: links are never refreshed and the linked files
++//! never opened.
++
++use std::collections::BTreeMap;
++
++use gridcraft_core::{CellRef, RangeRef, Value};
++use gridcraft_formula::split_book;
++
++use crate::Workbook;
++
++/// One linked workbook; `[n]` in formulas is its position in [`Workbook::linked`] plus one.
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct LinkedBook {
++    pub sheets: Vec<LinkedSheet>,
++    pub names: Vec<LinkedName>,
++}
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct LinkedSheet {
++    pub name: String,
++    /// The cached cells; a cell not cached reads as blank.
++    pub cells: BTreeMap<CellRef, Value>,
++}
++
++impl LinkedSheet {
++    /// The smallest range holding every cached cell.
++    pub fn used_range(&self) -> Option<RangeRef> {
++        let (first, last) = (self.cells.keys().next()?, self.cells.keys().next_back()?);
++        let (c0, c1) = self.cells.keys().fold((u32::MAX, 0), |(a, b), c| (a.min(c.col), b.max(c.col)));
++        Some(RangeRef::new(CellRef::new(first.row, c0), CellRef::new(last.row, c1)))
++    }
++}
++
++/// A defined name of a linked workbook. Its formula (without `=`) is in the linked workbook's terms (`Sheet1!$A$1`).
++#[derive(Clone, Debug, PartialEq)]
++pub struct LinkedName {
++    pub name: String,
++    /// The sheet (index into [`LinkedBook::sheets`]) of a sheet-level name.
++    pub sheet: Option<usize>,
++    pub formula: String,
++}
++
++/// Evaluator sheet numbers of linked sheets are past any real sheet: this bit, the book in bits 16 to 30, the sheet in
++/// bits 0 to 15.
++pub const LINKED_SHEET: usize = 1 << (usize::BITS - 1);
++
++impl Workbook {
++    /// The evaluator sheet number of the linked sheet `[n]Sheet1` (`None`: no such link or sheet).
++    pub fn linked_sheet_index(&self, name: &str) -> Option<usize> {
++        let (n, sheet) = split_book(name)?;
++        let b = (n as usize).checked_sub(1)?;
++        let s = self.linked.get(b)?.sheets.iter().position(|s| s.name.eq_ignore_ascii_case(sheet))?;
++        (b < 1 << 15 && s < 1 << 16).then_some(LINKED_SHEET | b << 16 | s)
++    }
++    /// The linked sheet with evaluator sheet number `i` (see [`Workbook::linked_sheet_index`]).
++    pub fn linked_sheet(&self, i: usize) -> Option<&LinkedSheet> {
++        if i & LINKED_SHEET == 0 {
++            return None;
++        }
++        self.linked.get((i & !LINKED_SHEET) >> 16)?.sheets.get(i & 0xFFFF)
++    }
++    /// The value of a linked sheet's cell (blank when the cache doesn't hold it).
++    pub fn linked_value(&self, i: usize, c: CellRef) -> Value {
++        self.linked_sheet(i).and_then(|s| s.cells.get(&c)).cloned().unwrap_or_default()
++    }
++    /// The defined name `name` of the linked book `[n]` (book level) or `[n]Sheet1` (sheet level).
++    pub fn linked_name(&self, book: &str, name: &str) -> Option<&LinkedName> {
++        let (n, sheet) = split_book(book)?;
++        let b = self.linked.get((n as usize).checked_sub(1)?)?;
++        let scope = match sheet {
++            "" => None,
++            s => Some(b.sheets.iter().position(|x| x.name.eq_ignore_ascii_case(s))?),
++        };
++        b.names.iter().find(|x| x.sheet == scope && x.name.eq_ignore_ascii_case(name))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn linked_sheets_by_name_and_number() {
++        let mut wb = Workbook::new();
++        let mut s = LinkedSheet { name: "Data".into(), ..Default::default() };
++        s.cells.insert(CellRef::new(0, 0), Value::Number(10.0));
++        wb.linked = vec![LinkedBook::default(), LinkedBook { sheets: vec![LinkedSheet::default(), s], names: vec![] }];
++        let i = wb.linked_sheet_index("[2]data").unwrap();
++        assert!(i >= LINKED_SHEET && wb.sheet(i).is_none());
++        assert_eq!(wb.linked_value(i, CellRef::new(0, 0)), Value::Number(10.0));
++        assert_eq!(wb.linked_value(i, CellRef::new(5, 5)), Value::Empty);
++        for unknown in ["[2]Other", "[3]Data", "[0]Data", "[1]Data", "Data"] {
++            assert_eq!(wb.linked_sheet_index(unknown), None, "{unknown}");
++        }
++        assert_eq!(wb.linked_sheet(0), None);
++    }
++}
+diff --git a/crates/model/src/workbook.rs b/crates/model/src/workbook.rs
+index bba81b75..d9ee8d89 100644
+--- a/crates/model/src/workbook.rs
++++ b/crates/model/src/workbook.rs
+@@ -120,6 +120,9 @@ pub struct Workbook {
+     /// `preserved` are relative to. Saving into another folder rewrites them from there. Not in JSON.
+     #[serde(skip)]
+     pub source_dir: Option<std::path::PathBuf>,
++    /// The cached values of linked workbooks, read-only (`[1]Sheet1!A1` reads `linked[0]`). Not in JSON.
++    #[serde(skip)]
++    pub linked: Vec<crate::LinkedBook>,
+ }
+ 
+ impl Default for Workbook {
+@@ -148,6 +151,7 @@ impl Workbook {
+             csv_delimiter: None,
+             preserved: None,
+             source_dir: None,
++            linked: Vec::new(),
+         }
+     }
+     pub fn sheet(&self, i: usize) -> Option<&Sheet> {
+diff --git a/crates/xlsx/src/lib.rs b/crates/xlsx/src/lib.rs
+index 9e393823..c09bf52e 100644
+--- a/crates/xlsx/src/lib.rs
++++ b/crates/xlsx/src/lib.rs
+@@ -20,6 +20,7 @@ mod csv;
+ mod drawing;
+ mod feature_bags;
+ mod fmla;
++mod linked;
+ mod ods;
+ mod package;
+ mod passthrough;
+diff --git a/crates/xlsx/src/linked.rs b/crates/xlsx/src/linked.rs
+new file mode 100644
+index 00000000..82040a89
+--- /dev/null
++++ b/crates/xlsx/src/linked.rs
+@@ -0,0 +1,68 @@
++//! The cached values of linked workbooks (`xl/externalLinks/externalLinkN.xml`, `<externalBook>`), which formulas such as
++//! `[1]Sheet1!A1` read as Excel reads them while the linked workbook is closed. The parts themselves are kept and written
++//! back by `passthrough`; nothing here follows a link or opens the linked file.
++
++use gridcraft_core::{CellError, CellRef, Value};
++use gridcraft_model::{LinkedBook, LinkedName, LinkedSheet};
++
++use crate::IoError;
++use crate::package::Rel;
++use crate::read::Ctx;
++use crate::xml::{self, El};
++
++/// One book per `<externalReference>`, in order (`[n]` is position n): a link that isn't a workbook link (DDE, OLE) or
++/// whose part is missing is an empty book, so references into it are `#REF!`.
++pub(crate) fn read(cx: &mut Ctx<'_>, wb_xml: &El, wb_rels: &[Rel]) -> Result<Vec<LinkedBook>, IoError> {
++    let ids: Vec<Option<String>> = wb_xml
++        .child("externalReferences")
++        .map(|e| e.kids("externalReference").map(|x| x.attr("id").map(str::to_string)).collect())
++        .unwrap_or_default();
++    let mut books = Vec::with_capacity(ids.len());
++    for id in ids {
++        let part = id.and_then(|id| wb_rels.iter().find(|r| r.id == id && r.kind == "externalLink" && !r.external)).map(|r| r.target.clone());
++        let x = match part {
++            Some(p) => cx.optional_xml(&p)?,
++            None => None,
++        };
++        books.push(x.as_ref().and_then(|x| x.child("externalBook")).map(book).unwrap_or_default());
++    }
++    Ok(books)
++}
++
++fn book(b: &El) -> LinkedBook {
++    let mut sheets: Vec<LinkedSheet> = b
++        .child("sheetNames")
++        .map(|s| s.kids("sheetName").map(|n| LinkedSheet { name: n.attr("val").unwrap_or("").to_string(), ..Default::default() }).collect())
++        .unwrap_or_default();
++    for data in b.child("sheetDataSet").into_iter().flat_map(|d| d.kids("sheetData")) {
++        let Some(sheet) = data.attr_u32("sheetId").and_then(|i| sheets.get_mut(i as usize)) else { continue };
++        for cell in data.kids("row").flat_map(|r| r.kids("cell")) {
++            let (Some(at), Some(v)) = (cell.attr("r").and_then(CellRef::parse), cell.child("v")) else { continue };
++            let v = v.text.as_str();
++            let value = match cell.attr("t").unwrap_or("n") {
++                "b" => Value::Bool(matches!(v.trim(), "1" | "true" | "TRUE")),
++                "e" => Value::Error(CellError::parse(v.trim()).unwrap_or(CellError::Value)),
++                "n" => match v.trim().parse::<f64>() {
++                    Ok(n) if n.is_finite() => Value::Number(if n == 0.0 { 0.0 } else { n }),
++                    _ => continue,
++                },
++                // `str` (and anything else) is the text itself: a link's cache has no shared strings.
++                _ => Value::Text(xml::decode_xstring(v).into()),
++            };
++            sheet.cells.insert(at, value);
++        }
++    }
++    let names = b
++        .child("definedNames")
++        .into_iter()
++        .flat_map(|d| d.kids("definedName"))
++        .filter_map(|d| {
++            Some(LinkedName {
++                name: d.attr("name")?.to_string(),
++                sheet: d.attr_u32("sheetId").map(|i| i as usize),
++                formula: crate::fmla::from_file(d.attr("refersTo").unwrap_or("#REF!")),
++            })
++        })
++        .collect();
++    LinkedBook { sheets, names }
++}
+diff --git a/crates/xlsx/src/read.rs b/crates/xlsx/src/read.rs
+index d5beb381..8e334d6c 100644
+--- a/crates/xlsx/src/read.rs
++++ b/crates/xlsx/src/read.rs
+@@ -350,6 +350,7 @@ pub fn read_xlsx(pkg: Package<'_>) -> Result<(Workbook, ReadReport), IoError> {
+             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
+         }
+     }
++    wb.linked = crate::linked::read(&mut cx, &wb_xml, &wb_rels)?;
+     wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml, &file_to_model);
+     // Calls of LAMBDA names are spelled like the names (the parser upper-cases them).
+     wb.apply_name_call_case();
+diff --git a/crates/xlsx/src/tests/passthrough_tests.rs b/crates/xlsx/src/tests/passthrough_tests.rs
+index eff83703..d46ee0fc 100644
+--- a/crates/xlsx/src/tests/passthrough_tests.rs
++++ b/crates/xlsx/src/tests/passthrough_tests.rs
+@@ -358,6 +358,63 @@ fn printer_settings_and_page_setup_id_survive_save() {
+     assert_eq!(out.parts.get(&target).unwrap(), &bin);
+ }
+ 
++/// The cached values of each linked workbook are read (read-only) for `[n]` references, in `<externalReferences>` order;
++/// the parts are still written back as they were.
++#[test]
++fn linked_workbook_caches_are_read() {
++    use gridcraft_core::{CellError, CellRef, Value};
++    let (wb, _) = read_xlsx(&rich_package()).unwrap();
++    assert_eq!(wb.linked.len(), 1);
++    assert_eq!(wb.linked[0].sheets[0].name, "Sheet1");
++    assert_eq!(wb.linked[0].sheets[0].cells.get(&CellRef::new(0, 0)), Some(&Value::Number(7.0)));
++
++    let workbook = format!(
++        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><externalReferences><externalReference r:id="rId2"/><externalReference r:id="rId3"/></externalReferences></workbook>"#
++    );
++    let dde = format!(r#"<?xml version="1.0"?><externalLink xmlns="{NS_MAIN}"><ddeLink ddeService="Excel" ddeTopic="x"/></externalLink>"#);
++    let link = format!(
++        r#"<?xml version="1.0"?><externalLink xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><externalBook r:id="rId1"><sheetNames><sheetName val="Jan"/><sheetName val="My sheet"/></sheetNames><definedNames><definedName name="Total" refersTo="='My sheet'!$A$1:$A$3"/><definedName name="Here" refersTo="=$B$1" sheetId="1"/></definedNames><sheetDataSet><sheetData sheetId="1" refreshError="1"><row r="1"><cell r="A1"><v>1.5</v></cell><cell r="B1" t="str"><v>x &amp; y</v></cell></row><row r="2"><cell r="A2" t="b"><v>1</v></cell><cell r="B2" t="e"><v>#N/A</v></cell><cell r="C2"/></row></sheetData><sheetData sheetId="9"><row r="1"><cell r="A1"><v>3</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>"#
++    );
++    let wb_rels = rels(&[
++        ("rId1", "worksheet", "worksheets/sheet1.xml"),
++        ("rId2", "externalLink", "externalLinks/externalLink1.xml"),
++        ("rId3", "externalLink", "externalLinks/externalLink2.xml"),
++    ]);
++    let sheet = format!(
++        r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData><row r="1"><c r="A1"><f>'[2]My sheet'!A1+[2]!Total</f><v>3</v></c></row></sheetData></worksheet>"#
++    );
++    let bytes = make_zip(&[
++        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
++        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
++        ("xl/workbook.xml", workbook.as_bytes()),
++        ("xl/_rels/workbook.xml.rels", wb_rels.as_bytes()),
++        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
++        ("xl/externalLinks/externalLink1.xml", dde.as_bytes()),
++        ("xl/externalLinks/externalLink2.xml", link.as_bytes()),
++    ]);
++    let (wb, rep) = read_xlsx(&bytes).unwrap();
++    assert_eq!(wb.linked.len(), 2, "{:?}", rep.warnings);
++    assert!(wb.linked[0].sheets.is_empty(), "a DDE link has no cache");
++    let book = &wb.linked[1];
++    assert_eq!(book.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Jan", "My sheet"]);
++    assert!(book.sheets[0].cells.is_empty());
++    let cells: Vec<(String, Value)> = book.sheets[1].cells.iter().map(|(c, v)| (c.a1(), v.clone())).collect();
++    assert_eq!(
++        cells,
++        [
++            ("A1".to_string(), Value::Number(1.5)),
++            ("B1".to_string(), Value::Text("x & y".into())),
++            ("A2".to_string(), Value::Bool(true)),
++            ("B2".to_string(), Value::Error(CellError::NA)),
++        ]
++    );
++    assert_eq!((book.names[0].name.as_str(), book.names[0].sheet, book.names[0].formula.as_str()), ("Total", None, "'My sheet'!$A$1:$A$3"));
++    assert_eq!((book.names[1].name.as_str(), book.names[1].sheet, book.names[1].formula.as_str()), ("Here", Some(1), "$B$1"));
++    // The formula reads the cache and is written back as it was.
++    let sx = Unpacked::new(&write_xlsx(&wb).unwrap()).text("xl/worksheets/sheet1.xml");
++    assert!(sx.contains("<f>'[2]My sheet'!A1+[2]!Total</f>"), "{sx}");
++}
++
+ #[test]
+ fn damaged_kept_content_is_dropped_without_failing_the_read() {
+     let ct = CONTENT_TYPES.replace("</Types>", r#"<Override PartName="/customXml/item2.xml" ContentType="application/xml"/></Types>"#);

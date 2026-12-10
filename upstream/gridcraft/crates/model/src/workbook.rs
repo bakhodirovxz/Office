@@ -120,6 +120,9 @@ pub struct Workbook {
     /// `preserved` are relative to. Saving into another folder rewrites them from there. Not in JSON.
     #[serde(skip)]
     pub source_dir: Option<std::path::PathBuf>,
+    /// The cached values of linked workbooks, read-only (`[1]Sheet1!A1` reads `linked[0]`). Not in JSON.
+    #[serde(skip)]
+    pub linked: Vec<crate::LinkedBook>,
 }
 
 impl Default for Workbook {
@@ -148,6 +151,7 @@ impl Workbook {
             csv_delimiter: None,
             preserved: None,
             source_dir: None,
+            linked: Vec::new(),
         }
     }
     pub fn sheet(&self, i: usize) -> Option<&Sheet> {
