@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{Array, CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, compare};
-use gridcraft_formula::{BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp};
+use gridcraft_formula::{BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp, split_book};
 use gridcraft_functions::{Arg, Ctx};
 use gridcraft_model::Workbook;
 
@@ -141,9 +141,15 @@ impl<'h> Evaluator<'h> {
         let wb = self.host.workbook();
         match s {
             SheetSel::Current => Ok(vec![self.sheet]),
-            SheetSel::Named(n) => wb.sheet_index(n).map(|i| vec![i]).ok_or(CellError::Ref),
+            // A linked workbook's sheet `[1]Sheet1` reads the link's cached values.
+            SheetSel::Named(n) => wb.sheet_index(n).or_else(|| wb.linked_sheet_index(n)).map(|i| vec![i]).ok_or(CellError::Ref),
             SheetSel::Span(a, b) => {
-                let (i, j) = (wb.sheet_index(a).ok_or(CellError::Ref)?, wb.sheet_index(b).ok_or(CellError::Ref)?);
+                let (i, j) = match split_book(a) {
+                    // A span of a linked workbook's sheets, `[1]Jan:Mar`.
+                    Some((n, _)) => (wb.linked_sheet_index(a), wb.linked_sheet_index(&format!("[{n}]{b}"))),
+                    None => (wb.sheet_index(a), wb.sheet_index(b)),
+                };
+                let (i, j) = (i.ok_or(CellError::Ref)?, j.ok_or(CellError::Ref)?);
                 Ok((i.min(j)..=i.max(j)).collect())
             }
         }
@@ -186,7 +192,8 @@ impl<'h> Evaluator<'h> {
     /// Trims the bottom/right of an area to the sheet's used range (keeps the top-left so
     /// positions stay right).
     pub fn trim(&mut self, a: &Area) -> RangeRef {
-        if self.host.workbook().sheet(a.sheet).is_none() {
+        let wb = self.host.workbook();
+        if wb.sheet(a.sheet).is_none() && wb.linked_sheet(a.sheet).is_none() {
             return a.range;
         }
         let used = self.host.used_range(a.sheet);
@@ -264,6 +271,7 @@ impl<'h> Evaluator<'h> {
         let (scope_sheet, bare) = match n.split_once('!') {
             Some((s, b)) => match wb.sheet_index(s.trim_matches('\'')) {
                 Some(i) => (i, b),
+                None if split_book(s).is_some() => return self.linked_name(s, b),
                 None => return err(CellError::Name),
             },
             None => (self.sheet, n),
@@ -298,6 +306,35 @@ impl<'h> Evaluator<'h> {
             return Ev::R(vec![Area { sheet: si, range: d }]);
         }
         err(CellError::Name)
+    }
+
+    /// A linked workbook's defined name, `[1]!Total` or `[1]Sheet1!Total`, from the link's cached values (`#REF!` when the
+    /// link doesn't have it).
+    fn linked_name(&mut self, book: &str, name: &str) -> Ev {
+        let wb = self.host.workbook();
+        let (Some(def), Some((n, _))) = (wb.linked_name(book, name), split_book(book)) else { return err(CellError::Ref) };
+        let Ok(expr) = gridcraft_formula::parse(&def.formula) else { return err(CellError::Ref) };
+        let scope = def.sheet.and_then(|s| wb.linked.get((n as usize).checked_sub(1)?)?.sheets.get(s)).map(|s| s.name.clone());
+        // In this workbook's terms: the link's sheets are `[n]Sheet1`, its names `[n]!Name`.
+        let expr = expr.map(&mut |x| match x {
+            Expr::Ref(Reference { sheet, kind }) => {
+                let sheet = match sheet {
+                    SheetSel::Named(s) => SheetSel::Named(format!("[{n}]{s}")),
+                    SheetSel::Span(a, b) => SheetSel::Span(format!("[{n}]{a}"), b),
+                    SheetSel::Current => match &scope {
+                        Some(s) => SheetSel::Named(format!("[{n}]{s}")),
+                        None => return Expr::Error(CellError::Ref),
+                    },
+                };
+                Expr::Ref(Reference { sheet, kind })
+            }
+            Expr::Name(x) => Expr::Name(match x.split_once('!') {
+                Some((s, b)) => format!("[{n}]{s}!{b}"),
+                None => format!("[{n}]!{x}"),
+            }),
+            other => other,
+        });
+        self.eval(&expr)
     }
 
     fn structured(&mut self, s: &StructRef) -> Ev {
@@ -1768,6 +1805,8 @@ pub fn precedents(wb: &Workbook, sheet: usize, e: &Expr) -> (Vec<Area>, bool) {
         {
             dynamic = true
         }
+        // A linked workbook's name reads the link's cached values, which never change.
+        Expr::Name(n) if n.split_once('!').is_some_and(|(s, _)| split_book(s).is_some()) => {}
         Expr::Name(_) | Expr::Struct(_) => dynamic = true,
         Expr::Call(n, _) if gridcraft_functions::lookup(n).is_none() && !is_special(n) => dynamic = true,
         // A range ending in a function's result (`A1:INDEX(B1:B9,n)`) covers the cells between

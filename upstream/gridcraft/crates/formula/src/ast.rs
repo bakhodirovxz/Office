@@ -39,6 +39,16 @@ pub enum SheetSel {
     Span(String, String),
 }
 
+/// A sheet of a linked workbook as files name it: `[2]Sheet1` → (2, `Sheet1`), the book alone `[2]` → (2, ``) (as in
+/// `[2]!Name`). `n` is the link's position in the workbook's external references, from 1. Sheet names cannot hold `[`.
+pub fn split_book(name: &str) -> Option<(u32, &str)> {
+    let (n, sheet) = name.strip_prefix('[')?.split_once(']')?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((n.parse().ok()?, sheet))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Reference {
     pub sheet: SheetSel,

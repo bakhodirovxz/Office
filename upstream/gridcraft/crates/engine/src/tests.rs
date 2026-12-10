@@ -1900,6 +1900,29 @@ fn save_as_into_another_folder_keeps_linked_workbooks_on_the_same_file() {
     std::fs::remove_dir_all(a).unwrap();
 }
 
+/// Recalculating a workbook with a link reads the link's cached values (the linked file is never opened), as Excel does
+/// while the linked workbook is closed; the link and the formula text are saved as they were read.
+#[test]
+fn recalculating_reads_linked_workbooks_from_their_cached_values() {
+    let mut s = s();
+    let bytes = linked_workbook("C:/never/opened/Source.xlsx");
+    s.execute("file.open", json!({"name": "Dest.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=B1*2+[1]Sheet1!A1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "=SUM([1]Sheet1!A1:C9)+COUNTBLANK([1]Sheet1!Z9)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "E1", "input": "=[1]Other!A1"})).unwrap();
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Number(10.0), "the cache, not #REF!");
+    assert_eq!((v(&s, "C1"), v(&s, "D1")), (Value::Number(30.0), Value::Number(11.0)));
+    assert_eq!(v(&s, "E1"), Value::Error(gridcraft_core::CellError::Ref), "a sheet the link doesn't have");
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let saved = crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    let mut sheet = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut sheet).unwrap();
+    assert!(sheet.contains("<f>[1]Sheet1!A1</f>") && sheet.contains("<f>[1]Other!A1</f>"), "{sheet}");
+    assert!(zip.by_name("xl/externalLinks/externalLink1.xml").is_ok());
+}
+
 /// A typo like `report.cvs` must not quietly write an XLSX under that name and adopt it as the
 /// document's file.
 #[test]

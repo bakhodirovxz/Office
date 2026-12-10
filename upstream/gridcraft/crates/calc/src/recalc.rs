@@ -1201,12 +1201,22 @@ impl Host for PassHost<'_> {
                 }
             }
         }
-        self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_default()
+        self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_else(|| self.wb.linked_value(sheet, c))
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
         let (h, w) = (range.height() as usize, range.width() as usize);
         let mut out = vec![Value::Empty; h * w];
-        let Some(sh) = self.wb.sheet(sheet) else { return out };
+        let Some(sh) = self.wb.sheet(sheet) else {
+            // A linked workbook's sheet: its cached cells.
+            for (c, v) in self.wb.linked_sheet(sheet).into_iter().flat_map(|s| s.cells.range(range.start..=range.end)) {
+                if range.contains(*c)
+                    && let Some(slot) = out.get_mut((c.row - range.start.row) as usize * w + (c.col - range.start.col) as usize)
+                {
+                    *slot = v.clone();
+                }
+            }
+            return out;
+        };
         // Sparse walk: only stored cells; formula cells that are (or were) dirty go through
         // `compute`, constants are copied straight from the store.
         let mut formulas: Vec<(usize, CellRef)> = Vec::new();
@@ -1301,7 +1311,10 @@ impl Host for PassHost<'_> {
     }
     fn used_range(&mut self, sheet: usize) -> Option<RangeRef> {
         let wb = self.wb;
-        *self.used.entry(sheet).or_insert_with(|| wb.sheet(sheet).and_then(|s| s.used_range()))
+        *self.used.entry(sheet).or_insert_with(|| match wb.sheet(sheet) {
+            Some(s) => s.used_range(),
+            None => wb.linked_sheet(sheet).and_then(|s| s.used_range()),
+        })
     }
     fn now_serial(&self) -> f64 {
         self.now
