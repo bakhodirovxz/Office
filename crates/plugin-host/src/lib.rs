@@ -293,6 +293,27 @@ impl ResourceLimiter for State {
 impl Plugin {
     /// A fresh store and instance: no state survives between invocations.
     pub fn start(&self) -> Result<Session, RunError> {
+        self.start_within(Duration::MAX)
+    }
+
+    /// As [`Plugin::start`], with the start function and `api_version` held to `budget` (never more than a round's). Runs on a
+    /// thread of its own with a known stack, like a round: the caller is the UI thread, whose spare stack is unknown.
+    pub fn start_within(&self, budget: Duration) -> Result<Session, RunError> {
+        let ticks = self
+            .ticks
+            .min(u64::try_from(budget.as_millis() / TICK.as_millis() + 1).unwrap_or(u64::MAX));
+        thread::scope(|sc| {
+            thread::Builder::new()
+                .name("plugin-start".into())
+                .stack_size(ROUND_THREAD_STACK)
+                .spawn_scoped(sc, || self.start_inner(ticks))
+                .map_err(|e| RunError::Trap(format!("start thread: {e}")))?
+                .join()
+                .unwrap_or_else(|_| Err(RunError::Trap("start thread panicked".into())))
+        })
+    }
+
+    fn start_inner(&self, ticks: u64) -> Result<Session, RunError> {
         let mut store = Store::new(
             &self.host.0.engine,
             State {
@@ -304,7 +325,7 @@ impl Plugin {
         );
         store.limiter(|s| s);
         store.epoch_deadline_trap();
-        store.set_epoch_deadline(self.ticks); // covers instantiation (a start function) too
+        store.set_epoch_deadline(ticks); // covers instantiation (a start function) too
         let trap = |e: wasmtime::Error| RunError::Trap(e.to_string());
         let memory = Memory::new(&mut store, self.mem.clone()).map_err(trap)?;
         store.data_mut().memory = Some(memory);
@@ -340,7 +361,7 @@ impl Plugin {
         let alloc = inst.get_typed_func(&mut store, "alloc").map_err(typed)?;
         let free = inst.get_typed_func(&mut store, "free").map_err(typed)?;
         let call = inst.get_typed_func(&mut store, "call").map_err(typed)?;
-        store.set_epoch_deadline(self.ticks);
+        store.set_epoch_deadline(ticks);
         let api_version = api
             .call(&mut store, ())
             .map_err(|e| map_trap(store.data().denied, e))?;

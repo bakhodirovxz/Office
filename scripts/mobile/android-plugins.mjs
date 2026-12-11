@@ -1,11 +1,12 @@
 // Phase 7 WP9 evidence run on an emulator (HRM_Pixel_8, `wm size 540x1200`, RIG_SCALE=0.5, the app installed): the plugins in the Android app.
 //   translit  uz-translit (bundled) toCyrillic then toLatin on scripts/mobile/fixtures/phone-ux.docx, run from the editor (`wordcraft:run`), saved and pulled
+//   fields    template-fields (bundled): open its panel from the editor, Insert the first field (a panel click), save, pull: the docx has w:sdt with w:tag field_a
 //   install   Plugins page: Install from file (the system picker) of a test package, enable, restart; the SHA-256 record in the app's private files
 //   disable   Plugins page: turn uz-translit off, restart: the host is no longer loaded
 //   cols      (WP10) M3 as an abort, and M5 (deny) and R1 (many) from the editor, with the document compared before and after; needs the test packages built with the current make-test-packages.py
 //   recheck   (Phase 7 re-check) M5 M8 M10 S1 S2 (deadline, fetch cap) F2 F5 F7a F7b with the extended fixture plugin; needs make-test-packages.py and make-protected.py output
 //   rows      the section 5.4 rows that apply to this container (M1 M2 M3 M4 M6 M7 M9 M11 + no network at all) with the WP5 test plugin
-// Usage: node scripts/mobile/android-plugins.mjs <translit|install|disable|rows|cols|recheck|all> [--pkgs <dir of make-test-packages.py output>] [--ev <evidence subdir, default p7-android>]
+// Usage: node scripts/mobile/android-plugins.mjs <translit|fields|install|disable|rows|cols|recheck|all> [--pkgs <dir of make-test-packages.py output>] [--ev <evidence subdir, default p7-android>]
 // Evidence: a JSON and screenshots per item in docs/phase7/evidence/android/, recordings in $P6_DIR/evidence/p7-android/ (SHA lines printed for SHA256SUMS).
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -110,6 +111,29 @@ async function translit() {
     await save('translit-lat'); shots.push(shot('translit-4-saved'));
     const lat = docText('translit-latin.docx');
     item('translit-toLatin', /Salom dunyo/.test(lat) && !/Салом дунё/.test(lat), { text_after: lat.slice(0, 400) }, shots.slice(3));
+  });
+}
+
+// ---- template fields (plugin #2: a panel and a panel click that runs catalog commands) ----
+async function fields() {
+  await record('fields', async () => {
+    const p = await openFixture();
+    const shots = [shot('fields-0-opened')];
+    const before = (await p.ev(`PluginHost.last.plugins.map((x) => x.d.id)`)) ?? [];
+    await runCmd(p, 'plugin.template-fields.open');
+    const shown = await until(p, "!!document.querySelector('.plg-panel li button')", 30000);
+    const labels = await p.ev("[...document.querySelectorAll('.plg-panel li button')].map((b) => b.textContent)");
+    shots.push(shot('fields-1-panel'));
+    await p.ev("document.querySelector('.plg-panel li button').click()");   // "Insert: Sample text" = ins-0, field_a
+    await until(p, "/Sample text/.test(document.body.innerText) && PluginHost.last.audit.length >= 0", 10000); await L.sleep(4000);
+    const audit = await p.ev(`JSON.stringify(PluginHost.last.audit)`);
+    shots.push(shot('fields-2-inserted'));
+    await save('fields'); shots.push(shot('fields-3-saved'));
+    const f = path.join(BIG, 'fields.docx'); L.adb(S, 'pull', DOC, f);
+    const xml = execFileSync('python3', ['-X', 'utf8', '-I', '-c', 'import sys,zipfile;print(zipfile.ZipFile(sys.argv[1]).read("word/document.xml").decode("utf8"))', f], { encoding: 'utf8' });
+    const sdt = /<w:sdt>[\s\S]*?<w:tag w:val="field_a"\/>[\s\S]*?<\/w:sdt>/.exec(xml)?.[0] ?? '';
+    item('fields-insert', before.includes('template-fields') && shown && sdt.includes('Sample text') && !/"kind":"failed"/.test(audit),
+      { plugins: before, panel_buttons: labels, audit, sdt: sdt.slice(0, 600) }, shots);
   });
 }
 
@@ -418,6 +442,7 @@ async function recheck() {
 }
 
 if (what === 'translit' || what === 'all') await translit();
+if (what === 'fields' || what === 'all') await fields();
 if (what === 'install' || what === 'all') await install();
 if (what === 'rows' || what === 'all') await rows();
 if (what === 'disable' || what === 'all') await disable();

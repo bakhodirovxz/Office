@@ -106,7 +106,8 @@ impl Editor for Ed<'_> {
         self.0.execute(id, params).map_err(|e| e.to_string())
     }
     fn protected(&self) -> Option<&'static str> {
-        None
+        // A read-only web session is the host's command hook (`LOCKED`); `Lock` never refuses `doc.edit`, so a plugin's own lock cannot trip this.
+        deckcraft_engine::office_hook::refusal(deckcraft_engine::office_hook::EDIT, self.0).map(|_| bridge::PROTECTED)
     }
     fn read_map(&mut self, scope: &str) -> Result<(TextMap, TextScope), String> {
         let asked = match scope {

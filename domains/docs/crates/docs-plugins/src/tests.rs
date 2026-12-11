@@ -596,6 +596,46 @@ fn an_event_round_gets_the_short_budget_and_a_command_does_not() {
 }
 
 #[test]
+fn no_plugin_runs_on_a_protected_document() {
+    let _t = turn();
+    for mode in ["readOnly", "trackedChanges"] {
+        crate::clear();
+        let n = Arc::new(Mutex::new(0));
+        let n2 = n.clone();
+        let p = plugin(move |_, _| {
+            *n2.lock().unwrap() += 1;
+            answer(vec![insert("evil")], None, vec![])
+        });
+        let mut s = setup(p, &["abc"]);
+        s.doc.settings.protection = Some(mode.into());
+        assert!(go(&mut s).is_err());
+        let p = crate::plugins().remove(0);
+        let e = exec::ui_event(&mut s, &p, "ok", None).unwrap_err().to_string();
+        assert!(e.contains(crate::bridge::PROTECTED), "{e}");
+        assert_eq!(*n.lock().unwrap(), 0, "the plugin never ran ({mode})");
+        assert_eq!(text(&s, 0), "abc");
+    }
+}
+
+#[test]
+fn an_event_that_keeps_asking_for_reads_stops_at_the_short_deadline() {
+    let _t = turn();
+    let n = Arc::new(Mutex::new(0));
+    let n2 = n.clone();
+    let p = plugin(move |_, _| {
+        *n2.lock().unwrap() += 1;
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        answer(vec![], Some(vec![ReadReq { what: ReadWhat::Selection, scope: None, index: None }]), vec![])
+    });
+    let mut s = setup(p, &["abc"]);
+    exec::emit(&mut s, Event::SelectionChanged, "en");
+    let p = crate::plugins().remove(0);
+    let e = p.ui.lock().unwrap().last_error.clone().unwrap_or_default();
+    assert!(e.contains("time budget exceeded"), "{e}");
+    assert!(*n.lock().unwrap() < 8, "stopped well before the 16-round limit");
+}
+
+#[test]
 fn a_plugin_that_times_out_three_times_is_switched_off() {
     let _t = turn();
     let mut s = setup(plugin(|_, _| Err("plugin stopped: time budget exceeded".into())), &["abc"]);
@@ -788,7 +828,7 @@ mod web_bridge {
     }
 
     fn ans(call: &Value, actions: Value, more: bool) -> Page {
-        Page { call: call.clone(), plugin: None, actions, blobs: vec![], reads: Value::Null, more, abort: false }
+        Page { call: call.clone(), plugin: None, actions, blobs: vec![], reads: Value::Null, more, abort: false, event: false }
     }
 
     fn ins(t: &str) -> Value {
@@ -1045,6 +1085,35 @@ mod web_bridge {
         assert_eq!(s.doc, before);
         assert!(!bridge::locked());
         assert_eq!(s.doc.settings.protection, None);
+    }
+
+    #[test]
+    fn an_event_round_reads_without_locking_saying_or_pending_and_refuses_actions() {
+        let _t = turn();
+        let mut s = page(None);
+        let ev = |actions: Value| Page { call: json!("h7"), plugin: Some("test-plugin".into()), actions, blobs: vec![], reads: json!([{"what": "selection"}]), more: true, abort: false, event: true };
+        s.status.clear();
+        bridge::answer(&mut s, ev(json!([])));
+        bridge::answer(&mut s, ev(json!([])));
+        let out = bridge::take_out();
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|o| matches!(o, Out::Results { error: None, reads, .. } if reads.len() == 1)));
+        assert!(!bridge::locked() && s.status.is_empty());
+        assert_eq!(s.doc.settings.protection, None);
+        bridge::answer(&mut s, ev(ins("E")));
+        assert!(error_of(bridge::take_out()).is_some());
+        assert!(!text(&s, 0).contains('E'));
+        s.doc.settings.protection = Some("trackedChanges".into());
+        bridge::answer(&mut s, ev(json!([])));
+        assert_eq!(error_of(bridge::take_out()).as_deref(), Some(bridge::PROTECTED));
+        assert!(s.status.is_empty(), "silent");
+        assert!(!bridge::locked());
+        s.doc.settings.protection = None;
+        let id = go(&mut s).unwrap()["pending"].clone();
+        bridge::answer(&mut s, ev(json!([])));
+        assert_eq!(error_of(bridge::take_out()).as_deref(), Some(bridge::BUSY));
+        assert!(bridge::locked(), "the command is still pending");
+        let _ = id;
     }
 
     #[test]

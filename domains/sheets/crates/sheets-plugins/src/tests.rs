@@ -315,3 +315,24 @@ fn the_generated_command_list_is_current() {
     let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(have == want, "docs/plugins-commands-sheets.md is stale: run `cargo xt plugin commands`");
 }
+
+#[test]
+fn a_read_only_session_refuses_a_writing_plugin_and_lets_a_reading_one_run() {
+    let _t = turn();
+    add(|c, blobs| {
+        let map = TextMap::decode(&blobs[c.reads["textmap"] as usize]).unwrap();
+        answer(vec![Action::TextmapApply { blob: 0 }], None, vec![upper(&map).encode().unwrap()])
+    });
+    let mut s = session(json!([["a"]]));
+    s.read_only = true;
+    assert!(s.execute(GO, json!({})).is_err());
+    assert_eq!(text(&s, "A1"), "a", "a view-only workbook stays as it was");
+    plugin_adapter::clear();
+    let toml = MANIFEST.replace("document = \"write\"", "document = \"read\"");
+    plugin_adapter::add(Plugin::new(
+        manifest::parse(&toml).unwrap(),
+        Arc::new(Fake(Arc::new(Mutex::new(Box::new(|_: &Call, _: &[Vec<u8>]| answer(vec![Action::UiStatus { text: "read".into() }], None, vec![])))))),
+    ))
+    .unwrap();
+    assert_eq!(s.execute(GO, json!({})).unwrap()["status"], "read");
+}

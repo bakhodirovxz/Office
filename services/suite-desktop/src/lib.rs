@@ -475,28 +475,7 @@ impl Store {
 /// The plugin store of the user whose `settings.toml` is in `settings_dir`: packages under `<settings dir>/plugins`, IT's under the
 /// machine folder.
 pub fn plugin_store(settings_dir: &Path) -> suite_core::plugins::Store {
-    suite_core::plugins::Store::new(
-        settings_dir.join("plugins"),
-        trusted_machine_dir().map(|m| m.join("plugins")),
-        settings_dir.to_path_buf(),
-    )
-}
-
-/// The machine folder, unless it is one a standard user could have written to (then it counts as absent, and the reason is said
-/// once on stderr). On Windows `%PROGRAMDATA%` is writable by standard users by default; the MSI locks the product folder. Debug
-/// builds with `SUITE_MACHINE_DIR` skip the check.
-fn trusted_machine_dir() -> Option<PathBuf> {
-    let dir = suite_core::plugins::machine_dir()?;
-    #[cfg(windows)]
-    if !(cfg!(debug_assertions) && std::env::var_os("SUITE_MACHINE_DIR").is_some())
-        && dir.exists()
-        && let Err(e) = suite_winsec::folder_is_admin_only(&dir)
-    {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| eprintln!("plugins: machine folder {} ignored: {e}", dir.display()));
-        return None;
-    }
-    Some(dir)
+    suite_core::plugins::Store::in_settings(settings_dir.to_path_buf())
 }
 
 // ---- the actions ----

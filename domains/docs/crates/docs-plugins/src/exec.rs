@@ -26,6 +26,9 @@ thread_local! {
     pub(crate) static DEADLINE_MS: std::cell::Cell<f64> = const { std::cell::Cell::new(INVOCATION_MS as f64) };
 }
 
+/// An event gets a few short rounds in all, not the 10 s a command may take (`plugin_api::wire::EVENT_ROUND_MS` bounds one round).
+const EVENT_INVOCATION_MS: f64 = (EVENT_ROUND_MS * 5) as f64;
+
 fn invocation_ms() -> f64 {
     #[cfg(test)]
     {
@@ -188,7 +191,8 @@ struct Run {
 impl Run {
     fn new(inv: Invocation, rev: u64) -> Run {
         let checkpointed = inv.in_command;
-        Run { inv, last_map: None, read_rev: rev, checkpointed, panels: Vec::new(), status: None, applied: Stats::default(), rounds: 0, deadline_ms: wordcraft_layout::now_ms() + invocation_ms(), fetches: 0 }
+        let ms = if inv.kind == CallKind::Event { invocation_ms().min(EVENT_INVOCATION_MS) } else { invocation_ms() };
+        Run { inv, last_map: None, read_rev: rev, checkpointed, panels: Vec::new(), status: None, applied: Stats::default(), rounds: 0, deadline_ms: wordcraft_layout::now_ms() + ms, fetches: 0 }
     }
 
     fn check_time(&self) -> Result<(), CmdError> {
@@ -201,6 +205,7 @@ impl Run {
 
     /// Perform one read: the blob goes into `blobs`, its index under the read's name in `reads`.
     fn read(&mut self, s: &mut Session, req: &ReadReq, blobs: &mut Vec<Vec<u8>>, reads: &mut BTreeMap<String, u32>) -> Result<u32, CmdError> {
+        self.check_time()?;
         // Every read goes through here (command `reads`, `next.reads`, the `read` action): none without `document = read` or `write`.
         if self.inv.plugin.manifest.permissions.document < DocAccess::Read {
             return fail("plugin action refused: reading the document needs the document permission");
@@ -317,7 +322,8 @@ impl Machine {
             return fail("the document changed before the plugin was called (stale revision)");
         }
         let p = inv.plugin.clone();
-        let mut guest = p.guest.start().map_err(|e| CmdError::Failed(format!("plugin could not start: {e}")))?;
+        let start_budget = if inv.kind == CallKind::Event { std::time::Duration::from_millis(EVENT_ROUND_MS) } else { std::time::Duration::MAX };
+        let mut guest = p.guest.start_within(start_budget).map_err(|e| CmdError::Failed(format!("plugin could not start: {e}")))?;
         if inv.kind == CallKind::Event {
             guest.limit_budget(std::time::Duration::from_millis(EVENT_ROUND_MS)); // an event runs on its own, with no user waiting for it
         }
@@ -505,6 +511,11 @@ fn rounds(s: &mut Session, inv: Invocation) -> CmdResult {
 pub fn invoke(s: &mut Session, inv: Invocation) -> CmdResult {
     if inv.plugin.guest.remote() {
         return crate::bridge::start(s, inv);
+    }
+    // "No plugins on protected documents": `textmap.apply` writes outside `Session::run`, so Restrict Editing would not stop it. An event
+    // fails silently (its caller ignores the error), as on the web path.
+    if s.doc.settings.protection.is_some() {
+        return fail(crate::bridge::PROTECTED);
     }
     let plugin = inv.plugin.clone();
     let snap = s.edit_snapshot();

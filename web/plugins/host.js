@@ -279,7 +279,7 @@
           blobs = []; idx = {};
           if (fwd.length || wantReads.length || (sent && !a.next) || (!a.next && call.fromEditor)) {
             // the editor runs `run`, `textmap.apply`, `read`; textmap.apply names a blob of this answer by its index
-            const out = await ask(P, call.id, { actions: fwd.map((i) => a.actions[i]), blobs: ans.blobs.map((b) => b.buffer), reads: wantReads, more: !!a.next });
+            const out = await ask(P, call.id, { actions: fwd.map((i) => a.actions[i]), blobs: ans.blobs.map((b) => b.buffer), reads: wantReads, more: !!a.next, event: fromEvent });
             sent = true;
             fwd.forEach((i, k) => { results[i] = (out.results || [])[k] ?? { error: 'no result' }; });
             wantReads.forEach((q, k) => { const v = (out.reads || [])[k]; if (v !== undefined && v !== null) add(q.what, v); });
@@ -291,7 +291,8 @@
         await ready;
         if (e.stopped && (P.timeouts = (P.timeouts || 0) + 1) >= DISABLE_AFTER) P.off = true;
         const known = REFUSED[String(e.message)];
-        say(P.off ? t('plg.disabled', { name: P.name }) : e.stopped ? t('plg.timeout', { name: P.name }) : known ? t(known, { name: P.name }) : t('plg.failed', { name: P.name, error: clean(e.message) }));
+        // an event failure is recorded, never said (as natively, D8): a listener on a protected document would say it on every caret move
+        if (!fromEvent || P.off) say(P.off ? t('plg.disabled', { name: P.name }) : e.stopped ? t('plg.timeout', { name: P.name }) : known ? t(known, { name: P.name }) : t('plg.failed', { name: P.name, error: clean(e.message) }));
         note(e.origin !== undefined ? { plugin: P.d.id, kind: 'network.refused', origin: e.origin } : { plugin: P.d.id, kind: e.stopped ? 'stopped' : 'failed', error: String(e.message) });
       }
     }

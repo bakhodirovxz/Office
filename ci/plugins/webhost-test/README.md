@@ -13,3 +13,5 @@ Fixtures for `ci/web-smoke/plugins-host.spec.ts`. Not a product plugin.
 Phase 7 re-check additions (`gen.mjs` header lists them): `bad`, `link`, `chr`, `incl`, `tracked`, `vocab`, `accept`, `wall` (answers the allowlist refuses: F2, F7a, M8),
 `overflow` (unbounded recursion, S1), `ping` and `pong` (rounds of 0.2 to a few seconds that resume forever: the 10 s invocation deadline, S2) and `fetches` (a fetch on every
 round: the 8-fetch cap, S2). A manifest holds at most 16 commands, so a spec lists only the ones it needs. `scripts/mobile/fixtures/make-protected.py` makes the F7b documents.
+
+Gate review 2026-12 (W1): `table-grow.wat` is a module with a table that has no maximum; `table-grow.mjs` writes `table-grow.wasm` (no wat tool needed). `worker.js` refuses it before compile.

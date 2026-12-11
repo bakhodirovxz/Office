@@ -755,6 +755,7 @@ fn apply_validation_refusals() {
         "a\rb",
         "a\u{2028}b",
         "a\u{2029}b",
+        "a\u{FFFC}b",
         "a\u{0}b",
         "a\u{1b}b",
         "a\u{85}b",
@@ -1149,6 +1150,57 @@ fn run_refuses_path_like_params_at_any_depth() {
         check(run("text.insert", deep), DocAccess::Write, false),
         Err(Denied::Command { .. })
     ));
+}
+
+#[test]
+fn run_refuses_struct_params_given_as_a_list() {
+    use plugin_api::allow::{SHEETS, SLIDES, check_run_in};
+    let mut pos = vec![json!(null); 39];
+    pos.extend([json!("file:///C:/x.exe"), json!(0), json!(null)]);
+    for (id, p) in [
+        ("format.set", json!({"props": pos})),
+        ("styles.modify", json!({"style": "Normal", "chr": [null]})),
+        ("styles.modify", json!({"style": "Normal", "para": [null]})),
+        ("para.set", json!({"props": [null]})),
+    ] {
+        assert!(allow::check_run(id, &p).is_err(), "{id} {p}");
+    }
+    assert!(check_run_in(&SHEETS, "home.formatCells", &json!({"style": [null]})).is_err());
+    assert!(
+        check_run_in(
+            &SHEETS,
+            "home.formatCells",
+            &json!({"STYLE": {"protection": {}}})
+        )
+        .is_err()
+    );
+    assert!(allow::check_run("format.set", &json!({"props": {"link": "x"}})).is_err());
+    assert!(allow::check_run("format.set", &json!({"props": {"bold": true}})).is_ok());
+    assert!(allow::check_run("format.set", &json!({"props": null})).is_ok());
+    assert!(
+        check_run_in(
+            &SHEETS,
+            "home.formatCells",
+            &json!({"style": {"bold": true}})
+        )
+        .is_ok()
+    );
+    // a string `style` (a border style) is no struct
+    assert!(check_run_in(&SHEETS, "home.formatCells", &json!({"style": "thin"})).is_ok());
+    for (l, id) in [
+        (&SHEETS, "home.conditionalFormat"),
+        (&SLIDES, "text.autocorrect"),
+    ] {
+        assert!(check_run_in(l, id, &json!({})).is_err(), "{id}");
+    }
+    for id in [
+        "review.trackChanges",
+        "review.trackingOptions",
+        "text.overtype",
+    ] {
+        assert!(allow::check_run(id, &json!({})).is_err(), "{id}");
+    }
+    assert!(allow::check_run("review.language", &json!({"detect": true})).is_err());
 }
 
 #[test]

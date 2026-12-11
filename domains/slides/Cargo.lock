@@ -4441,6 +4441,7 @@ dependencies = [
  "sha2",
  "toml_edit 0.22.27",
  "web-sys",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

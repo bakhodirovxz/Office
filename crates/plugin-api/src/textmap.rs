@@ -155,6 +155,8 @@ pub struct Apply {
 /// Characters a segment may not gain: they would split or corrupt the paragraph (`\t` is allowed).
 fn bad_char(c: char) -> bool {
     (c.is_control() && c != '\t') || c == '\u{2028}' || c == '\u{2029}'
+        // the object replacement character: inserting it rebinds inline objects by position
+        || c == '\u{FFFC}'
 }
 
 impl Apply {

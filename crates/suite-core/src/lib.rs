@@ -1,4 +1,4 @@
-//! `suite-core`: the services the four apps and the desktop host share (PLAN phase 4, section 5). No GUI, no unsafe code, no network.
+//! `suite-core`: the services the four apps and the desktop host share (PLAN phase 4, section 5). No GUI, no network, no unsafe code outside `winsec` (Windows folder trust).
 //!
 //! - [`settings`]: the per-user `settings.toml` (typed keys, atomic writes, a corrupt file is set aside, never fatal).
 //! - [`lang`]: the five UI languages and how `lang = "auto"` resolves.
@@ -9,7 +9,7 @@
 //! - [`templates`]: the catalogue of the starter documents (`web/shell/templates.json`).
 //!
 //! Every name comes from `brand/brand.toml` at build time (`build.rs`); none is written here.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod fonts;
 pub mod history;
@@ -20,6 +20,10 @@ pub mod plugins;
 pub mod recent;
 pub mod settings;
 pub mod templates;
+// the machine folder's trust check and the real ProgramData path
+#[cfg(all(windows, not(target_arch = "wasm32")))]
+#[allow(unsafe_code)]
+mod winsec;
 
 /// The product name from `brand/brand.toml`; the folder under the user's settings base is named after it.
 pub const PRODUCT: &str = env!("SUITE_PRODUCT");

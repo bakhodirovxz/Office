@@ -89,6 +89,7 @@ fn answer(s: &mut Session, data: &JsValue) {
             reads: json(&get(data, "reads")),
             more: get(data, "more").as_bool().unwrap_or(false),
             abort: get(data, "abort").as_bool().unwrap_or(false),
+            event: get(data, "event").as_bool().unwrap_or(false),
         },
     );
 }

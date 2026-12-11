@@ -340,3 +340,34 @@ fn the_generated_command_list_is_current() {
     let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(have == want, "docs/plugins-commands-slides.md is stale: run `cargo xt plugin commands`");
 }
+
+/// A read-only web session is the host's command hook: it refuses `doc.edit`. A writing plugin is refused up front, a reading one runs.
+#[test]
+fn a_read_only_session_refuses_a_writing_plugin_and_lets_a_reading_one_run() {
+    struct ReadOnly;
+    impl CommandHook for ReadOnly {
+        fn before(&self, id: &str, _: &Session) -> Option<String> {
+            (id == deckcraft_engine::office_hook::EDIT).then(|| "read-only".to_string())
+        }
+    }
+    let _t = turn();
+    add(apply_upper());
+    let (mut s, ids) = session(&["salom"]);
+    s.select(|_, sel| sel.shapes = vec![ids[0]]).unwrap();
+    assert!(Ed(&mut s).protected().is_none());
+    deckcraft_engine::office_hook::set_hook(Some(Arc::new(ReadOnly)));
+    assert!(Ed(&mut s).protected().is_some(), "the hook's refusal makes the session protected");
+    let r = s.execute(GO, &json!({}));
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(text_of(&s, ids[0]), "salom");
+    plugin_adapter::clear();
+    plugin_adapter::add(Plugin::new(
+        manifest::parse(&MANIFEST.replace("\"write\"", "\"read\"")).unwrap(),
+        Arc::new(Fake(Arc::new(Mutex::new(Box::new(|_: &Call, _: &[Vec<u8>]| answer(vec![], None, vec![])))))),
+    ))
+    .unwrap();
+    register();
+    let r = s.execute(GO, &json!({}));
+    deckcraft_engine::office_hook::set_hook(None);
+    assert!(r.is_ok(), "{r:?}");
+}

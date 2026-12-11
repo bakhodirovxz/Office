@@ -231,15 +231,59 @@ pub struct Answer {
     pub reads: Value,
     pub more: bool,
     pub abort: bool,
+    /// The round belongs to an event invocation: reads only, nothing is locked, snapshotted or said.
+    pub event: bool,
 }
 
 fn answer_error(call: Value, e: String) {
     with(|b| b.out.push(Out::Results { call, results: Vec::new(), reads: Vec::new(), error: Some(e) }));
 }
 
+/// A round of an event invocation (the page forwards `next.reads`): reads only, refused silently when busy or protected. The rounds of one
+/// invocation share the call id, so it is never marked ended.
+fn event_round(s: &mut Session, a: Answer) {
+    if a.abort {
+        return;
+    }
+    let refuse = |why: &str| answer_error(a.call.clone(), why.into());
+    if with(|b| !b.pending.is_empty()) {
+        return refuse(BUSY);
+    }
+    if s.doc.settings.protection.is_some() {
+        return refuse(PROTECTED);
+    }
+    if a.actions.as_array().is_some_and(|l| !l.is_empty()) {
+        return refuse("an event may not change the document");
+    }
+    let plugin = a.plugin.as_deref().and_then(|id| crate::plugins().into_iter().find(|p| p.manifest.id == id && p.guest.remote()));
+    let Some(plugin) = plugin else { return refuse("unknown plugin") };
+    let inv = Invocation {
+        plugin,
+        kind: CallKind::Event,
+        command: None,
+        widget: None,
+        event: None,
+        params: Map::new(),
+        lang: crate::lang(),
+        reads: Vec::new(),
+        expect_rev: None,
+        in_command: false,
+        label: String::new(),
+    };
+    let reads = if a.reads.is_null() { Ok(Vec::new()) } else { serde_json::from_value::<Vec<ReadReq>>(a.reads.clone()) };
+    let done = reads.map_err(|e| CmdError::Failed(format!("plugin answer refused: {e}"))).and_then(|r| Remote::new(s, inv).reads(s, &r));
+    match done {
+        Ok(reads) => with(|b| b.out.push(Out::Results { call: a.call, results: Vec::new(), reads, error: None })),
+        Err(e) => refuse(&e.to_string()),
+    }
+}
+
 /// The page's `pluginActions`. An unknown number is an invocation that already ended (timed out, replaced): answered with an error so the
 /// page stops. An unknown text is a panel click's first forwarded round: it starts the invocation (snapshot, undo step).
 pub fn answer(s: &mut Session, a: Answer) {
+    if a.event {
+        return event_round(s, a);
+    }
     let known = take(&a.call);
     if a.abort {
         if let Some(p) = known {

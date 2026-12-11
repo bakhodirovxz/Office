@@ -202,13 +202,13 @@ differs:
   distinct plugin command ids per process (the engines' registries cannot remove a command, so an id keeps its slot until the
   app restarts).
 - **Allowlist** (`plugin_api::allow::SHEETS` and `SLIDES`, deny by default, tested against the real registries in the two
-  crates). Sheets: `cell.`, `range.`, `home.`, `selection.` minus `home.addIns`, `home.lockCell`, `home.insertCopiedCells`; reads
+  crates). Sheets: `cell.`, `range.`, `home.`, `selection.` minus `home.addIns`, `home.lockCell`, `home.insertCopiedCells`, `home.conditionalFormat` (a rule can hold a formula, e.g. `WEBSERVICE`, that reaches the network in the app that opens the file); reads
   `document.inspect`, `sheet.read`, `cell.get`, `selection.stats`. **No formula**: a params string that Sheets would read as a formula (`=...`, `+A1`, `-SUM(`,
   `@...`, leading blanks skipped) refuses the `run`, because a formula can reach other files and programs (external references,
   `WEBSERVICE`, `HYPERLINK`, DDE). Slides: `text.`, `format.`, `table.`, `selection.` minus the two dialog commands; reads
   `document.inspect`, `slide.inspect`, `shape.inspect`; the keys `hover` and `action` (hyperlinks that can start a program) are
-  refused like `link`. The generated lists are `docs/plugins-commands-sheets.md` (75 of 344 Sheets commands) and
-  `docs/plugins-commands-slides.md` (87 of 324), made and checked by `cargo xt plugin commands [--check]` like the Docs list.
+  refused like `link`, and `text.autocorrect` is refused (it adds AutoCorrect entries to the user's persisted preferences). Sheets also refuses the key `protection` (it would do what the refused `home.lockCell` does). The generated lists are `docs/plugins-commands-sheets.md` (74 of 344 Sheets commands) and
+  `docs/plugins-commands-slides.md` (86 of 324), made and checked by `cargo xt plugin commands [--check]` like the Docs list.
 - **Text map, Sheets.** One paragraph per constant text cell in scope (row by row, sheet by sheet), one editable segment each (a
   cell holds one plain string; the engine keeps no rich text). Formulas and their results, numbers, booleans, table header cells,
   locked cells of a protected sheet, spill and in-cell picture cells are not in the map. `scope`: `auto` (the selection when it is
@@ -267,11 +267,11 @@ is recorded on the plugin and never shown to the user.
   Refused for their effect: `insert.field` and `fields.setCode` (an instruction can be `HYPERLINK`, `INCLUDEPICTURE`,
   `INCLUDETEXT` or `DDEAUTO`, which reach a file or another program once the document is opened in Word),
   `review.addToDictionary` (writes the user's dictionary file, outside the undo step), `review.accept` and `review.reject` (a loop
-  of them is accept all or reject all), `review.restrict` (a plugin must not lock the document or set a password).
-  Of the 633 Docs commands, 300 are allowed (2026-11-03). A `run` whose `params` hold a key named `path`, `dir`, `file`, `url`,
+  of them is accept all or reject all), `review.restrict` (a plugin must not lock the document or set a password), `review.trackChanges` (turning tracking off hides a plugin's edits from review), `review.trackingOptions` and `text.overtype` (they change the user's preferences, which persist outside the document and the undo step).
+  Of the 633 Docs commands, 297 are allowed (2026-12-11). A `run` whose `params` hold a key named `path`, `dir`, `file`, `url`,
   `uri`, `href`, `src`, `link`, `ins`, `del`, `fmtChange` or `numChange` (any depth, any case; so also inside `styles.*` and
   `format.set`: `link` is a hyperlink target, the others forge tracked-change attribution) is refused, except a value that is an array of non-negative integers (a document
-  node path, so `document.paragraph {path: [3]}` works). A test checks that every exception exists in the registry and that no
+  node path, so `document.paragraph {path: [3]}` works). The keys `detect` and `includeTextBoxes` are also refused in Docs (they write the user's preferences). A struct-valued key (`props`, `chr`, `para` in Docs; `style`, `rule` in Sheets) given as a JSON array is refused, because serde would read it by position and skip the key check. A test checks that every exception exists in the registry and that no
   allowed command's `params` description mentions a path or URL.
 - **Refused at install**: a manifest that breaks section 2, an `api` the host does not run, a binary that imports anything but
   section 3 lists or exports its memory, a package that breaks section 1.

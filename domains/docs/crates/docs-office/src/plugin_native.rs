@@ -22,6 +22,9 @@ impl Guest for Wasm {
     fn start(&self) -> Result<Box<dyn GuestSession>, String> {
         self.0.start().map(|s| Box::new(Sess(s)) as Box<dyn GuestSession>).map_err(|e| e.to_string())
     }
+    fn start_within(&self, d: Duration) -> Result<Box<dyn GuestSession>, String> {
+        self.0.start_within(d).map(|s| Box::new(Sess(s)) as Box<dyn GuestSession>).map_err(|e| e.to_string())
+    }
 }
 
 impl GuestSession for Sess {

@@ -23,6 +23,10 @@ ron = "0.8"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ring = { version = "0.17", default-features = false }
 
+# Windows only: the machine plugin folder's ACL check and the real ProgramData path (`winsec`). Same version as the services workspace.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_UI_Shell"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["Window", "Location", "Storage", "UrlSearchParams"] }
 

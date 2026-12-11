@@ -73,6 +73,18 @@ pub const EXCEPTIONS: &[(&str, &str)] = &[
         "review.restrict",
         "a plugin must not lock the document or set a password",
     ),
+    (
+        "review.trackChanges",
+        "turning tracking off hides a plugin's edits from review",
+    ),
+    (
+        "review.trackingOptions",
+        "changes the user's preferences, which persist outside the document and the undo step",
+    ),
+    (
+        "text.overtype",
+        "changes the user's preferences, which persist outside the document and the undo step",
+    ),
 ];
 
 /// A `params` key with one of these names (any depth, any case) refuses the `run` action, unless its value is an array of
@@ -104,6 +116,10 @@ pub struct List {
     pub exceptions: &'static [(&'static str, &'static str)],
     /// Keys refused on top of [`DENIED_KEYS`] (any depth, any case).
     pub denied_keys: &'static [&'static str],
+    /// Keys whose value the app deserialises as a struct (any depth, any case). serde also reads a JSON array as such a struct
+    /// (fields by position), which would skip the denied-key check, so an array there is refused. Only arrays can do that; a
+    /// string such as a Sheets border `style` is no struct and the app refuses it itself.
+    pub object_keys: &'static [&'static str],
     /// Refuse a params string that the app would read as a formula (Sheets: `=...`, `+A1`, `-SUM(...)`, `@...`).
     pub no_formulas: bool,
 }
@@ -112,7 +128,8 @@ pub const DOCS: List = List {
     prefixes: PREFIXES,
     reads: READS,
     exceptions: EXCEPTIONS,
-    denied_keys: &[],
+    denied_keys: &["detect", "includeTextBoxes"],
+    object_keys: &["props", "chr", "para"],
     no_formulas: false,
 };
 
@@ -135,8 +152,13 @@ pub const SHEETS: List = List {
             "a plugin must not change what the sheet protection locks",
         ),
         ("home.insertCopiedCells", "reads the clipboard"),
+        (
+            "home.conditionalFormat",
+            "a rule can hold a formula, e.g. WEBSERVICE, that reaches the network in the app that opens the file",
+        ),
     ],
-    denied_keys: &[],
+    denied_keys: &["protection"],
+    object_keys: &["style", "rule"],
     no_formulas: true,
 };
 
@@ -148,8 +170,14 @@ pub const SLIDES: List = List {
     exceptions: &[
         ("format.fontDialog", "opens a dialog"),
         ("format.paragraphDialog", "opens a dialog"),
+        (
+            "text.autocorrect",
+            "adds AutoCorrect entries to the user's persisted preferences",
+        ),
     ],
     denied_keys: &["hover", "action"],
+    // none: the Slides commands under these prefixes read their params field by field, not through serde structs.
+    object_keys: &[],
     no_formulas: false,
 };
 
@@ -216,6 +244,8 @@ fn bad_params(v: &Value, depth: usize, l: &List) -> Option<&'static str> {
                 && !node_path(v)
             {
                 Some("params name a path, file or URL")
+            } else if v.is_array() && l.object_keys.iter().any(|d| k.eq_ignore_ascii_case(d)) {
+                Some("params give a structured value as a list")
             } else {
                 bad_params(v, depth + 1, l)
             }

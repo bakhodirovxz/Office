@@ -25,6 +25,18 @@ function screen(bytes) {
       const bad = () => { throw new Error('the module uses a type form that is not allowed'); }, vec = () => { let k; [k, j] = leb(j); for (; k > 0; k--) { if (j >= i + n || u[j] === 0x63 || u[j] === 0x64) bad(); j++; } };
       for (; c > 0; c--) { if (u[j] !== 0x60) bad(); j++; vec(); vec(); }
     }
+    if (id === 4) {
+      // tables as plugin-host's limiter allows them: at most 4, funcref or externref, each with a maximum of at most 10,000 entries.
+      // V8 lets a table without a maximum grow to 10 million entries each, so a few of them run the page out of memory (crash).
+      const bad = () => { throw new Error('the module has a table without a small maximum'); };
+      let j = i, c, mn, mx; [c, j] = leb(j);
+      if (c > 4) bad();
+      for (; c > 0; c--) {
+        if (j + 1 >= i + n || (u[j] !== 0x70 && u[j] !== 0x6f) || u[j + 1] !== 0x01) bad();   // plain reftype, limits with a maximum (no 64-bit form)
+        j += 2; [mn, j] = leb(j); [mx, j] = leb(j);
+        if (mx > 10000 || mn > mx) bad();
+      }
+    }
     i += n;
   }
 }

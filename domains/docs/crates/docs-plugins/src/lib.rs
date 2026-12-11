@@ -39,6 +39,10 @@ pub trait GuestSession {
 /// A loaded plugin module. `start` begins one invocation (a fresh instance, or a reset one).
 pub trait Guest: Send + Sync {
     fn start(&self) -> Result<Box<dyn GuestSession>, String>;
+    /// As `start`, with the module's start function held to `d` (an `event` invocation). A guest without a clock ignores it.
+    fn start_within(&self, _d: std::time::Duration) -> Result<Box<dyn GuestSession>, String> {
+        self.start()
+    }
     /// The plugin runs elsewhere and answers later (the web page's Worker): the invocation goes through [`bridge`].
     fn remote(&self) -> bool {
         false

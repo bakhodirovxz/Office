@@ -88,6 +88,9 @@ impl Editor for Ed<'_> {
         self.0.execute(id, params.clone()).map_err(|e| e.to_string())
     }
     fn protected(&self) -> Option<&'static str> {
+        if self.0.read_only {
+            return Some(bridge::PROTECTED); // `write_texts` writes outside `Session::execute`, which is where read-only is enforced
+        }
         let wb = &self.0.active()?.wb;
         (wb.protected_structure || wb.sheets.iter().any(|sh| sh.is_protected())).then_some(bridge::PROTECTED)
     }

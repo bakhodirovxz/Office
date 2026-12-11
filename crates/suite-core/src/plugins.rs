@@ -425,17 +425,24 @@ impl Default for Policy {
     }
 }
 
+impl Policy {
+    /// Everything off: what a folder IT may have written, but that cannot be trusted or read, stands for.
+    pub fn closed() -> Policy {
+        Policy {
+            user_install: false,
+            user_grants: false,
+            user_unsigned: false,
+            keys: vec![],
+        }
+    }
+}
+
 /// `<machine dir>/policy.toml`. No file: the defaults. A file that cannot be read or parsed: everything off (fail closed).
 pub fn load_policy(machine_dir: Option<&Path>) -> Policy {
     let Some(path) = machine_dir.map(|d| d.join(POLICY)) else {
         return Policy::default();
     };
-    let off = Policy {
-        user_install: false,
-        user_grants: false,
-        user_unsigned: false,
-        keys: vec![],
-    };
+    let off = Policy::closed();
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Policy::default(),
@@ -472,24 +479,54 @@ pub fn admit(p: &Package, machine: bool, st: &State, pol: &Policy) -> Result<boo
     }
 }
 
-/// The machine folder: `%PROGRAMDATA%\<product>` (`/etc/<product>` elsewhere). Debug builds honour `SUITE_MACHINE_DIR`.
+/// The machine folder: `ProgramData\<product>` (`/etc/<product>` elsewhere). `ProgramData` is asked of Windows, never read from the
+/// environment, which a user controls. Debug builds honour `SUITE_MACHINE_DIR`.
 pub fn machine_dir() -> Option<PathBuf> {
-    let env = |k: &str| {
-        std::env::var_os(k)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
     if cfg!(debug_assertions)
-        && let Some(p) = env("SUITE_MACHINE_DIR")
+        && let Some(p) = std::env::var_os("SUITE_MACHINE_DIR").filter(|v| !v.is_empty())
     {
-        return Some(p);
+        return Some(p.into());
     }
-    let base = if cfg!(windows) {
-        env("PROGRAMDATA")
-    } else {
-        Some("/etc".into())
-    };
+    #[cfg(windows)]
+    let base = crate::winsec::program_data();
+    #[cfg(not(windows))]
+    let base = Some(PathBuf::from("/etc"));
     base.map(|b| b.join(crate::PRODUCT))
+}
+
+/// The machine plugin folder and whether the policy is closed. On Windows `ProgramData` lets standard users create folders, so the
+/// product folder and its `plugins` folder count only when Administrators or SYSTEM own them and no one else may write (the MSI
+/// sets that). A folder that exists but fails the check is ignored, the policy is the closed one, and the reason is said once on
+/// stderr. A folder that does not exist: local mode, the default policy. Debug builds with `SUITE_MACHINE_DIR` skip the check.
+fn trusted_machine() -> (Option<PathBuf>, bool) {
+    let Some(dir) = machine_dir() else {
+        return (None, false);
+    };
+    if cfg!(debug_assertions) && std::env::var_os("SUITE_MACHINE_DIR").is_some() {
+        return (Some(dir.join("plugins")), false);
+    }
+    trust(dir)
+}
+
+fn trust(dir: PathBuf) -> (Option<PathBuf>, bool) {
+    let plugins = dir.join("plugins");
+    #[cfg(windows)]
+    {
+        let bad = [&dir, &plugins]
+            .into_iter()
+            .filter(|d| d.symlink_metadata().is_ok())
+            .find_map(|d| {
+                crate::winsec::folder_is_admin_only(d)
+                    .err()
+                    .map(|e| (d.clone(), e))
+            });
+        if let Some((d, e)) = bad {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("plugins: machine folder {} ignored: {e}", d.display()));
+            return (None, true);
+        }
+    }
+    (Some(plugins), false)
 }
 
 // ---- what is enabled ----
@@ -627,27 +664,35 @@ pub struct Store {
     pub user: PathBuf,
     pub machine: Option<PathBuf>,
     pub settings_dir: PathBuf,
+    /// the machine folder exists but cannot be trusted: the closed policy applies (see `trusted_machine`)
+    closed: bool,
 }
 
 impl Store {
     /// The real folders of this user. `None` when the platform gives no settings folder.
     pub fn open() -> Option<Store> {
-        settings::dir().map(|d| {
-            Store::new(
-                d.join("plugins"),
-                machine_dir().map(|m| m.join("plugins")),
-                d,
-            )
-        })
+        settings::dir().map(Store::in_settings)
+    }
+    /// The store of the user whose `settings.toml` is in `settings_dir`, with the machine folder if it can be trusted.
+    pub fn in_settings(settings_dir: PathBuf) -> Store {
+        let (machine, closed) = trusted_machine();
+        Store {
+            closed,
+            ..Store::new(settings_dir.join("plugins"), machine, settings_dir)
+        }
     }
     pub fn new(user: PathBuf, machine: Option<PathBuf>, settings_dir: PathBuf) -> Store {
         Store {
             user,
             machine,
             settings_dir,
+            closed: false,
         }
     }
     pub fn policy(&self) -> Policy {
+        if self.closed {
+            return Policy::closed();
+        }
         load_policy(self.machine.as_deref().and_then(Path::parent))
     }
     /// The machine folder first, then the user folder unless the policy forbids user installs (what is in it stays unused).
@@ -1311,6 +1356,22 @@ user_install = false
         )
         .unwrap();
         assert!(s.list()[0].verified);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_machine_folder_made_by_a_user_is_not_trusted_and_closes_the_policy() {
+        let d = std::env::temp_dir().join(format!("core-trust-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("plugins")).unwrap();
+        let (m, closed) = trust(d.clone());
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(m.is_none() && closed);
+        let s = Store {
+            closed,
+            ..Store::new("u".into(), m, "s".into())
+        };
+        assert_eq!(s.policy(), Policy::closed());
+        assert!(s.roots().is_empty(), "no machine folder, user installs off");
     }
 
     #[test]

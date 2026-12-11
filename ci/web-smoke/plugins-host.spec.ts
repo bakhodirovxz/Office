@@ -194,8 +194,8 @@ test('M10: an event answer that tries a document edit is refused before it reach
   await openShell(page, [plugin('plg-test')]);
   await registered(page);
   await stub(page).evaluate(() => (window as any).fireEvent('selectionChanged'));
-  await expect(status(page)).toHaveText(fill(I18N['plg.failed'], { name: 'Test plugin', error: 'an event may only run ui actions' }));
-  expect((await audit(page)).map((a: any) => a.kind)).toEqual(['failed']);
+  await expect.poll(async () => (await audit(page)).map((a: any) => [a.kind, a.error])).toEqual([['failed', 'an event may only run ui actions']]);
+  await expect(status(page)).not.toContainText('event');   // an event failure is recorded, never said (gate review 2026-12, E6)
   expect(await got(page, 'pluginActions')).toEqual([]);   // nothing was sent to the editor: the document is untouched
 });
 
@@ -293,6 +293,15 @@ test('M2b: a second memory the module defines itself, and wasm GC types, are ref
   await expect(status(page)).toContainText('the module defines its own memory');
   await call(page, 'plg-gc', 'hello');
   await expect(status(page)).toContainText('type form that is not allowed');
+});
+
+test('W1: a table without a small maximum is refused before compile (V8 grows such a table until the page runs out of memory)', async ({ page }) => {
+  await openShell(page, [plugin('plg-tab', { file: 'table-grow.wasm' }), plugin('plg-test')]);
+  await registered(page);
+  await call(page, 'plg-tab', 'hello');
+  await expect(status(page)).toContainText('table without a small maximum');
+  await call(page, 'plg-test', 'hello');   // the page is alive and a well-formed plugin still runs
+  await expect(status(page)).toContainText('hello');
 });
 
 test('a wasm file that does not match its SHA-256 is refused', async ({ page }) => {

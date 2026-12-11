@@ -189,6 +189,44 @@ fn deep_recursion_traps_cleanly_on_a_small_stack() {
 }
 
 #[test]
+fn a_start_function_runs_on_its_own_thread_and_budget() {
+    // `load` starts the module too: a start function that recurses to the wasm stack limit is refused cleanly, and one that
+    // never returns stops at the (short) budget.
+    let deep = module(
+        "",
+        "(func $r (param i32) (result i32) local.get 0 i32.const 1 i32.add call $r) (func $s (drop (call $r (i32.const 0)))) (start $s)",
+        "(i64.const 0)",
+        b"",
+    );
+    let spin = module(
+        "",
+        "(func $s (loop $l (br $l))) (start $s)",
+        "(i64.const 0)",
+        b"",
+    );
+    for wasm in [deep, spin] {
+        let t = Instant::now();
+        assert!(
+            load(&wasm).is_err(),
+            "a start function that never ends was accepted"
+        );
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+    // `start` itself needs little stack from its caller
+    let p = load(&canned(b"")).unwrap();
+    std::thread::Builder::new()
+        .stack_size(100 << 10)
+        .spawn(move || p.start().map(|_| ()))
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap();
+    // a caller may shorten the start budget; an ordinary module still starts
+    let p = load(&canned(b"")).unwrap();
+    assert!(p.start_within(Duration::ZERO).is_ok());
+}
+
+#[test]
 fn limit_round_budget_cuts_a_round_short() {
     let wasm = module("", "", "(loop $l (br $l)) (i64.const 0)", b"");
     let mut s = host()
