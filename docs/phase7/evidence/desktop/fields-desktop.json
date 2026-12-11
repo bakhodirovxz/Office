@@ -1,0 +1,35 @@
+{
+ "open": {
+  "ok": true,
+  "result": "{'paragraphs': 0, 'plugin': 'template-fields', 'rounds': 1, 'runs': 0, 'status': None}"
+ },
+ "panel_click": {
+  "element": {
+   "found": true,
+   "name": "Вставить: Sample text",
+   "at": [
+    1255,
+    284
+   ],
+   "window": [
+    1422,
+    37
+   ]
+  },
+  "points": [
+   1270.9,
+   287.6
+  ],
+  "ok": true
+ },
+ "check": {
+  "ok": true,
+  "result": "{'paragraphs': 0, 'plugin': 'template-fields', 'rounds': 2, 'runs': 0, 'status': 'Нет в документе: field_b, mark_a'}"
+ },
+ "save": {
+  "ok": true
+ },
+ "sdt": "<w:sdt><w:sdtPr><w:alias w:val=\"Sample text\"/><w:tag w:val=\"field_a\"/><w:id w:val=\"1000000\"/><w:lock w:val=\"sdtLocked\"/><w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent><w:r><w:rPr><w:rStyle w:val=\"PlaceholderText\"/></w:rPr><w:t xml:space=\"preserve\">Sample text</w:t></w:r></w:sdtContent></w:sdt>",
+ "stderr_plugins": []
+}
+PASS

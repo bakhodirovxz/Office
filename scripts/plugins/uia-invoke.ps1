@@ -20,7 +20,7 @@ for ($i = 0; $i -lt $Wait -and -not $hit; $i++) {
 if (-not $hit) { '{"found":false}'; exit 2 }
 if ($Locate) {
   $r = $hit.Current.BoundingRectangle
-  $c = $top.FindFirst([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)   # AccessKit's root: the client area
+  $c = $top.FindFirst([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)   # the window's first AccessKit node: its left/top is the client origin, its width close to the client's (a few points off at most)
   $t = if ($c) { $c.Current.BoundingRectangle } else { $top.Current.BoundingRectangle }
   '{"found":true,"name":' + (ConvertTo-Json $hit.Current.Name -Compress) + ',"at":[' + [int]($r.X + $r.Width / 2 - $t.X) + ',' + [int]($r.Y + $r.Height / 2 - $t.Y) + '],"window":[' + [int]$t.Width + ',' + [int]$t.Height + ']}'
   exit 0
