@@ -36,6 +36,9 @@ fn activate_sheet(app: &mut SheetApp, i: usize) {
 }
 
 pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
+    if crate::office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     egui::Panel::bottom("sheet_tabs").exact_size(32.0).frame(egui::Frame::NONE.fill(t.tab_bar)).show(ui, |ui| {
         let rect = ui.max_rect();
@@ -225,6 +228,9 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
 }
 
 pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
+    if crate::office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     // A narrow window (a phone in the desktop UI, gridcraft/0192): a touch-sized status bar.
     let h = if crate::office_overlay::narrow(ui.ctx()) { 40.0 } else { 26.0 };

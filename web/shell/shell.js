@@ -136,7 +136,7 @@
     // an editor that panicked is dead (wordcraft/0193): the next open starts a fresh one
     if (f && f.dead) { f.el.remove(); delete S.frames[a.id]; f = null; }
     // a file replaces the document in the editor; a second New starts from the editor's own blank page
-    if (f && (f.dirty || f.rec) && !confirm(t('ed.dirty'))) return;   // f.rec: a recovered copy is on its way in
+    if (f && (f.dirty || f.rec) && !confirm(t('ed.dirty', { name: f.title || (f.auto && f.auto.name) || appName(a) }))) return;   // f.rec: a recovered copy is on its way in
     if (f && f.auto) { f.auto = null; recDrop(a.id); }   // the unsaved work is discarded
     // a file over unsaved work the user just chose to leave: start the editor clean too, else it asks "Save changes?" again under the cover (2026-11-30)
     let was = f ? f.title || '' : '';   // the name the frame shows until this open succeeds (F9)
@@ -150,8 +150,12 @@
       f.timer = setTimeout(() => { if (f.pending) { f.opening = ''; cover(); fail(t('err.bridge', { app: appName(a) })); } }, READY_MS);
       if (f.ready) post(f, file);
     }
+    reveal(a, f, file ? file.name : appName(a));
+  }
+  // Show the editor frame of `a` (a new document, an opened one, or the one still holding unsaved work: the Home card "Continue editing").
+  function reveal(a, f, title) {
     for (const x of Object.values(S.frames)) x.el.hidden = x !== f;
-    S.current = a; $('ed-title').textContent = file ? file.name : appName(a);
+    S.current = a; $('ed-title').textContent = title;
     $('ed-status').textContent = f.opening ? t('ed.opening', { name: f.opening }) : f.ready ? '' : t('ed.loading', { app: appName(a) });
     cover();
     pal.button.hidden = !CMD_APPS.includes(a.id);
@@ -241,7 +245,12 @@
     document.querySelectorAll('[data-i18n]').forEach((n) => { n.textContent = t(n.dataset.i18n); });
     document.querySelectorAll('[data-i18n-ph]').forEach((n) => { n.placeholder = t(n.dataset.i18nPh); });
     $('convert').textContent = S.cfg.convert.names[S.lang] || S.cfg.convert.names.en;
-    $('cards').replaceChildren(...S.cfg.apps.map((a) => el('li', {}, el('span', { className: 'name' }, appName(a)),
+    // An editor still holding unsaved work: Home gives a way back to it (it asks only when another file is opened over it)
+    const unsaved = S.cfg.apps.filter((a) => S.frames[a.id] && (S.frames[a.id].dirty || S.frames[a.id].rec));
+    $('cards').replaceChildren(...unsaved.map((a) => { const f = S.frames[a.id], n = f.title || (f.auto && f.auto.name) || appName(a);
+      return el('li', { className: 'resume' }, el('span', { className: 'name' }, n + ' (' + t('home.unsaved') + ')'),
+        named(el('button', { type: 'button', className: 'btn', onclick: () => reveal(a, f, f.title || n) }, t('home.continue')), n)); }),
+      ...S.cfg.apps.map((a) => el('li', {}, el('span', { className: 'name' }, appName(a)),
       named(el('button', { type: 'button', className: 'btn', onclick: () => (a.id === 'pdf' ? pick('pdf') : show(a)) }, t(a.id === 'pdf' ? 'home.open.pdf' : 'home.new.doc')), appName(a)))));
     $('sec-templates').hidden = !S.templates.length;
     $('templates').replaceChildren(...S.templates.map((x) => el('li', {}, el('span', { className: 'name' }, x.name[S.lang] || x.name.en),
@@ -375,6 +384,8 @@
       if (r && r.bytes) { show(a, { name: r.name, bytes: r.bytes, dirty: true }); Object.assign(S.frames[a.id], { auto: r, rec: r.name }); break; }
     }
     if (window.SuiteHost) window.hostOpen();
+    // the first screen is drawn after the next two frames: the Android host holds its splash until then (holdSplash)
+    if (window.SuiteHost && SuiteHost.shellReady) requestAnimationFrame(() => requestAnimationFrame(() => SuiteHost.shellReady()));
   }
   main().catch((e) => fail(String(e.message || e)));
 })();

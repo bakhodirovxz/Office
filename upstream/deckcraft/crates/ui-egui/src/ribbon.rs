@@ -53,6 +53,10 @@ fn run(app: &mut SlideApp, id: &str, p: Value) {
 
 /// The window's title row: traffic-light space, quick access, centred title, actions.
 pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
+    // office overlay (deckcraft/0191): a phone in landscape with the soft keyboard up keeps its few lines for the slide.
+    if crate::office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     let (height, left, control_h) = title_geometry(app.integrated_titlebar);
     egui::Panel::top("title_bar").exact_size(height).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
@@ -171,8 +175,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
     if !TABS.contains(&app.ui.tab.as_str()) && !ctx_tabs.contains(&app.ui.tab.as_str()) {
         app.ui.tab = "Home".into();
     }
-    let h = 28.0 + if app.ui.ribbon_collapsed { 4.0 } else { RIBBON_H + 20.0 };
-    egui::Panel::top("ribbon").exact_size(h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
+    // office overlay (deckcraft/0191, F13): a short window (a phone in landscape) shows the tab row only; a tapped tab's card drops over the slide.
+    let short = crate::office_overlay::short(ui.ctx());
+    let peek = crate::office_overlay::ribbon_peek(ui.ctx());
+    let h = 28.0 + if app.ui.ribbon_collapsed || short { 4.0 } else { RIBBON_H + 20.0 };
+    let strip = egui::Panel::top("ribbon").exact_size(h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let rect = ui.max_rect();
         // Tabs. File comes first and opens the File tab's full-window view (Backstage), as in
         // PowerPoint.
@@ -200,6 +207,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             let w = ui.fonts_mut(|f| f.layout_no_wrap(shown.to_string(), font.clone(), t.text).size().x) + 18.0;
             let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
             let resp = ui.interact(r, ui.id().with(("tab", name)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
             let active = app.ui.tab == name;
             if resp.hovered() && !active {
                 ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
@@ -211,7 +219,10 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 let uw = (w - 20.0).max(16.0);
                 ui.painter().rect_filled(Rect::from_center_size(pos2(r.center().x, r.max.y - 1.0), vec2(uw, 3.0)), CornerRadius::same(1), t.accent);
             }
-            if resp.clicked() {
+            if resp.clicked() && short {
+                crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
+                app.ui.tab = name.to_string();
+            } else if resp.clicked() {
                 if active {
                     app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
                 } else {
@@ -224,43 +235,55 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             }
             x += w + 2.0;
         }
-        if app.ui.ribbon_collapsed {
+        if app.ui.ribbon_collapsed || short {
             return;
         }
-        // The white card.
-        let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
-        ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
-        ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
-        let inner = Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H));
-        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Min)));
-        cui.set_clip_rect(inner.expand2(vec2(0.0, 3.0)));
-        cui.spacing_mut().item_spacing.x = 1.0;
-        let ui = &mut cui;
-        let tab = app.ui.tab.clone();
-        match tab.as_str() {
-            "Home" => home(app, ui),
-            "Insert" => insert(app, ui),
-            "Draw" => draw(app, ui),
-            "Design" => design(app, ui),
-            "Transitions" => transitions(app, ui),
-            "Animations" => animations(app, ui),
-            "Slide Show" => slide_show(app, ui),
-            "Record" => record(app, ui),
-            "Review" => review(app, ui),
-            "View" => view(app, ui),
-            "Shape Format" => shape_format(app, ui),
-            "Picture Format" => picture_format(app, ui),
-            "Table Design" => table_design(app, ui),
-            "Layout" => table_layout(app, ui),
-            "Chart Design" => chart_design(app, ui),
-            "SmartArt Design" => smartart_design(app, ui),
-            "Playback" => playback(app, ui),
-            "Slide Master" => slide_master(app, ui),
-            "Handout Master" => handout_master(app, ui),
-            "Notes Master" => notes_master(app, ui),
-            _ => {}
-        }
+        ribbon_card(app, ui, rect, &t);
     });
+    if short && peek {
+        let strip = strip.response.rect;
+        crate::office_overlay::ribbon_drop_down(ui.ctx(), strip, RIBBON_H + 14.0, |ui| {
+            let rect = ui.max_rect().translate(vec2(0.0, -30.0));
+            ribbon_card(app, ui, rect, &t);
+        });
+    }
+}
+
+/// The ribbon card of the active tab, under the tab row of the panel `rect`.
+fn ribbon_card(app: &mut SlideApp, ui: &mut Ui, rect: Rect, t: &Tokens) {
+    // The white card.
+    let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
+    ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
+    ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
+    let inner = Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H));
+    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Min)));
+    cui.set_clip_rect(inner.expand2(vec2(0.0, 3.0)));
+    cui.spacing_mut().item_spacing.x = 1.0;
+    let ui = &mut cui;
+    let tab = app.ui.tab.clone();
+    match tab.as_str() {
+        "Home" => home(app, ui),
+        "Insert" => insert(app, ui),
+        "Draw" => draw(app, ui),
+        "Design" => design(app, ui),
+        "Transitions" => transitions(app, ui),
+        "Animations" => animations(app, ui),
+        "Slide Show" => slide_show(app, ui),
+        "Record" => record(app, ui),
+        "Review" => review(app, ui),
+        "View" => view(app, ui),
+        "Shape Format" => shape_format(app, ui),
+        "Picture Format" => picture_format(app, ui),
+        "Table Design" => table_design(app, ui),
+        "Layout" => table_layout(app, ui),
+        "Chart Design" => chart_design(app, ui),
+        "SmartArt Design" => smartart_design(app, ui),
+        "Playback" => playback(app, ui),
+        "Slide Master" => slide_master(app, ui),
+        "Handout Master" => handout_master(app, ui),
+        "Notes Master" => notes_master(app, ui),
+        _ => {}
+    }
 }
 
 fn big(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, id: &str, p: Value) {

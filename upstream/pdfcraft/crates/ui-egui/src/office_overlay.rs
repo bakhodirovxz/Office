@@ -198,3 +198,10 @@ pub const NARROW_WIDTH: f32 = 640.0;
 pub fn narrow(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < NARROW_WIDTH
 }
+
+/// A window this short (points; a phone in landscape with the soft keyboard up, pdfcraft/0135, F13): the tab strip steps aside so the page keeps its height.
+pub const TINY: f32 = 220.0;
+
+pub fn tiny(ctx: &egui::Context) -> bool {
+    ctx.content_rect().height() < TINY
+}

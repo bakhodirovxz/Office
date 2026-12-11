@@ -304,6 +304,10 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) -> bool {
         full_mode_pill(app, &ctx);
         return false;
     }
+    // deckcraft/0191 (F13): a phone in landscape with the soft keyboard up keeps its few lines for the slide; the row is back with the keyboard down.
+    if office_overlay::tiny(&ctx) {
+        return true;
+    }
     let t = Tokens::get(&ctx);
     egui::Panel::top("office_toolbar").exact_size(ROW_H).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let labels = ui.available_width() >= LABELS_MIN;
