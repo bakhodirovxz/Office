@@ -2,9 +2,11 @@
   "item": "translit-toCyrillic",
   "pass": true,
   "device": "HRM_Pixel_8 (emulator), 540x1200 rig",
-  "run": "2026-11-03T07:44:52.633Z",
+  "run": "2026-12-11T07:38:37.402Z",
   "details": {
     "plugins": [
+      "template",
+      "template-fields",
       "uz-translit"
     ],
     "plugin_memory_bytes": 1179648,

@@ -2,9 +2,9 @@
   "item": "M6-time-budget",
   "pass": true,
   "device": "HRM_Pixel_8 (emulator), 540x1200 rig",
-  "run": "2026-11-03T12:50:59.001Z",
+  "run": "2026-12-11T07:50:18.449Z",
   "details": {
-    "ms": 5012,
+    "ms": 5011,
     "timer_ticks": 50,
     "expected_ticks": 50,
     "audit": [

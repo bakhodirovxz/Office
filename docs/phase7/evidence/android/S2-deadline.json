@@ -2,13 +2,14 @@
   "item": "S2-deadline",
   "pass": true,
   "device": "HRM_Pixel_8 (emulator), 540x1200 rig",
-  "run": "2026-11-05T23:38:33.640Z",
+  "run": "2026-12-11T07:59:12.437Z",
   "details": {
     "tried": [
-      "ping: stopped time budget after 10656 ms, 14 resume rounds"
+      "ping: failed more than 16 rounds after 7237 ms, 15 resume rounds",
+      "pong: stopped time budget after 10320 ms, 6 resume rounds"
     ],
-    "stopped_after_ms": 10656,
-    "resume_rounds": 14,
+    "stopped_after_ms": 10320,
+    "resume_rounds": 6,
     "note": "a round is under the 5 s budget and over 10 s / 16 rounds; only the 10 s invocation deadline can stop the chain"
   },
   "screenshots": [

@@ -1,0 +1,26 @@
+{
+  "item": "fields-insert",
+  "pass": true,
+  "device": "HRM_Pixel_8 (emulator), 540x1200 rig",
+  "run": "2026-12-11T07:39:45.249Z",
+  "details": {
+    "plugins": [
+      "template",
+      "template-fields",
+      "uz-translit"
+    ],
+    "panel_buttons": [
+      "Insert: Sample text",
+      "Insert: Sample date",
+      "Insert: Sample mark"
+    ],
+    "audit": "[]",
+    "sdt": "<w:sdt><w:sdtPr><w:alias w:val=\"Sample text\"/><w:tag w:val=\"field_a\"/><w:id w:val=\"1000000\"/><w:lock w:val=\"sdtLocked\"/><w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent><w:r><w:rPr><w:rStyle w:val=\"PlaceholderText\"/></w:rPr><w:t xml:space=\"preserve\">Sample text</w:t></w:r></w:sdtContent></w:sdt>"
+  },
+  "screenshots": [
+    "fields-0-opened.png",
+    "fields-1-panel.png",
+    "fields-2-inserted.png",
+    "fields-3-saved.png"
+  ]
+}

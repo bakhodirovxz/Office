@@ -2,37 +2,33 @@
   "item": "M5-saveAs-refused",
   "pass": true,
   "device": "HRM_Pixel_8 (emulator), 540x1200 rig",
-  "run": "2026-11-05T23:38:33.635Z",
+  "run": "2026-12-11T08:13:47.614Z",
   "details": {
     "ok": true,
-    "status": "Recheck commands could not finish: plugin action refused: Command { id: \"file.saveAs\", why: \"command is not on the plugin allowlist\" }",
-    "audit": [
+    "status": "Test plugin could not finish: plugin action refused: Command { id: \"file.saveAs\", why: \"command is not on the plugin allowlist\" }",
+    "audit_tail": [
       {
-        "plugin": "test.recheck",
+        "plugin": "test.host",
         "kind": "failed",
         "error": "plugin action refused: Command { id: \"file.saveAs\", why: \"command is not on the plugin allowlist\" }"
       }
     ],
     "commands_in_manifest": [
       "hello",
+      "net",
       "spin",
+      "grow",
+      "xss",
+      "edit",
       "deny",
-      "bad",
-      "link",
-      "chr",
-      "incl",
-      "tracked",
-      "vocab",
-      "accept",
-      "wall",
-      "overflow",
-      "ping",
-      "pong",
-      "fetches"
+      "many",
+      "bad"
     ],
-    "document_unchanged_after_save": true
+    "document_unchanged_after_save": true,
+    "text": "Phone reading test Salom dunyo. Bu hujjat telefon ekranida oʻqish va tahrirlash qulayligini tekshirish uchun yozilgan sinov matni. Документ для проверки телефонного макета: текст переносится по ширине"
   },
   "screenshots": [
-    "recheck-M5.png"
+    "M5-0-opened.png",
+    "M5-1-refused.png"
   ]
 }

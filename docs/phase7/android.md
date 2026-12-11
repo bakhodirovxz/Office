@@ -76,3 +76,21 @@ Not a real phone: all of this is on the emulator. Found on the way (and fixed): 
 
 APK size (same four dists, same signing): 53,368,768 B before (`06b1999` sources) and 53,479,711 B after, +110,943 B (+0.21 %): the uz-translit package
 (plugin.wasm 250,138 B raw, about 83 KB compressed) plus the three new classes and `page.js`.
+
+## Gate run (WP12, 2026-12-11, branch `p7-gate`)
+
+APK built from `p7-gate` 134ac312 (`packaging/android/build.sh`, 54,180,740 B, debug key): the docs web dist rebuilt from that commit,
+the Sheets, Slides and PDF dists from `phase-7` of 2026-12-10 (only Docs plugins are run here). Same emulator and rig. Runner changes:
+the app id comes from `brand/brand.toml` (`L.APP_ID`; the runner still had the pre-2026-11-30 id), Save is the editor's own `file.save`
+(the desktop UI is the default since 2026-11-30, so the phone menu coordinates no longer apply), the saved text is compared word by word
+with a `w:t`-only extraction (a save drops empty runs), the F5 wording check is case-insensitive, and a new item `fields`.
+
+| Item | Result | Evidence |
+|---|---|---|
+| uz-translit toCyrillic, toLatin | pass | `translit-toCyrillic.json`, `translit-toLatin.json` |
+| **template-fields** (plugin #2): panel from the editor, Insert (a panel click), save, pull | pass: `w:sdt` with `w:tag` `field_a`, alias and placeholder "Sample text" | `fields-insert.json`, `fields-*.png` |
+| rows: M1, M2, M2b (own memory, GC type), **W1** (table without a maximum), M3, M4, M6, M7, M9, M11, no network | 12 of 12 pass | `*-load-refused.json`, `W1-table-grow-load-refused.json`, ... |
+| recheck: M5, M8, S1, F2 x4, F7a x3, M10, S2 x2, F5, F7b x2 | 16 of 16 pass (M10: audit only, no status line, since M9 of the gate review) | as listed in the 2026-11-06 table |
+| cols: M3 abort, M5, F5, R1, F6 | 5 of 5 pass | `M3-abort.json`, `F6-reinstall-consent.json`, ... |
+
+Recordings: `docs/phase7/evidence/SHA256SUMS` (`p7-gate/*`). Not a phone; an emulator only.

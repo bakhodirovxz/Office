@@ -2,7 +2,7 @@
   "item": "F6-reinstall-consent",
   "pass": true,
   "device": "HRM_Pixel_8 (emulator), 540x1200 rig",
-  "run": "2026-11-03T12:44:20.114Z",
+  "run": "2026-12-11T08:15:00.926Z",
   "details": {
     "enabled_before": true,
     "enabled_after_same_package": true,

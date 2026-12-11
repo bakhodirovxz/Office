@@ -1,0 +1,18 @@
+{
+  "item": "W1-table-grow-load-refused",
+  "pass": true,
+  "device": "HRM_Pixel_8 (emulator), 540x1200 rig",
+  "run": "2026-12-11T07:50:10.192Z",
+  "details": {
+    "plugin": "test.table-grow",
+    "audit": [
+      {
+        "plugin": "test.table-grow",
+        "kind": "failed",
+        "error": "the module has a table without a small maximum"
+      }
+    ],
+    "status": "Table grow could not finish: the module has a table without a small maximum"
+  },
+  "screenshots": []
+}
