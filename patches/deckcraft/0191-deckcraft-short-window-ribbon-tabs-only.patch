@@ -1,0 +1,372 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Thu, 10 Dec 2026 12:00:00 +0500
+Subject: [PATCH] ui-egui: below 500 points of window height (a phone in landscape) the full ribbon is its tab row only, a tap on a tab drops that tab's ribbon over the slide
+
+F13 for Slides (checklist 2026-12-01, owner approved 2026-12-01; follow-up after the Phase 6 gate), the same approach as wordcraft/0195. Below
+500 points of height the full ribbon (`ribbon::show`) is its tab row only (PowerPoint's "Show Tabs"); a tap on a tab drops that tab's card over
+the slide (an `Order::Middle` area under the tab row) and it goes away once a command ran in it (`SlideApp::run` counts runs), on Esc, on a press
+outside it and the tab row (not on a menu it opened), on the same tab again, or when the window is no longer short. The notes pane is at most a
+quarter of a short window. Below 220 points (the soft keyboard up in landscape) the title bar, the status bar, the simple toolbar row and the
+notes step aside as well. Taller windows are unchanged. The tabs now carry their name as an accessible Button.
+---
+ crates/ui-egui/src/lib.rs                  |  1 +
+ crates/ui-egui/src/office_overlay.rs       | 60 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ crates/ui-egui/src/office_overlay_tests.rs | 77 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ crates/ui-egui/src/office_toolbar.rs       |  4 ++++
+ crates/ui-egui/src/ribbon.rs               | 99 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-----------------------------------
+ crates/ui-egui/src/status.rs               | 12 +++++++++--
+ 6 files changed, 213 insertions(+), 40 deletions(-)
+
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 0e716c16..3d506f75 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -702,6 +702,7 @@ impl SlideApp {
+     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
+     /// status bar and are returned.
+     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
++        office_overlay::ran();
+         let r = if UI_COMMANDS.iter().any(|c| c.0 == id) {
+             self.run_ui(id, &params)
+         } else {
+diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
+index 2a9163d7..fb6afce9 100644
+--- a/crates/ui-egui/src/office_overlay.rs
++++ b/crates/ui-egui/src/office_overlay.rs
+@@ -291,3 +291,63 @@ pub const NARROW_WIDTH: f32 = 640.0;
+ pub fn narrow(ctx: &egui::Context) -> bool {
+     ctx.content_rect().width() < NARROW_WIDTH
+ }
++
++/// A window this short (points; a phone in landscape, deckcraft/0191, F13) shows the ribbon as its tab row only (PowerPoint's "Show Tabs"): a tap on
++/// a tab drops that tab's ribbon over the slide (`ribbon_drop_down`).
++pub const SHORT: f32 = 500.0;
++/// Shorter still (a phone in landscape with the soft keyboard up): the title bar, the status bar, the toolbar and the notes step aside too.
++pub const TINY: f32 = 220.0;
++
++pub fn short(ctx: &egui::Context) -> bool {
++    ctx.content_rect().height() < SHORT
++}
++
++pub fn tiny(ctx: &egui::Context) -> bool {
++    ctx.content_rect().height() < TINY
++}
++
++thread_local! {
++    static RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
++}
++
++/// Counts `SlideApp::run` calls (per thread: one app per thread, the tests run in parallel): the dropped-down ribbon closes once a command ran in it.
++pub fn ran() {
++    RUNS.with(|r| r.set(r.get() + 1));
++}
++
++const PEEK: &str = "office-ribbon-peek";
++
++/// Whether a short window's ribbon is dropped down over the slide; a window that is no longer short puts it away (a turn to portrait).
++pub fn ribbon_peek(ctx: &egui::Context) -> bool {
++    let on = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PEEK))).unwrap_or(false);
++    if on && !short(ctx) {
++        set_ribbon_peek(ctx, false);
++    }
++    on && short(ctx)
++}
++
++pub fn set_ribbon_peek(ctx: &egui::Context, on: bool) {
++    ctx.data_mut(|d| d.insert_temp(egui::Id::new(PEEK), on));
++}
++
++/// Draw the ribbon card (`show`, in a `height` tall rectangle) dropped down over the slide under the tab row `strip`. It closes once a command ran
++/// in it, on Esc, or on a press outside it and the tab row (not on a menu it opened). Returns true when a command closed it.
++pub fn ribbon_drop_down(ctx: &egui::Context, strip: egui::Rect, height: f32, show: impl FnOnce(&mut egui::Ui)) -> bool {
++    let (runs, popup) = (RUNS.with(std::cell::Cell::get), egui::Popup::is_any_open(ctx));
++    let rect = egui::Rect::from_min_size(strip.left_bottom(), egui::vec2(strip.width(), height));
++    egui::Area::new(egui::Id::new(PEEK)).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
++        show(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)));
++        ui.allocate_rect(rect, egui::Sense::hover());
++    });
++    let ran = RUNS.with(std::cell::Cell::get) != runs;
++    let esc = !popup && !egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
++    let presses: Vec<egui::Pos2> = ctx.input(|i| {
++        i.events.iter().filter_map(|e| if let egui::Event::PointerButton { pos, pressed: true, .. } = e { Some(*pos) } else { None }).collect()
++    });
++    let outside =
++        presses.into_iter().any(|p| !rect.contains(p) && !strip.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
++    if ran || esc || outside {
++        set_ribbon_peek(ctx, false);
++    }
++    ran
++}
+diff --git a/crates/ui-egui/src/office_overlay_tests.rs b/crates/ui-egui/src/office_overlay_tests.rs
+index dd0210cc..d6e119c5 100644
+--- a/crates/ui-egui/src/office_overlay_tests.rs
++++ b/crates/ui-egui/src/office_overlay_tests.rs
+@@ -263,3 +263,80 @@ fn shared_theme_wins_over_the_saved_appearance_at_start() {
+     let tags = [suite_core::settings::Theme::System, suite_core::settings::Theme::Light, suite_core::settings::Theme::Dark].map(|t| t.tag());
+     assert_eq!(tags, ["system", "light", "dark"], "the tags this hook matches");
+ }
++
++/// The whole editor in a window of `w` x `h` points, in the full ribbon or the simple toolbar (deckcraft/0191 tests).
++fn editor(w: f32, h: f32, simple: bool) -> egui_kittest::Harness<'static, crate::SlideApp> {
++    let app = crate::SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
++    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(w, h)).build_ui_state(
++        |ui, app: &mut crate::SlideApp| {
++            app.logic(ui.ctx());
++            app.ui(ui);
++        },
++        app,
++    );
++    crate::office_toolbar::set_simple(&h.ctx, simple);
++    h.run_steps(4);
++    h
++}
++
++fn count(h: &egui_kittest::Harness<'static, crate::SlideApp>, label: &str) -> usize {
++    use egui_kittest::kittest::Queryable;
++    h.query_all_by_label(label).count()
++}
++
++fn tap_tab(h: &mut egui_kittest::Harness<'static, crate::SlideApp>, tab: &str) {
++    use egui_kittest::kittest::Queryable;
++    // The tab row is drawn first: its button comes before any of the card's with the same name.
++    // The title bar's Home button comes first, the tab's second.
++    let skip = usize::from(tab == "Home");
++    h.query_all_by_role_and_label(egui::accesskit::Role::Button, tab).nth(skip).expect("the tab").click();
++    h.run_steps(3);
++}
++
++/// F13: a phone in landscape (915 x 412, 800 x 360 points) shows the ribbon's tab row only; a tap on a tab drops that tab's ribbon over the
++/// slide, and a command in it, the same tab again or Esc put it away.
++#[test]
++fn a_short_window_shows_the_ribbon_tabs_and_drops_a_tab_down_on_a_tap() {
++    use egui_kittest::kittest::Queryable;
++    for (w, hgt) in [(915.0, 412.0), (800.0, 360.0)] {
++        let mut h = editor(w, hgt, false);
++        assert!(count(&h, "Insert") > 0, "{w}x{hgt}: the tab row is shown");
++        assert_eq!(count(&h, "Paste"), 0, "{w}x{hgt}: the card is not");
++        tap_tab(&mut h, "Home");
++        assert!(count(&h, "Paste") > 0, "{w}x{hgt}: a tap on Home drops its card down");
++        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Paste").next().expect("Paste").click();
++        h.run_steps(3);
++        assert_eq!(count(&h, "Paste"), 0, "{w}x{hgt}: a command puts it away");
++        tap_tab(&mut h, "Insert");
++        assert!(count(&h, "Paste") == 0 && count(&h, "Table") > 0, "{w}x{hgt}: the Insert tab drops down");
++        tap_tab(&mut h, "Insert");
++        assert_eq!(count(&h, "Table"), 0, "{w}x{hgt}: the same tab again puts it away");
++        tap_tab(&mut h, "Insert");
++        h.key_press(egui::Key::Escape);
++        h.run_steps(2);
++        assert_eq!(count(&h, "Table"), 0, "{w}x{hgt}: Esc puts it away");
++    }
++}
++
++/// A window of normal height keeps upstream's ribbon: shown without a tap.
++#[test]
++fn a_tall_window_keeps_its_ribbon() {
++    for (w, hgt) in [(1440.0, 900.0), (412.0, 915.0), (915.0, 520.0)] {
++        let h = editor(w, hgt, false);
++        assert!(count(&h, "Paste") > 0, "{w}x{hgt}: the ribbon is shown");
++    }
++}
++
++/// The soft keyboard up in landscape leaves about 170 points: the title bar, the status bar (drawn without accessible nodes: measured in the
++/// browser) and the simple toolbar step aside.
++#[test]
++fn a_tiny_window_keeps_its_height_for_the_slide() {
++    use egui_kittest::kittest::Queryable;
++    let short = editor(915.0, 412.0, true);
++    assert!(count(&short, "Comments") > 0 && count(&short, "Bold") > 0, "a short window keeps its title bar and toolbar");
++    let tiny = editor(915.0, 200.0, true);
++    assert_eq!(count(&tiny, "Comments"), 0, "the title bar is put away");
++    assert_eq!(count(&tiny, "Bold"), 0, "the toolbar is put away");
++    let full = editor(915.0, 200.0, false);
++    assert!(count(&full, "Insert") > 0, "the full ribbon keeps its tab row");
++}
+diff --git a/crates/ui-egui/src/office_toolbar.rs b/crates/ui-egui/src/office_toolbar.rs
+index 0b40d588..7e71a350 100644
+--- a/crates/ui-egui/src/office_toolbar.rs
++++ b/crates/ui-egui/src/office_toolbar.rs
+@@ -304,6 +304,10 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) -> bool {
+         full_mode_pill(app, &ctx);
+         return false;
+     }
++    // deckcraft/0191 (F13): a phone in landscape with the soft keyboard up keeps its few lines for the slide; the row is back with the keyboard down.
++    if office_overlay::tiny(&ctx) {
++        return true;
++    }
+     let t = Tokens::get(&ctx);
+     egui::Panel::top("office_toolbar").exact_size(ROW_H).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
+         let labels = ui.available_width() >= LABELS_MIN;
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 032292fe..477ac0dc 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -53,6 +53,10 @@ fn run(app: &mut SlideApp, id: &str, p: Value) {
+ 
+ /// The window's title row: traffic-light space, quick access, centred title, actions.
+ pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
++    // office overlay (deckcraft/0191): a phone in landscape with the soft keyboard up keeps its few lines for the slide.
++    if crate::office_overlay::tiny(ui.ctx()) {
++        return;
++    }
+     let t = Tokens::get(ui.ctx());
+     let (height, left, control_h) = title_geometry(app.integrated_titlebar);
+     egui::Panel::top("title_bar").exact_size(height).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
+@@ -171,8 +175,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+     if !TABS.contains(&app.ui.tab.as_str()) && !ctx_tabs.contains(&app.ui.tab.as_str()) {
+         app.ui.tab = "Home".into();
+     }
+-    let h = 28.0 + if app.ui.ribbon_collapsed { 4.0 } else { RIBBON_H + 20.0 };
+-    egui::Panel::top("ribbon").exact_size(h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
++    // office overlay (deckcraft/0191, F13): a short window (a phone in landscape) shows the tab row only; a tapped tab's card drops over the slide.
++    let short = crate::office_overlay::short(ui.ctx());
++    let peek = crate::office_overlay::ribbon_peek(ui.ctx());
++    let h = 28.0 + if app.ui.ribbon_collapsed || short { 4.0 } else { RIBBON_H + 20.0 };
++    let strip = egui::Panel::top("ribbon").exact_size(h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
+         let rect = ui.max_rect();
+         // Tabs. File comes first and opens the File tab's full-window view (Backstage), as in
+         // PowerPoint.
+@@ -200,6 +207,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+             let w = ui.fonts_mut(|f| f.layout_no_wrap(shown.to_string(), font.clone(), t.text).size().x) + 18.0;
+             let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
+             let resp = ui.interact(r, ui.id().with(("tab", name)), Sense::click());
++            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+             let active = app.ui.tab == name;
+             if resp.hovered() && !active {
+                 ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
+@@ -211,7 +219,10 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+                 let uw = (w - 20.0).max(16.0);
+                 ui.painter().rect_filled(Rect::from_center_size(pos2(r.center().x, r.max.y - 1.0), vec2(uw, 3.0)), CornerRadius::same(1), t.accent);
+             }
+-            if resp.clicked() {
++            if resp.clicked() && short {
++                crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
++                app.ui.tab = name.to_string();
++            } else if resp.clicked() {
+                 if active {
+                     app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
+                 } else {
+@@ -224,43 +235,55 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+             }
+             x += w + 2.0;
+         }
+-        if app.ui.ribbon_collapsed {
++        if app.ui.ribbon_collapsed || short {
+             return;
+         }
+-        // The white card.
+-        let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
+-        ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
+-        ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
+-        let inner = Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H));
+-        let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Min)));
+-        cui.set_clip_rect(inner.expand2(vec2(0.0, 3.0)));
+-        cui.spacing_mut().item_spacing.x = 1.0;
+-        let ui = &mut cui;
+-        let tab = app.ui.tab.clone();
+-        match tab.as_str() {
+-            "Home" => home(app, ui),
+-            "Insert" => insert(app, ui),
+-            "Draw" => draw(app, ui),
+-            "Design" => design(app, ui),
+-            "Transitions" => transitions(app, ui),
+-            "Animations" => animations(app, ui),
+-            "Slide Show" => slide_show(app, ui),
+-            "Record" => record(app, ui),
+-            "Review" => review(app, ui),
+-            "View" => view(app, ui),
+-            "Shape Format" => shape_format(app, ui),
+-            "Picture Format" => picture_format(app, ui),
+-            "Table Design" => table_design(app, ui),
+-            "Layout" => table_layout(app, ui),
+-            "Chart Design" => chart_design(app, ui),
+-            "SmartArt Design" => smartart_design(app, ui),
+-            "Playback" => playback(app, ui),
+-            "Slide Master" => slide_master(app, ui),
+-            "Handout Master" => handout_master(app, ui),
+-            "Notes Master" => notes_master(app, ui),
+-            _ => {}
+-        }
+-    });
++        ribbon_card(app, ui, rect, &t);
++    });
++    if short && peek {
++        let strip = strip.response.rect;
++        crate::office_overlay::ribbon_drop_down(ui.ctx(), strip, RIBBON_H + 14.0, |ui| {
++            let rect = ui.max_rect().translate(vec2(0.0, -30.0));
++            ribbon_card(app, ui, rect, &t);
++        });
++    }
++}
++
++/// The ribbon card of the active tab, under the tab row of the panel `rect`.
++fn ribbon_card(app: &mut SlideApp, ui: &mut Ui, rect: Rect, t: &Tokens) {
++    // The white card.
++    let card = Rect::from_min_max(pos2(rect.min.x + 8.0, rect.min.y + 30.0), pos2(rect.max.x - 8.0, rect.min.y + 30.0 + RIBBON_H + 10.0));
++    ui.painter().rect_filled(card.translate(vec2(0.0, 1.0)), CornerRadius::same(10), t.card_border);
++    ui.painter().rect_filled(card, CornerRadius::same(10), t.card);
++    let inner = Rect::from_min_size(pos2(card.min.x + 10.0, card.min.y + 5.0), vec2(card.width() - 20.0, RIBBON_H));
++    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Min)));
++    cui.set_clip_rect(inner.expand2(vec2(0.0, 3.0)));
++    cui.spacing_mut().item_spacing.x = 1.0;
++    let ui = &mut cui;
++    let tab = app.ui.tab.clone();
++    match tab.as_str() {
++        "Home" => home(app, ui),
++        "Insert" => insert(app, ui),
++        "Draw" => draw(app, ui),
++        "Design" => design(app, ui),
++        "Transitions" => transitions(app, ui),
++        "Animations" => animations(app, ui),
++        "Slide Show" => slide_show(app, ui),
++        "Record" => record(app, ui),
++        "Review" => review(app, ui),
++        "View" => view(app, ui),
++        "Shape Format" => shape_format(app, ui),
++        "Picture Format" => picture_format(app, ui),
++        "Table Design" => table_design(app, ui),
++        "Layout" => table_layout(app, ui),
++        "Chart Design" => chart_design(app, ui),
++        "SmartArt Design" => smartart_design(app, ui),
++        "Playback" => playback(app, ui),
++        "Slide Master" => slide_master(app, ui),
++        "Handout Master" => handout_master(app, ui),
++        "Notes Master" => notes_master(app, ui),
++        _ => {}
++    }
+ }
+ 
+ fn big(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, id: &str, p: Value) {
+diff --git a/crates/ui-egui/src/status.rs b/crates/ui-egui/src/status.rs
+index 0998ceba..71df35cd 100644
+--- a/crates/ui-egui/src/status.rs
++++ b/crates/ui-egui/src/status.rs
+@@ -14,6 +14,9 @@ pub fn slide_of(cur: usize, n: usize) -> String {
+ }
+ 
+ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
++    if crate::office_overlay::tiny(ui.ctx()) {
++        return;
++    }
+     let t = Tokens::get(ui.ctx());
+     // A narrow window (a phone in the desktop UI, deckcraft/0190): a touch-sized bar that drops the language,
+     // the slider and the text buttons, as Word does, so nothing overlaps.
+@@ -150,10 +153,15 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
+         }
+     }
+     let notes = app.session.active().and_then(|st| st.current_slide()).map(|s| s.notes.clone()).unwrap_or_default();
++    // deckcraft/0191 (F13): a short window (a phone in landscape) gives the notes a quarter of its height at most, none with the keyboard up.
++    let room = if crate::office_overlay::short(ui.ctx()) { (ui.ctx().content_rect().height() / 4.0).max(36.0) } else { 400.0 };
++    if crate::office_overlay::tiny(ui.ctx()) {
++        return;
++    }
+     egui::Panel::bottom("notes")
+         .resizable(true)
+-        .default_size(app.ui.notes_height)
+-        .size_range(36.0..=400.0)
++        .default_size(app.ui.notes_height.min(room))
++        .size_range(36.0..=room)
+         .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(8, 6)))
+         .show(ui, |ui| {
+             app.ui.notes_height = ui.available_height() + 12.0;

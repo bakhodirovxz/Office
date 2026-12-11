@@ -36,6 +36,10 @@ const TITLE_CONTROL_H: f32 = if MAC { 22.0 } else { 26.0 };
 const _: () = assert!(TITLE_CONTROL_H < TITLE_BAR_H, "title-bar controls keep a margin above and below");
 
 pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
+    // office overlay (gridcraft/0196): a phone in landscape with the soft keyboard up keeps its few rows for the grid.
+    if crate::office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     let ch = TITLE_CONTROL_H;
     egui::Panel::top("title_bar").exact_size(TITLE_BAR_H).frame(egui::Frame::NONE.fill(t.window)).show(ui, |ui| {
@@ -170,8 +174,11 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let collapsed = app.ui.ribbon_collapsed;
-    let h = if collapsed { 34.0 } else { 34.0 + 92.0 };
-    egui::Panel::top("ribbon")
+    // office overlay (gridcraft/0196, F13): a short window (a phone in landscape) shows the tab row only; a tapped tab's card drops over the grid.
+    let short = crate::office_overlay::short(ui.ctx());
+    let peek = crate::office_overlay::ribbon_peek(ui.ctx());
+    let h = if collapsed || short { 34.0 } else { 34.0 + 92.0 };
+    let strip = egui::Panel::top("ribbon")
         .exact_size(h)
         .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 }))
         .show(ui, |ui| {
@@ -194,6 +201,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                         let label = app.ui.language.tr(tab);
                         let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
                         let (r, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 30.0), Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
                         if resp.hovered() && !active {
                             ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 5.0, t.hover);
                         }
@@ -209,7 +217,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             let ul = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(20.0, 40.0), 3.0));
                             ui.painter().rect_filled(ul, 1.5, t.accent);
                         }
-                        if resp.clicked() {
+                        if resp.clicked() && short {
+                            crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
+                            app.ui.ribbon_tab = tab.to_string();
+                        } else if resp.clicked() {
                             if active && !collapsed {
                                 app.ui.ribbon_collapsed = true;
                             } else {
@@ -228,37 +239,49 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     }
                 });
             });
-            if collapsed {
+            if collapsed || short {
                 return;
             }
-            // Ribbon card.
-            let card = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 88.0));
-            ui.painter().rect_filled(card, 10.0, t.ribbon);
-            ui.painter().rect_stroke(card, 10.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
-            let inner = card.shrink2(vec2(10.0, 6.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                        match app.ui.ribbon_tab.as_str() {
-                            "Home" => home(app, ui),
-                            "Insert" => insert(app, ui),
-                            "Draw" => draw(app, ui),
-                            "Page Layout" => page_layout(app, ui),
-                            "Formulas" => formulas(app, ui),
-                            "Data" => data(app, ui),
-                            "Review" => review(app, ui),
-                            "View" => view(app, ui),
-                            "Automate" => automate(app, ui),
-                            "Table Design" => table_design(app, ui),
-                            "Chart Design" => chart_design(app, ui),
-                            crate::paper_view::TAB => crate::paper_view::ribbon_tab(app, ui),
-                            _ => home(app, ui),
-                        }
-                    });
-                });
+            ribbon_card(app, ui, t);
+        })
+        .response
+        .rect;
+    if short && peek {
+        crate::office_overlay::ribbon_drop_down(ui.ctx(), strip, 92.0, |ui| {
+            let inner = ui.max_rect().shrink2(vec2(10.0, 0.0));
+            ribbon_card(app, &mut ui.new_child(egui::UiBuilder::new().max_rect(inner)), t)
+        });
+    }
+}
+
+/// The ribbon card of the active tab, from the cursor down.
+fn ribbon_card(app: &mut SheetApp, ui: &mut Ui, t: Tokens) {
+    let card = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 88.0));
+    ui.painter().rect_filled(card, 10.0, t.ribbon);
+    ui.painter().rect_stroke(card, 10.0, Stroke::new(1.0, t.ribbon_border), StrokeKind::Inside);
+    let inner = card.shrink2(vec2(10.0, 6.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                match app.ui.ribbon_tab.as_str() {
+                    "Home" => home(app, ui),
+                    "Insert" => insert(app, ui),
+                    "Draw" => draw(app, ui),
+                    "Page Layout" => page_layout(app, ui),
+                    "Formulas" => formulas(app, ui),
+                    "Data" => data(app, ui),
+                    "Review" => review(app, ui),
+                    "View" => view(app, ui),
+                    "Automate" => automate(app, ui),
+                    "Table Design" => table_design(app, ui),
+                    "Chart Design" => chart_design(app, ui),
+                    crate::paper_view::TAB => crate::paper_view::ribbon_tab(app, ui),
+                    _ => home(app, ui),
+                }
             });
         });
+    });
 }
 
 /// The File tab opens the Backstage view (New, Open, Info, Save As, Print, Export, Options…), like
