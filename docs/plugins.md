@@ -169,7 +169,7 @@ Apply blob (plugin to host), positional against the read:
 `u32 paragraph_count, per paragraph: u32 segment_count, per segment: u8 changed (0 or 1), then if 1: u32 len, UTF-8 text`.
 
 The host refuses the apply when the paragraph or segment counts differ from the read, when a segment that is not editable
-changed, or when new text holds a line break (`\n`, `\r`, U+2028, U+2029) or a control character other than a tab. Otherwise
+changed, or when new text holds a line break (`\n`, `\r`, U+2028, U+2029) or a control character other than a tab, or U+FFFC (the object character, which binds inline objects by position). Otherwise
 it runs the editor's own apply (tracked changes included) and maps the selection. The read and the apply belong to one
 invocation; the host refuses an apply when the document changed since the read (`stale revision`). The scope of the read is the
 command's `scope` param (`auto` = the selection when there is one, else the whole document) or the `scope` of the `read`.
@@ -220,8 +220,9 @@ differs:
   selected shapes, else the deck), `selection`, `slide`, `deck`, `document` (= `deck`). Masters and layouts are not in it. The
   apply writes the pieces back as runs (properties and link targets kept), merges what `normalize` merges, and keeps a selected
   range on the same text.
-- **Protected documents.** A workbook with a protected sheet or a protected structure is protected: a plugin that may write is
-  refused on it ("the document is protected"); a reading plugin runs. Slides has no protection.
+- **Protected documents.** A workbook with a protected sheet or a protected structure is protected, and so is a workbook or
+  presentation the host opened read only (a view-only session): a plugin that may write is refused on it ("the document is
+  protected"); a reading plugin runs. Slides has no protection of its own.
 - **Undo, restore, stale.** As in Docs: one undo step per invocation (labelled with the command), any error restores the
   document, the selection and the undo and redo stacks, and an apply after the content changed is refused. In Slides the
   revision is the content's (a selection change does not make a read stale).
@@ -278,14 +279,19 @@ is recorded on the plugin and never shown to the user.
 - **Refused at run time**: a message that breaks section 3, an answer with an unknown action, an action without its permission,
   a text map apply that breaks section 5, a round over its time or memory budget, more than 16 rounds, a document that changed
   while the plugin ran. The document is then restored and the status line says the plugin was stopped.
+- **Protected documents (Docs)**: no plugin starts on a document with its own protection (Restrict Editing), on the desktop and
+  on the web alike: "the document is protected" (owner decision, 2026-11-06).
 - **Limits** (the numbers live in `plugin-api/src/wire.rs`; `web/plugins/host.js` repeats them):
   - *Memory*: `memory_mb` (at most 64) for the one memory the host creates. A module that defines a memory of its own, or any wasm GC
     type, is refused at load (natively multi-memory is off; on the web `worker.js` reads the section headers before compiling).
-  - *Stack*: the wasm call stack is 256 KiB; deeper recursion is a trap. Natively each round runs on its own 1 MiB thread, so the
-    editor's stack does not matter.
+    Tables: at most 4, each with a maximum of at most 10,000 entries (natively the limiter; on the web the same section walk refuses
+    a table without such a maximum, which V8 would let grow until the page runs out of memory).
+  - *Stack*: the wasm call stack is 256 KiB; deeper recursion is a trap. Natively the module's start (its start function and
+    `api_version`) and each round run on their own 1 MiB thread, so the editor's stack does not matter.
   - *Time*: 5 s per round (50 ms tick natively); **10 s per invocation**, all rounds and all host-side work together, checked before
     each round, action and fetch (a fetch that starts just before the end can still take its own 10 s); at most **8 fetches** per
-    invocation; an `event` gets **one round of 100 ms** and cannot fetch. Running out of time fails the invocation and restores the
+    invocation; an `event` gets rounds of **100 ms** (the start too) and **500 ms in all** natively, cannot fetch, and on the web its
+    rounds only read (nothing is locked); an event failure is recorded, never shown. Running out of time fails the invocation and restores the
     document. A plugin that runs out of time 3 times in a session is switched off until it is enabled again (native) or the page is
     reloaded (web).
 
@@ -309,9 +315,11 @@ consent), and the other versions of the id are removed.
 **Integrity.** A package whose files no longer match its record is refused: not listed for the page, not served, said on stderr
 and (docserver) audited. A package without a record is refused in the user folder and accepted in a machine or operator folder.
 `%PROGRAMDATA%` is writable by standard users by default, so the MSI creates `%PROGRAMDATA%\<product>` with a protected DACL
-(SYSTEM and Administrators full, Users read and execute), and the desktop host ignores the machine folder and `policy.toml`
-(said once on stderr) unless that folder is owned by Administrators or SYSTEM and no one else holds a write right
-(`suite-winsec::folder_is_admin_only`). The `icacls` custom actions are in `scripts/build-msi.ps1`; they have not been exercised
+(SYSTEM and Administrators full, Users read and execute), and every host (the desktop shell and the native editors alike,
+`suite_core::plugins::Store::open`) ignores the machine folder unless it and its `plugins` folder are owned by Administrators or
+SYSTEM and no one else holds a write right (`suite_core::winsec`). A machine folder that exists but fails that check gives the
+closed policy (no user install, no user grants, no unsigned packages; said once on stderr). `ProgramData` is asked of Windows
+(`SHGetKnownFolderPath`), never read from the environment. The `icacls` custom actions are in `scripts/build-msi.ps1`; they have not been exercised
 on an installed MSI yet.
 
 **Signatures (decision P7-O4: pin + optional signature).** A package may carry `SIGNATURE`, one line of UTF-8:

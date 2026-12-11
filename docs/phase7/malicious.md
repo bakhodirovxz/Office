@@ -88,6 +88,24 @@ Run on 2026-11-11 (branch `p7-left`, dists built from that tree: sheets-web, sli
 - Not run in these frames: M1, M2, M2b, M3, M8 apply shapes, M10 (no events), M11, M12 (the shared rows), S2, F5 and F7b in a browser (native tests only), M5a (a formula through `cell.set`; the fixture has
   no such answer), F2-type Slides cases (`link`/`hover`/`action` in a run), and the Android app with these editors. The menu positions in the specs are pixels measured on screenshots of one build and one frame width.
 
+## Gate review rows (WP12, 2026-12-11, branch `p7-gate`)
+
+New attacks found by the gate's adversarial review (`docs/phase7/gate-review.md` section 2), each fixed with the test named here. Not re-run
+in `docs.exe`, the docserver wrapper or on Android unless said.
+
+| # | Attack | Decision | Proof |
+|---|---|---|---|
+| H1 | `run format.set {props: [...]}` / `styles.modify {chr: [...]}`: a struct given as a JSON array (fields by position) carries `link`, `ins`, `fmtChange` past the denied keys | refused: an array under a struct key (`props`, `chr`, `para`; Sheets `style`, `rule`) | `plugin-api/tests/api.rs::run_refuses_struct_params_given_as_a_list` |
+| H2 | desktop: a panel click or a command on a document with its own protection, `textmap.apply` writing protected text | refused before the guest starts ("the document is protected") | `docs-plugins/src/tests.rs::no_plugin_runs_on_a_protected_document` |
+| W1 | web: a module-defined table without a maximum, grown by 10 million entries per call until the renderer runs out of memory | load refused ("table without a small maximum") | `plugins-host.spec.ts` "W1: ..." (fixture `table-grow.wasm`); PoC in Node 24: 1 table +305 MiB, 20 tables fatal OOM |
+| M2-M4 | `home.conditionalFormat` with a `WEBSERVICE` rule; `review.trackChanges` off around an apply; `text.autocorrect` (Slides), `review.trackingOptions`, `text.overtype`, `detect`, `includeTextBoxes`; Sheets `style.protection` | refused by the allowlist | `plugin-api/tests/api.rs::run_refuses_struct_params_given_as_a_list` (the new exceptions and keys), generated lists `docs/plugins-commands*.md` |
+| M5 | `textmap.apply` inserting U+FFFC | apply refused | `plugin-api/tests/api.rs::apply_validation_refusals` |
+| M6 | a writing plugin in a view-only Sheets or Slides session | refused ("the document is protected"); a reading plugin runs | `sheets-plugins`, `slides-plugins` `a_read_only_session_refuses_a_writing_plugin_and_lets_a_reading_one_run` |
+| M7 | a start function that recurses or loops (UI thread stack, 5 s for an event) | runs on its own 1 MiB thread with the round's budget (events 100 ms) | `plugin-host/tests/host.rs::a_start_function_runs_on_its_own_thread_and_budget` |
+| M8 | a standard user plants a "machine" plugin under `ProgramData`, or points `PROGRAMDATA` elsewhere to drop the IT policy | folder ignored unless admin-owned; untrusted folder = closed policy; ProgramData from Windows | `suite-core plugins::a_machine_folder_made_by_a_user_is_not_trusted_and_closes_the_policy` |
+| M9 | web: an event that keeps asking for reads locks the document after each pause in typing | event rounds are reads only, no lock or status | `docs-plugins web_bridge::an_event_round_reads_without_locking_saying_or_pending_and_refuses_actions`; `plugins-host.spec.ts` M10 (audit only, no status) |
+| M10 | desktop: an event invocation holding the UI thread for 10 s with reads | 500 ms per event invocation, reads check the deadline | `docs-plugins an_event_that_keeps_asking_for_reads_stops_at_the_short_deadline` |
+
 ## Findings
 
 1. **R1, not blocked natively (fixed).** `Machine::resume` and `Remote::reads` looped over `next.reads` without a count, and each text map
