@@ -811,6 +811,44 @@ fn the_panel_and_the_context_items_draw() {
 }
 
 
+#[test]
+fn a_list_item_with_an_id_is_a_button_in_the_desktop_panel() {
+    // gate review 2026-12: the desktop drew every list item as a label, so template-fields' "Insert" rows (list items with an id) did nothing
+    let _t = turn();
+    let clicks = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = clicks.clone();
+    let p = plugin(move |c, _| {
+        if c.kind == CallKind::Ui {
+            seen.lock().unwrap().push(c.widget.clone().unwrap_or_default());
+            return answer(vec![], None, vec![]);
+        }
+        let items = vec![plugin_api::action::ListItem { id: Some("ins-0".into()), text: "Insert: Sample".into() }];
+        answer(vec![Action::UiPanel { panel: "side".into(), widgets: vec![Widget::List { items }] }], None, vec![])
+    });
+    let mut s = setup(p, &["abc"]);
+    go(&mut s).unwrap();
+    crate::frame(&mut s, "en");
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let mut frame = |events: Vec<egui::Event>| {
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| crate::show_panel(&mut s, ui));
+        out.textures_delta.clear();
+    };
+    frame(vec![]);
+    // the panel is on the right (default width 260): click down its first column until the item answers
+    let pointer = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for y in (20..300).step_by(4) {
+        let pos = egui::pos2(565.0, y as f32);
+        frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
+        frame(vec![pointer(pos, false)]);
+        if !clicks.lock().unwrap().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(*clicks.lock().unwrap(), vec!["ins-0".to_string()]);
+}
+
 mod web_bridge {
     //! The page-hosted plugin: pending state, input lock, transferred blobs, stale, timeout and abort (PLAN section 4.6).
     use super::*;

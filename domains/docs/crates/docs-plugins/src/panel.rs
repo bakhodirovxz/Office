@@ -25,7 +25,17 @@ fn draw(ui: &mut egui::Ui, plugin: &Plugin, widgets: &[Widget], fields: &mut std
             }
             Widget::List { items } => {
                 for i in items {
-                    ui.label(format!("\u{2022} {}", i.text));
+                    // an item with an id is clickable, as on the web page host (template-fields' "Insert" rows)
+                    match &i.id {
+                        Some(id) => {
+                            if ui.button(&i.text).clicked() {
+                                evs.push(Ev::Click(id.clone()));
+                            }
+                        }
+                        None => {
+                            ui.label(format!("\u{2022} {}", i.text));
+                        }
+                    }
                 }
             }
             Widget::Button { id, label } => {
