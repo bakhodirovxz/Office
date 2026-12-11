@@ -99,7 +99,7 @@ public class MainActivity extends Activity {
 
     // Android 12+ shows the system splash until the activity draws its first frame, and that frame was a white WebView for several seconds while the shell
     // loaded (docs/phase6/narrow.md section 3 step 1): hold the first frame until the shell has painted, so the splash is followed by Home. A page that
-    // never answers does not keep the splash up for more than 4 s.
+    // never answers does not keep the splash up for more than 10 s.
     void holdSplash() {
         final View v = findViewById(android.R.id.content);
         v.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
@@ -109,7 +109,7 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        new Handler(Looper.getMainLooper()).postDelayed(() -> shellUp = true, 4000);
+        new Handler(Looper.getMainLooper()).postDelayed(() -> shellUp = true, 10000);
     }
 
     void setUp() {
