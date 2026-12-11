@@ -271,6 +271,11 @@ C2R 2016+ reads HKCU and HKLM Addins keys natively; C2R 2013 needs per-machine k
 - Version and names: one source, `brand/brand.toml` `[product]` (`name`, `vendor`, `version`, `copyright`): the MSI
   (`<name> Office add-in`, version), the C# assembly attributes and a VERSIONINFO resource in both Rust DLLs
   (`build.sh`, checked after every build).
+- **Install-time check** (0.2.2, D11): after InstallFinalize the MSI runs `diagnose.ps1 -Installer` (WixQuietExec, output
+  in the MSI log): it removes the add-in's Disabled Items entries, resets LoadBehavior, adds `DoNotDisableAddinList`, and
+  shows what it cannot fix (policy, AppLocker, .NET, no Office, another account) in one box in the Office UI language, only
+  with a full/reduced UI. Start menu `<name> Office add-in` reruns it (`-Gui`); per-machine installs add Active Setup
+  (`-Quiet`, once per user per version). Details: `docs/ms-addin/install.md`, "The install-time check".
 
 ### 6.3 Group Policy / IT
 
@@ -300,7 +305,11 @@ C2R 2016+ reads HKCU and HKLM Addins keys natively; C2R 2013 needs per-machine k
   Excel / PowerPoint (PowerPoint is single-instance: skipped if one is already running). An instance holding a file the
   test did not open is never quit (made visible instead), and each test's own Office process must exit afterwards.
 - `integrations/ms-office/test/msi-smoke.ps1 -Out <OFFICE_TARGET>`: builds the MSI, installs it per user, runs the
-  Excel smoke test against the **installed** add-in, uninstalls, checks no key, no file and no Restart Manager action.
+  Excel smoke test against the **installed** add-in, uninstalls, checks no key (including the check's
+  `DoNotDisableAddinList` values), no Start-menu entry, no file and no Restart Manager action.
+- `integrations/ms-office/test/msi-repair.ps1 -Msi <per-user msi>`: the install-time check end to end (a planted Disabled
+  Items record and LoadBehavior 2 are repaired by a `/qn` install, then an interactive Word loads the add-in and shows its
+  tab; a planted test policy is reported in the log and the silent install does not wait). install.md, "Tested".
 - CI: `.github/workflows/ms-addin.yml` (not enabled; section 12).
 
 ## 8. Risks
@@ -437,6 +446,12 @@ Taken on 2026-11-05.
   (`Options::latin_upgrade`, FFI flag 8). On a whole-file run (nothing selected) a paragraph with at least 2 distinct
   English function words is left alone (`upgrade_skip_english`, flag 16); a real selection upgrades everything.
 - **D10 Own ribbon tab** (0.2.0, owner 2026-11-21): the buttons moved from the Review tab to a tab named after the product.
+- **D11 The installer finds and fixes why the add-in does not show, or says why** (0.2.2, owner 2026-12-10: "o'zi xatolikni
+  topib tuzatsin yoki xatolikni ko'rsatsin"). The existing `diagnose.ps1` runs as an MSI custom action (WixQuietExec, no
+  new runtime dependency: Windows PowerShell); per-machine users get it through Active Setup (the MSI cannot reach their
+  HKCU; a check inside the add-in cannot run while Office has disabled it); a Start-menu entry reruns it without admin
+  rights. Prevention where Office supports it: `Resiliency\DoNotDisableAddinList` (slow-load disabling, Office 2013+);
+  only the "List of managed add-ins" policy (IT) also stops the crash/hang hard-disable.
 - **D7 Office.js: later**, no code now. (2026-11-05)
 - **D8 Large documents: the normal mode (one Undo step) is the default; the fast mode is opt-in behind a standard
   Yes/No warning that Undo will take several steps.** (2026-11-05)

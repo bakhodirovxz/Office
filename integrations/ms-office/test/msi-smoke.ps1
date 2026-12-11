@@ -28,6 +28,15 @@ function Keys {
     $h = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', $view)
     try { foreach ($k in $keys) { if ($null -ne $h.OpenSubKey($k)) { $found += "$view $k" } } } finally { $h.Dispose() }
   }
+  # the install-time check: DoNotDisableAddinList values (HKCU, 64-bit view) and the Start-menu entry
+  $h = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
+  foreach ($app in 'Word', 'Excel', 'PowerPoint') {
+    $k = $h.OpenSubKey("Software\Microsoft\Office\16.0\$app\Resiliency\DoNotDisableAddinList")
+    if ($k -and $null -ne $k.GetValue($ProgId)) { $found += "DoNotDisableAddinList $app" }
+  }
+  $brand = (Get-Content (Join-Path $here '..\..\..\brand\brand.toml') -Raw) -replace '(?s).*?\nname = "([^"]*)".*', '$1'
+  $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) "$brand Office add-in.lnk"
+  if (Test-Path $lnk) { $found += "shortcut $lnk" }
   $found
 }
 

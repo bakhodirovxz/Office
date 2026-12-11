@@ -22,9 +22,25 @@
     <!-- the 32-bit registry component needs a 32-bit directory (ICE80); it holds no files -->
     <StandardDirectory Id="ProgramFilesFolder" />
 
+    <StandardDirectory Id="ProgramMenuFolder" />
+
     <Feature Id="Main" Title="Office add-in" Level="1" AllowAbsent="no">
-      <ComponentGroupRef Id="Files" /><ComponentGroupRef Id="Registry" />
+      <ComponentGroupRef Id="Files" /><ComponentGroupRef Id="Registry" /><ComponentGroupRef Id="Check" />
     </Feature>
+
+    <!-- At the end of an install or repair, as the installing user: diagnose.ps1 -Installer removes our entries from Office's
+         Disabled Items, sets LoadBehavior back to 3, lists the add-in in DoNotDisableAddinList, and reports what it cannot fix
+         (policy, AppLocker, .NET, Office missing, installed for another account). WixQuietExec runs it without a window and
+         writes its output to the MSI log; the script shows a message box (owned by the msiexec client's window, so the
+         progress window cannot cover it) only when UILevel >= 4, so /qn, /qb and /passive never wait. Immediate, after
+         InstallFinalize: the files and keys are in place, and an immediate action runs as the installing user (its HKCU).
+         Return="ignore": a failing check never fails or rolls back the install. ADDINCHECK_ARGS: test hook only. -->
+    <SetProperty Id="WixQuietExecCmdLine" Before="AddinCheck" Sequence="execute" Condition="NOT REMOVE~=&quot;ALL&quot;"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]diagnose.ps1&quot; -Installer -UiLevel [UILevel] -ClientPid [CLIENTPROCESSID] [ADDINCHECK_ARGS]" />
+    <CustomAction Id="AddinCheck" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="AddinCheck" After="InstallFinalize" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
   </Package>
 
   <Fragment><ComponentGroup Id="Files">
@@ -35,6 +51,35 @@
     <Component Id="C_apache" Directory="INSTALLFOLDER"><File Id="F_apache" Source="$(var.Stage)\LICENSE-APACHE" KeyPath="yes" /></Component>
     <Component Id="C_ffi86" Directory="D_x86"><File Id="F_ffi86" Source="$(var.Stage)\x86\uz_translit_ffi.dll" KeyPath="yes" /></Component>
     <Component Id="C_ffi64" Directory="D_x64"><File Id="F_ffi64" Source="$(var.Stage)\x64\uz_translit_ffi.dll" KeyPath="yes" /></Component>
+  </ComponentGroup></Fragment>
+
+  <!-- The check: diagnose.ps1 with its identity and strings. Its Start-menu entry is in component R64 below. -->
+  <Fragment><ComponentGroup Id="Check">
+    <Component Id="C_diag" Directory="INSTALLFOLDER"><File Id="F_diag" Source="$(var.Stage)\diagnose.ps1" KeyPath="yes" /></Component>
+    <Component Id="C_ids" Directory="INSTALLFOLDER"><File Id="F_ids" Source="$(var.Stage)\addin-ids.ps1" KeyPath="yes" /></Component>
+    <Component Id="C_tsv" Directory="INSTALLFOLDER"><File Id="F_tsv" Source="$(var.Stage)\msaddin.tsv" KeyPath="yes" /></Component>
+
+    <!-- Office 2013+ does not turn off a slow-starting add-in listed here (HKCU only; KB 2758876:
+         https://learn.microsoft.com/troubleshoot/outlook/performance/add-ins-are-user-re-enabled-after-being-disabled ,
+         value 1 = boot load). It does not prevent the crash/hang hard-disable (Disabled Items); the check undoes that one.
+         16.0 = Office 2016/2019/2021/365, written here so a per-user uninstall removes it; the check also writes it for each user
+         of a per-machine install, and for 15.0 (Office 2013) where that version's settings exist. -->
+    <Component Id="R_keep" Directory="INSTALLFOLDER" Bitness="always64" Guid="*">
+      <?foreach App in Word;Excel;PowerPoint?>
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Office\16.0\$(App)\Resiliency\DoNotDisableAddinList" Name="$(var.ProgId)" Type="integer" Value="1" />
+      <?endforeach?>
+    </Component>
+
+    <!-- Per-machine only: the MSI cannot reach other users' HKCU, so Active Setup runs the repair (-Quiet: no checks, no UI,
+         about 2 s) once per user at their next logon, and again after each upgrade (Version). Uninstall removes the key. -->
+    <Component Id="R_activesetup" Directory="INSTALLFOLDER" Bitness="always64" Guid="*" Condition="ALLUSERS=1">
+      <RegistryKey Root="HKLM" Key="Software\Microsoft\Active Setup\Installed Components\$(var.UpgradeCode)" ForceDeleteOnUninstall="yes">
+        <RegistryValue Type="string" Value="$(var.ProductName)" KeyPath="yes" />
+        <RegistryValue Name="Version" Type="string" Value="$(var.ActiveSetupVersion)" />
+        <RegistryValue Name="IsInstalled" Type="integer" Value="1" />
+        <RegistryValue Name="StubPath" Type="string" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]diagnose.ps1&quot; -Quiet" />
+      </RegistryKey>
+    </Component>
   </ComponentGroup></Fragment>
 
   <!-- The same keys as register.ps1, once per registry view (Bitness always64 / always32), Word + Excel + PowerPoint. -->
@@ -53,6 +98,13 @@
         <RegistryValue Key="InprocServer32" Name="RuntimeVersion" Type="string" Value="v4.0.30319" />
         <RegistryValue Key="InprocServer32" Name="CodeBase" Type="string" Value="file:///[INSTALLFOLDER]UzTranslit.OfficeAddin.dll" />
       </RegistryKey>
+      <?if $(Bits) = 64?>
+      <!-- Start menu, named like the product: reruns the check as whoever clicks it, without admin rights (-Gui: repair, then one
+           message box). In this component because a non-advertised shortcut needs a registry key path (ICE43/ICE57). -->
+      <Shortcut Id="S_check" Directory="ProgramMenuFolder" Name="$(var.ProductName)" WorkingDirectory="INSTALLFOLDER"
+        Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
+        Arguments="-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]diagnose.ps1&quot; -Gui" />
+      <?endif?>
       <RegistryKey Root="HKMU" Key="Software\Classes\$(var.ProgId)" ForceDeleteOnUninstall="yes">
         <RegistryValue Key="CLSID" Type="string" Value="$(var.Clsid)" />
       </RegistryKey>

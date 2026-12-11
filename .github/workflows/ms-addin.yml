@@ -40,6 +40,7 @@ jobs:
           rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --target i686-pc-windows-msvc,x86_64-pc-windows-msvc
           # WiX 5.0.2 pinned (WiX v6 and later carry the Open Source Maintenance Fee).
           dotnet tool install --global wix --version 5.0.2
+          "$(cygpath -u "$USERPROFILE")/.dotnet/tools/wix.exe" extension add -g WixToolset.Util.wixext/5.0.2   # WixQuietExec: the install-time check
           echo "OFFICE_TARGET=$(cygpath -m "$RUNNER_TEMP")/addin" >> "$GITHUB_ENV"
           echo "ADDIN_OFFLINE=" >> "$GITHUB_ENV"   # the runner has no cargo cache: let cargo fetch (the FFI crate has no deps)
 

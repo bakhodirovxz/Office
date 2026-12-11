@@ -18,6 +18,7 @@ param(
   [string]$AddinDir,   # build.sh output; default $env:OFFICE_TARGET\ms-office\addin
   [string]$Out,        # stage, wix scratch and the .msi; default $env:OFFICE_TARGET\ms-office\msi
   [string]$Wix,        # WiX 5.0.2 wix.exe; default $env:WIX, PATH, or the dotnet global tool
+  [string]$UtilExt,    # WixToolset.Util.wixext 5.0.2 (WixQuietExec): a .dll path; default $env:WIX_UTIL_EXT, else the wix extension cache
   [switch]$PerMachine,
   [string]$Version,   # override brand.toml's version (upgrade tests)
   [string]$Pfx, [securestring]$PfxPassword, [string]$PfxPasswordFile,
@@ -52,6 +53,8 @@ New-Item -ItemType Directory -Force "$stage\x86", "$stage\x64" | Out-Null
 Copy-Item $dll, "$AddinDir\brand-name.txt" $stage
 foreach ($a in 'x86', 'x64') { Copy-Item "$AddinDir\$a\uz_translit_ffi.dll" "$stage\$a" }
 foreach ($f in 'NOTICE', 'LICENSE-MIT', 'LICENSE-APACHE') { Copy-Item (Join-Path $repo $f) $stage }
+# the install-time check (installer/addin.wxs "Check"): the script, the identity it dot-sources, its strings
+Copy-Item "$here\diagnose.ps1", "$here\addin-ids.ps1", (Join-Path $repo 'i18n\msaddin.tsv') $stage
 
 $signArgs = @{}
 if ($Pfx) { $signArgs.Pfx = $Pfx; if ($PfxPassword) { $signArgs.PfxPassword = $PfxPassword }; if ($PfxPasswordFile) { $signArgs.PfxPasswordFile = $PfxPasswordFile } }
@@ -66,7 +69,9 @@ if ($sign) {
 $scope = if ($PerMachine) { 'perMachine' } else { 'perUserOrMachine' }
 $msi = Join-Path $Out ("$id-office-addin-$Version-x64" + $(if ($PerMachine) { '-machine' }) + '.msi')
 $env:TEMP = $Out; $env:TMP = $Out   # keep wix scratch off C:
-& $Wix build -arch x64 -o $msi "$here\installer\addin.wxs" `
+if (-not $UtilExt) { $UtilExt = if ($env:WIX_UTIL_EXT) { $env:WIX_UTIL_EXT } else { 'WixToolset.Util.wixext' } }
+& $Wix build -arch x64 -o $msi "$here\installer\addin.wxs" -ext $UtilExt `
+  -d "ActiveSetupVersion=$($Version -replace '\.', ',')" `
   -d "Stage=$stage" -d "ProductName=$brand Office add-in" -d "Brand=$brand" -d "Vendor=$vendor" -d "Version=$Version" `
   -d "UpgradeCode=$UpgradeCode" -d "Scope=$scope" -d "Clsid=$Clsid" -d "ProgId=$ProgId" -d "ClassName=$ClassName" `
   -d "Assembly=$asm" -d "FriendlySuffix=$FriendlySuffix" -d "AddinDescription=$Description"

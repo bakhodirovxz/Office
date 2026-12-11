@@ -8,8 +8,9 @@ Everything here is in `integrations/ms-office/`. The product name, vendor and ve
 
 Needs: Rust (rustup) with the `i686-pc-windows-msvc` and `x86_64-pc-windows-msvc` targets, Visual Studio or the
 Build Tools (MSVC linker, MSBuild's Roslyn `csc.exe`, found with vswhere or given as `CSC`), the Windows SDK (`rc.exe`)
-and WiX 5.0.2 (`dotnet tool install --global wix --version 5.0.2`, or `WIX` / `-Wix`). `OFFICE_TARGET` is the build
-output root (any folder).
+and WiX 5.0.2 (`dotnet tool install --global wix --version 5.0.2`, or `WIX` / `-Wix`) with its Util extension
+(`wix extension add -g WixToolset.Util.wixext/5.0.2`, or the `.dll` path in `WIX_UTIL_EXT` / `-UtilExt`; it provides
+WixQuietExec for the install-time check). `OFFICE_TARGET` is the build output root (any folder).
 
 ```powershell
 $env:OFFICE_TARGET = 'D:\build\office-addin'   # any folder
@@ -25,7 +26,10 @@ powershell -File integrations/ms-office/build-msi.ps1 -PerMachine
 brand.toml, e.g. to test an upgrade), and the signing options below. It reads the assembly full name from the built DLL.
 The package is built `-arch x64` (it must write both registry views), so **32-bit Windows is not supported**; 32-bit Office
 on 64-bit Windows is (the 32-bit view is registered, and the add-in loads `x86\uz_translit_ffi.dll`).
-`wix msi validate <msi>` works offline; its only message is ICE61 (same-version upgrades allowed).
+`wix msi validate <msi>` works offline. Expected messages: ICE61 (same-version upgrades allowed); ICE57 on component `R64`
+(the Start-menu shortcut sits in the HKMU component so it follows the install scope; ICE57 cannot evaluate a
+per-user-or-machine key path); and, in the per-user package only, ICE105 warnings for the Active Setup key (HKLM, installed
+only when `ALLUSERS=1`).
 
 ## Install
 
@@ -55,9 +59,59 @@ Same layout as `register.ps1` (the dev tool), under `HKMU` (HKCU per-user, HKLM 
   `ThreadingModel`, `Class`, `Assembly`, `RuntimeVersion`, `CodeBase` = `file:///<install dir>\UzTranslit.OfficeAddin.dll`).
 - `Software\Classes\UzTranslit.OfficeAddin\CLSID`.
 - `Software\Microsoft\Office\{Word,Excel,PowerPoint}\Addins\UzTranslit.OfficeAddin`: `FriendlyName`, `Description`, `LoadBehavior=3`.
-- Files: `UzTranslit.OfficeAddin.dll`, `x86\` and `x64\uz_translit_ffi.dll`, `brand-name.txt`, `NOTICE`, `LICENSE-MIT`, `LICENSE-APACHE`.
+- Files: `UzTranslit.OfficeAddin.dll`, `x86\` and `x64\uz_translit_ffi.dll`, `brand-name.txt`, `NOTICE`, `LICENSE-MIT`, `LICENSE-APACHE`,
+  and the check: `diagnose.ps1`, `addin-ids.ps1`, `msaddin.tsv` (its strings).
+- Start menu: `<brand> Office add-in` (all-users menu for a per-machine install), which runs the check (below).
+- HKCU (64-bit view): `Software\Microsoft\Office\16.0\{Word,Excel,PowerPoint}\Resiliency\DoNotDisableAddinList`, value
+  `UzTranslit.OfficeAddin` = 1 (DWORD).
+- Per-machine only: `HKLM\Software\Microsoft\Active Setup\Installed Components\<UpgradeCode>` (`StubPath`, `Version` = the
+  product version, `IsInstalled`).
 
-Uninstall removes the files, the install folders and every key above (`ForceDeleteOnUninstall`).
+Uninstall removes the files, the install folders, the shortcut and every key above (`ForceDeleteOnUninstall`). Not removed:
+what the check wrote itself into each user's HKCU (`DoNotDisableAddinList` for users of a per-machine install, and the 15.0
+values on PCs with Office 2013 settings); a value naming an add-in that is gone does nothing.
+
+## The install-time check: what it repairs and what it shows (0.2.2)
+
+An MSI that installs without an error does not guarantee that Office loads the add-in. At the end of every install and
+repair, as the installing user, the MSI runs `diagnose.ps1 -Installer` (custom action `AddinCheck`, WixQuietExec: no window,
+its output goes to the MSI log as `WixQuietExec:` lines, ending in `RESULT: fixed=<n> unfixed=<kinds>`). It never fails or
+rolls back the install.
+
+| Cause | What happens |
+|---|---|
+| Office hard-disabled the add-in after a crash or hang (*Disabled Items*, `HKCU\...\<ver>\<App>\Resiliency\DisabledItems`) | **repaired**: our entries removed (Word/Excel/PowerPoint, Office 2010-365) |
+| `LoadBehavior` not 3 (soft-disabled after a failed load, or unticked) | **repaired**: the MSI rewrites 3; the check also fixes it in HKCU (HKLM when elevated) |
+| Office 2013+ turning off a slow-starting add-in | **prevented** where Office supports it: `Resiliency\DoNotDisableAddinList` = 1 ([KB 2758876](https://learn.microsoft.com/troubleshoot/outlook/performance/add-ins-are-user-re-enabled-after-being-disabled), HKCU only). It does not prevent the crash/hang hard-disable (Microsoft: "You cannot prevent ... disabling add-ins ... [when] the add-in crashes"); only the policy below does |
+| Internet mark (`Zone.Identifier`) on the DLL | **repaired** when the user can write the file |
+| Policy blocks it ("Block all unmanaged add-ins" without our ProgId, "List of managed add-ins" = 0, all add-ins disabled) | **shown** |
+| AppLocker DLL rules block the install folder | **shown** |
+| .NET Framework 4 missing | **shown** |
+| Installed under another account ("Run as" an admin: the per-user registration goes to that account) | **shown** (the desktop's owner differs from the installing account) |
+| No desktop Word, Excel or PowerPoint | **shown** |
+| Missing files, broken registration, HKLM `LoadBehavior` without elevation | **shown** ("install it again") |
+
+**Shown** = one message box at the end of the install, in the Office UI language (uz-Latn, uz-Cyrl, ru, en; strings
+`setup.*` in `i18n/msaddin.tsv`), only when the install has a full or reduced UI (`UILevel` 4 or 5: a double-click,
+`/qf`, `/qr`). Silent and basic installs (`/qn`, `/qb`, `/passive`, GPO, Intune, SCCM) never show it and never wait; the
+same problems are in the MSI log. Nothing is shown when everything was fine or was repaired.
+
+**Later, as any user, without admin rights:** Start menu > `<brand> Office add-in` runs `diagnose.ps1 -Gui`: it repairs the
+same things, then shows one box (no problem / repaired, restart Office / the list of what someone else must fix).
+
+**Per-machine installs:** the MSI cannot reach other users' HKCU (where Disabled Items lives), so it registers an **Active
+Setup** component: at each user's next logon (and again after each upgrade) Windows runs `diagnose.ps1 -Quiet` once as that
+user (repairs only, no checks, no window; about 2 s on the test PC). Chosen over a Run key or a scheduled task (every logon,
+for ever) and over a check inside the add-in (a disabled add-in never runs). A user disabled later reruns the Start-menu
+entry. With the "List of managed add-ins" policy = 1 (below) Office never disables it in the first place.
+
+Test hooks (not for production): `ADDINCHECK_ARGS` passes extra arguments to the script, e.g.
+`ADDINCHECK_ARGS="-PolicyRoot Software\TestPolicies"` (read policies from a key a standard user can write) or `"-Lang uz_cyrl"`.
+
+Limits: the check runs in Windows PowerShell 5.1 (Windows 8.1 has 4.0, also fine), which a Group Policy execution policy of
+`AllSigned`, or AppLocker script rules (Constrained Language mode) for the per-user folder, can stop: then the install still
+succeeds, the MSI log shows the failure, and nothing is repaired. The Start-menu entry has the PowerShell icon and an English
+product name (MSI shortcut names are not localized at run time).
 
 ## Signing
 
@@ -114,13 +168,18 @@ SignPath Foundation offers free code signing for open-source projects. It is the
 
 ## Troubleshooting: installed without an error, but the tab is not in Word
 
-Run `integrations/ms-office/diagnose.ps1` on that PC, **logged on as the user who does not see the add-in** (read-only; `-Fix`
-repairs only what Office itself changed). It checks, in this order of likelihood:
+Since 0.2.2 the installer runs this check itself (see "The install-time check" above), and the user can rerun it from the
+Start menu (`<brand> Office add-in`). By hand: run `integrations/ms-office/diagnose.ps1` (also installed next to the add-in)
+on that PC, **logged on as the user who does not see the add-in** (read-only; `-Fix` repairs only what Office itself
+changed). It checks, in this order of likelihood:
 
 1. **Office disabled it.** After a crash or a hang while the add-in was loaded (0.2.0 froze Word for minutes on large text-box
    documents; fixed in 0.2.1), Office puts it under *Disabled Items* (`HKCU\Software\Microsoft\Office\<ver>\<App>\Resiliency\DisabledItems`)
    or sets `LoadBehavior` to 2. A reinstall does not clear either. Word: File > Options > Add-ins > Manage: *Disabled Items* >
-   Go > select it > Enable (or COM Add-ins > tick it), or `diagnose.ps1 -Fix`. Seen on the dev PC on 2026-12-10.
+   Go > select it > Enable (or COM Add-ins > tick it), or `diagnose.ps1 -Fix`. Seen on the dev PC on 2026-12-10. Note: with
+   such a record Word 2019 still reports the add-in as connected (`COMAddIns(...).Connect = True`) but builds no ribbon tab,
+   so "Connect=True" alone does not prove the tab is visible. A Word started for automation (`New-Object -ComObject`)
+   ignores Disabled Items altogether. (A record Word honours: type 1, the lower-case DLL path; checked 2026-12-10.)
 2. **Installed for another account.** The default MSI is per-user: an install run by an admin account (or "Run as") registers
    the add-in for that account only. Install as the user, or deploy the per-machine MSI.
 3. **Policy:** "Block all unmanaged add-ins" without our ProgId in "List of managed add-ins" (see above), or all add-ins disabled.
@@ -135,3 +194,19 @@ disables it.
 Tested on the dev PC: build, `wix msi validate`, per-user install, upgrade, uninstall, signing with the dev certificate.
 **Not tested:** per-machine install (needs admin), the GPO variant, 32-bit Windows (unsupported), Office actually loading
 the installed add-in (Office was deliberately not started), a CodeBase under `Program Files` (path with a space).
+
+## Tested / not tested: the install-time check (0.2.2, 2026-12-10, dev PC: Windows 10 22H2, Office 2019 C2R x86, no admin)
+
+`integrations/ms-office/test/msi-repair.ps1 -Msi <per-user msi>` (needs Word, none running): plants a Disabled Items record
+for the DLL and Word `LoadBehavior=2`, shows that an interactive Word then has no tab, installs with `/qn`, and checks the
+log, the registry and that Word loads the add-in **and shows its tab**; then plants a test policy and checks that a `/qn`
+install finishes on its own with the problem in the log. All checks passed.
+
+Also tested by hand: the message box with a full UI install (owned by the installer window, above it; one before the fix
+was covered by the topmost progress window), the four languages, the Start-menu entry (repaired a planted record; "no
+problem" box), the Active Setup command line run as a user (repaired a record and `LoadBehavior=2` in 0.7 s),
+`wix msi validate` of both packages (messages listed under Build).
+
+**Not tested:** the per-machine package installed (needs admin: Active Setup at a real logon, the all-users Start menu,
+HKLM `LoadBehavior`), a real "Run as" install under another account (the desktop-owner check), real Group Policy, AppLocker
+or WDAC, PowerShell `AllSigned`/Constrained Language mode, Office 2010/2013, Windows 8.1/11, a machine without .NET 4.
