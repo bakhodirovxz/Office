@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Sat, 12 Dec 2026 09:30:00 +0500
+Subject: [PATCH] pdfcraft: sign uses bit_width_vartime (crypto-bigint 0.7.12)
+
+crypto-bigint 0.7.12 (with p521 0.14.1, pdfcraft/0928) deprecates BoxedUint::bits_vartime in favour of bit_width_vartime, the same
+value; the clippy ratchet fails on the deprecation. One call in the P-521 scalar multiplication.
+---
+
+diff --git a/crates/sign/src/ec512.rs b/crates/sign/src/ec512.rs
+index 53c73e54..eeb18782 100644
+--- a/crates/sign/src/ec512.rs
++++ b/crates/sign/src/ec512.rs
+@@ -109,7 +109,7 @@ impl Curve {
+     /// `k · p`, double-and-add from the top bit.
+     fn mul(&self, k: &BoxedUint, p: &Point) -> Point {
+         let mut acc: Point = None;
+-        for i in (0..k.bits_vartime()).rev() {
++        for i in (0..k.bit_width_vartime()).rev() {
+             acc = self.double(&acc);
+             if bool::from(k.bit(i)) {
+                 acc = self.add(&acc, p);
