@@ -1,6 +1,11 @@
 # Office suite on the Craft engines — agent working rules
 
-**Current phase: Phase 7 (Plugins)** (branch `phase-7`, worktree `E:/office-wt/phase-7`, plan docs/phase7/PLAN.md; started early 2026-11-03).
+**Current phase: Phase 9 (Real-time co-editing)**, from the Phase 7 gate (owner "Go" 2026-12-12): write the plan, then only the
+CRDT-vs-OT spike after the owner's go. Branch `phase-9` from `phase-7`. Phase 8 (fidelity) runs continuously; report the loss-rate
+trend with the Phase 9 plan.
+**Phase 7 gate passed 2026-12-12** (owner "Go", all recommendations of docs/phase7/gate-review.md: first-party signing key to be
+made by the owner and kept offline, the ~35 ms translit gap and large-Sheets slowness accepted for v1, the SDK sample plugin out
+of the APK, the 17 Low findings after the gate). Phase 7 fixes and follow-ups still go on `phase-7` and are merged forward.
 **Phase 6 gate passed 2026-12-09** (owner "Go"; close-out docs/phase6/gate-review.md §9; Docs scope, WP14 still open until the phone).
 Phase 6 fixes and follow-ups still go on `phase-6` and are merged forward, never the other way.
 **Phase 5 gate passed 2026-11-27** (owner "Go"; close-out docs/phase5/gate-review.md §10). Phase 5 fixes, if any, still go on
