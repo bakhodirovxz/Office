@@ -2545,3 +2545,14 @@ installer stays the path for replacing a running ONLYOFFICE container.
 - **WP11 TalkBack run (new finding F7):** the palette is announced and works, but it opens only with a hardware F1 and F6 has no target, because the phone layout hides the shell bar with `display: none` (`web/shell/shell.css:36`). The `a11y-palette.md` "Tab to Commands" path holds on the desktop layout only. Fixed on branch `p6-palette` (2026-11-29): the bar stays in the accessibility tree on the phone, visually hidden and shown by `:focus-within`; see `a11y-palette.md`.
 - **gridcraft/0190 checked (new finding F8):** no character is lost (36 of 36 trials), but a fast burst (0 to 5 ms per character) can come out in the wrong order (8 of 12 at 0 ms, 2 of 12 at 5 ms, 0 of 12 at 15 ms; desktop Chromium; also seen with an Android `input text` burst). The baseline without 0190 loses characters in 11 of 12 zero-delay trials. Gboard cannot reach the type-ahead state in Sheets on a phone (a cell tap does not raise the keyboard).
 - Notes: the AVD had to be copied to E: (C: 1.6 GB free; the emulator refuses to start below its disk threshold). Docs fixes: PLAN.md header, the WP13 "WP5 is NOT done" entry above is annotated as superseded (2026-11-12), checklist top table.
+
+## Phase 9 (branch `phase-9` from `phase-7` 364028fd, worktree `E:/office-wt/phase-9`): plan, 2026-12-12
+- Phase 7 gate passed 2026-12-12 (owner "Go"); the owner accepted: Phase 9 plan first, the CRDT-vs-OT spike only after the owner's go,
+  Phase 8 continuous with the loss-rate trend reported with the plan. **No spike or product code yet.**
+- **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
+  diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
+  stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.
+- **Phase 8 loss-rate trend** (`docs/phase9/fidelity-trend.md`, `fidelity-directions` on 364028fd, same synthetic fixtures as 2026-10-22):
+  91 directions, 119 cases; loss rate 43.6 % -> 41.2 %; Docs 19 cases better, none worse; **silent losses 4 -> 5: NEW
+  `pdf.pdf2docx|p2d_widths.pdf|tables`** (native export drops the table, letters all kept, so the PdfTextGuard stays quiet): job red, a
+  Phase 8 fix for `phase-4`. Corpus still not delivered. `scripts/fidelity/fid/util.py` now takes the CLI paths from `OFFICE_TARGET`.
