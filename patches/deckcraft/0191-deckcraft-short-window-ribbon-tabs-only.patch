@@ -12,11 +12,11 @@ notes step aside as well. Taller windows are unchanged. The tabs now carry their
 ---
  crates/ui-egui/src/lib.rs                  |  1 +
  crates/ui-egui/src/office_overlay.rs       | 60 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
- crates/ui-egui/src/office_overlay_tests.rs | 77 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ crates/ui-egui/src/office_overlay_tests.rs | 76 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
  crates/ui-egui/src/office_toolbar.rs       |  4 ++++
  crates/ui-egui/src/ribbon.rs               | 99 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-----------------------------------
  crates/ui-egui/src/status.rs               | 12 +++++++++--
- 6 files changed, 213 insertions(+), 40 deletions(-)
+ 6 files changed, 212 insertions(+), 40 deletions(-)
 
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index 0e716c16..3d506f75 100644
@@ -102,7 +102,7 @@ diff --git a/crates/ui-egui/src/office_overlay_tests.rs b/crates/ui-egui/src/off
 index dd0210cc..d6e119c5 100644
 --- a/crates/ui-egui/src/office_overlay_tests.rs
 +++ b/crates/ui-egui/src/office_overlay_tests.rs
-@@ -263,3 +263,80 @@ fn shared_theme_wins_over_the_saved_appearance_at_start() {
+@@ -263,3 +263,79 @@ fn shared_theme_wins_over_the_saved_appearance_at_start() {
      let tags = [suite_core::settings::Theme::System, suite_core::settings::Theme::Light, suite_core::settings::Theme::Dark].map(|t| t.tag());
      assert_eq!(tags, ["system", "light", "dark"], "the tags this hook matches");
  }
@@ -174,7 +174,6 @@ index dd0210cc..d6e119c5 100644
 +/// browser) and the simple toolbar step aside.
 +#[test]
 +fn a_tiny_window_keeps_its_height_for_the_slide() {
-+    use egui_kittest::kittest::Queryable;
 +    let short = editor(915.0, 412.0, true);
 +    assert!(count(&short, "Comments") > 0 && count(&short, "Bold") > 0, "a short window keeps its title bar and toolbar");
 +    let tiny = editor(915.0, 200.0, true);
