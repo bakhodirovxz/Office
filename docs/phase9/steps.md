@@ -135,7 +135,7 @@ each editor holds after the same groups. Limits (timeout, memory) are the conver
 | Piece | Crate / file | In the Docs wasm? |
 |---|---|---|
 | Steps, codec, capture, apply, rebase, selective undo, client state machine, reference sequencer | `domains/docs/crates/docs-coedit` | **no**: linked by `docs-cli` (domain.toml `[cli] extensions`) and by WP6's co-edit module only |
-| Engine seam: `Session::coedit` slot (`Coedit` trait), id namespace (`Document::id_space`), stable revision ids | carried patches wordcraft/0170-0172 | yes, a few hundred bytes (measured, STATUS) |
+| Engine seam: `Session::coedit` slot (`Coedit` trait), id space (`wordcraft_doc::ids`, per thread, set around each command in a room), stable revision ids | carried patches wordcraft/0170-0172 | yes: the measured delta is in `docs/phase9/wp2-wp3.md` section 3.5 |
 | `coedit-apply` subcommand dispatch | wordcraft/0173 (`apps/wordcraft-cli`) | no (CLI only) |
 
 The seam is a trait object that stays `None` in a single-user session; the co-edit module installs it
