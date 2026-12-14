@@ -25,7 +25,11 @@ fn params(desc: &str) -> serde_json::Value {
             continue;
         }
         let ty = tail.trim_start()[1..].trim_start();
-        let v = if ty.starts_with("string") {
+        let v = if name == "color" {
+            serde_json::json!("FF0000")
+        } else if name == "props" {
+            serde_json::json!({"bold": true, "size": 13})
+        } else if ty.starts_with("string") {
             serde_json::json!(match name {
                 "style" => "Heading1",
                 "font" | "name" => "Arial",
@@ -65,7 +69,9 @@ pub fn run(passes: usize) {
     let (mut trials, mut changed, mut exact_fine, mut exact_coarse, mut misses) = (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut steps_by_kind: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut rng = Rng::new(9);
-    for (fname, base) in fixtures::small() {
+    let mut docs = fixtures::small();
+    docs.push(("tracked", tracked()));
+    for (fname, base) in docs {
         let mut s = Session::new(base.clone());
         for pass in 0..passes {
             for (id, desc) in &ids {
@@ -74,7 +80,9 @@ pub fn run(passes: usize) {
                     s = Session::new(base.clone());
                 }
                 let ps = s.doc.para_paths(StoryRef::Body);
-                let p = ps[rng.below(ps.len())].clone();
+                // table commands get the caret in a cell when there is a table
+                let cells: Vec<_> = ps.iter().filter(|p| p.0.len() >= 4).cloned().collect();
+                let p = if id.starts_with("table.") && !cells.is_empty() && !id.starts_with("table.insert") { cells[rng.below(cells.len())].clone() } else { ps[rng.below(ps.len())].clone() };
                 let len = s.doc.para(StoryRef::Body, &p).map(|x| x.len()).unwrap_or(0);
                 let para = s.doc.para(StoryRef::Body, &p).cloned().unwrap_or_default();
                 let a = para.clamp(rng.below(len + 1));
@@ -82,7 +90,17 @@ pub fn run(passes: usize) {
                 s.sel = Selection { anchor: Pos::new(StoryRef::Body, p.clone(), a), focus: Pos::new(StoryRef::Body, p, b) };
                 let before = s.doc.clone();
                 trials += 1;
-                if s.run(id, &params(desc)).is_err() {
+                let mut prm = params(desc);
+                // commands that name a comment get the first one
+                if let (Some(m), Some(cid)) = (prm.as_object_mut(), s.doc.comments.keys().next())
+                    && desc.contains("\"id\"")
+                {
+                    m.insert("id".into(), serde_json::json!(cid));
+                    if desc.contains("\"text\"") {
+                        m.insert("text".into(), serde_json::json!("edited"));
+                    }
+                }
+                if s.run(id, &prm).is_err() {
                     continue;
                 }
                 let (cap, exact) = capture_checked(&before, &s.doc);
@@ -136,4 +154,18 @@ pub fn run(passes: usize) {
     println!("\ncoarse: {}", list(Class::Coarse));
     println!("\nmisses: {}", list(Class::Miss));
     println!("\nno change seen: {}", list(Class::NoChange));
+}
+
+/// A document with tracked insertions and deletions by another author (review.accept/reject have something to do).
+fn tracked() -> wordcraft_doc::Document {
+    let mut s = Session::new(fixtures::text_doc());
+    s.author = "Carol".into();
+    let _ = s.run("review.trackChanges", &serde_json::json!({"value": true}));
+    for p in [1usize, 3, 5] {
+        s.sel = Selection::caret(Pos::body(p, 4));
+        let _ = s.run("text.insert", &serde_json::json!({"text": "tracked "}));
+        s.sel = Selection { anchor: Pos::body(p, 20), focus: Pos::body(p, 30) };
+        let _ = s.run("text.delete", &serde_json::json!({}));
+    }
+    fixtures::finish(s.doc)
 }

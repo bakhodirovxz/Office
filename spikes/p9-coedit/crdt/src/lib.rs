@@ -65,7 +65,7 @@ fn attrs_props(a: Option<&Attrs>) -> (CharProps, Option<String>) {
             if let Any::String(s) = v {
                 if &**k == "obj" {
                     obj = Some(s.to_string());
-                } else if let Ok(x) = serde_json::from_str::<Value>(s) {
+                } else if let Ok(x) = serde_json::from_slice::<Value>(s.as_bytes()) {
                     m.insert(k.to_string(), x);
                 }
             }
@@ -170,7 +170,7 @@ fn read_para<T: ReadTxn>(txn: &T, m: &MapRef) -> Paragraph {
             let Out::Any(Any::String(s)) = &ch.insert else { continue };
             let (props, obj) = attrs_props(ch.attributes.as_deref());
             if let Some(o) = &obj {
-                let o: Option<InlineObject> = serde_json::from_str(o).ok();
+                let o: Option<InlineObject> = serde_json::from_slice(o.as_bytes()).ok();
                 for c in s.chars() {
                     if c == OBJ
                         && let Some(o) = &o
@@ -190,15 +190,15 @@ fn read_para<T: ReadTxn>(txn: &T, m: &MapRef) -> Paragraph {
         let mut o = serde_json::Map::new();
         for (k, v) in pp.iter(txn) {
             if let Out::Any(Any::String(s)) = v
-                && let Ok(x) = serde_json::from_str::<Value>(&s)
+                && let Ok(x) = serde_json::from_slice::<Value>(s.as_bytes())
             {
                 o.insert(k.to_string(), x);
             }
         }
         p.props = serde_json::from_value(Value::Object(o)).unwrap_or_default();
     }
-    p.mark = out_str(m, txn, "mark").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-    p.section = out_str(m, txn, "sect").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    p.mark = out_str(m, txn, "mark").and_then(|s| serde_json::from_slice(s.as_bytes()).ok()).unwrap_or_default();
+    p.section = out_str(m, txn, "sect").and_then(|s| serde_json::from_slice(s.as_bytes()).ok()).unwrap_or_default();
     p
 }
 
@@ -206,7 +206,7 @@ pub fn read_block<T: ReadTxn>(txn: &T, m: &MapRef) -> Block {
     if out_str(m, txn, "k").as_deref() == Some("t") {
         let mut tb = Table::default();
         if let Some(s) = out_str(m, txn, "meta")
-            && let Ok((props, grid, controls)) = serde_json::from_str(&s)
+            && let Ok((props, grid, controls)) = serde_json::from_slice(s.as_bytes())
         {
             (tb.props, tb.grid, tb.controls) = (props, grid, controls);
         }
@@ -215,7 +215,7 @@ pub fn read_block<T: ReadTxn>(txn: &T, m: &MapRef) -> Block {
                 let Out::YMap(rm) = r else { continue };
                 let mut row = Row::default();
                 if let Some(s) = out_str(&rm, txn, "meta")
-                    && let Ok((props, controls)) = serde_json::from_str(&s)
+                    && let Ok((props, controls)) = serde_json::from_slice(s.as_bytes())
                 {
                     (row.props, row.controls) = (props, controls);
                 }
@@ -224,7 +224,7 @@ pub fn read_block<T: ReadTxn>(txn: &T, m: &MapRef) -> Block {
                         let Out::YMap(cm) = c else { continue };
                         let mut cell = Cell::default();
                         if let Some(s) = out_str(&cm, txn, "meta")
-                            && let Ok((props, controls)) = serde_json::from_str(&s)
+                            && let Ok((props, controls)) = serde_json::from_slice(s.as_bytes())
                         {
                             (cell.props, cell.controls) = (props, controls);
                         }
@@ -253,7 +253,7 @@ fn read_parts<T: ReadTxn>(txn: &T, parts: &MapRef) -> BTreeMap<u32, Part> {
         let (Ok(id), Out::YMap(pm)) = (k.parse::<u32>(), v) else { continue };
         let mut p = Part::default();
         if let Some(s) = out_str(&pm, txn, "meta")
-            && let Ok((kind, body)) = serde_json::from_str(&s)
+            && let Ok((kind, body)) = serde_json::from_slice(s.as_bytes())
         {
             (p.kind, p.body) = (kind, body);
         }
@@ -378,7 +378,7 @@ impl Replica {
                 r.roots.comments.insert(&mut txn, id.to_string(), s_any(js(c)));
             }
             for k in DOC_KEYS {
-                r.roots.doc.insert(&mut txn, *k, s_any(ap::doc_field(d, k).to_string()));
+                r.roots.doc.insert(&mut txn, *k, s_any(ap::doc_field(d, k)));
             }
             for (pass, m) in [(false, &d.media), (true, &d.passthrough)] {
                 for (k, v) in m {
@@ -407,17 +407,15 @@ impl Replica {
                 .comments
                 .iter(txn)
                 .filter_map(|(k, v)| match (k.parse::<u32>(), v) {
-                    (Ok(id), Out::Any(Any::String(s))) => serde_json::from_str(&s).ok().map(|c| (id, c)),
+                    (Ok(id), Out::Any(Any::String(s))) => serde_json::from_slice(s.as_bytes()).ok().map(|c| (id, c)),
                     _ => None,
                 })
                 .collect();
         }
         if doc {
             for k in DOC_KEYS {
-                if let Some(s) = out_str(&self.roots.doc, txn, k)
-                    && let Ok(v) = serde_json::from_str::<Value>(&s)
-                {
-                    let _ = ap::apply(d, &Step::DocSet { key: k.to_string(), value: v });
+                if let Some(s) = out_str(&self.roots.doc, txn, k) {
+                    let _ = ap::apply(d, &Step::DocSet { key: k.to_string(), value: s });
                 }
             }
         }
@@ -751,7 +749,7 @@ impl Replica {
             },
             Step::Notice { .. } => {}
             Step::DocSet { key, value } => {
-                self.roots.doc.insert(txn, key.as_str(), s_any(value.to_string()));
+                self.roots.doc.insert(txn, key.as_str(), s_any(value.clone()));
             }
             Step::MediaSet { pass, key, bytes } => match bytes {
                 Some(b) => {

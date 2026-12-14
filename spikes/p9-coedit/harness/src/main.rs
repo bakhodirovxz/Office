@@ -22,6 +22,9 @@ use rayon::prelude::*;
 
 use crate::sim::{Cfg, Res};
 
+#[global_allocator]
+static ALLOC: metrics::Counting = metrics::Counting;
+
 fn arg(a: &[String], i: usize) -> Option<&str> {
     a.get(i).map(|s| s.as_str())
 }
@@ -37,6 +40,16 @@ fn main() {
         Some("bench") => metrics::bench(arg(&a, 2).expect("108-page docx"), arg(&a, 3).unwrap_or("all")),
         Some("rt") => rt::main(&a[2..]),
         Some("case") => case(arg(&a, 2).expect("case file")),
+        Some("rtcheck") => rt::check(&a[2..]),
+        Some("dumpbase") => {
+            let d = match arg(&a, 2).unwrap_or("text") {
+                "table" => fixtures::table_doc(),
+                "comments" => fixtures::comments_doc(),
+                "text" => fixtures::text_doc(),
+                f => fixtures::load(f),
+            };
+            std::fs::write(arg(&a, 3).expect("out.json"), serde_json::to_vec(&d).unwrap()).unwrap();
+        }
         _ => eprintln!("usage: see the module doc"),
     }
 }

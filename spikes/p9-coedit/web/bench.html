@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>p9 wasm bench</title>
+<script type="module">
+// M4 / M6 in Chromium: each export is timed one call at a time with performance.now() (cross-origin isolated: 5 us).
+import init, * as w from './p9_wasm.js';
+const t = () => performance.now();
+const stats = (v) => { const s = [...v].sort((a, b) => a - b); const q = (p) => s[Math.round((s.length - 1) * p)]; return { n: s.length, p50: q(0.5), p95: q(0.95), max: q(1) }; };
+const r = { isolated: crossOriginIsolated };
+await init();
+const bytes = new Uint8Array(await (await fetch('uz108.docx')).arrayBuffer());
+let t0 = t(); r.blocks = w.load(bytes); r.load_ms = t() - t0;
+// B: S0 capture on a keystroke (includes the model clone and the insert)
+for (let i = 0; i < 20; i++) w.b_capture_keystroke();
+let v = []; for (let i = 0; i < 1000; i++) { t0 = t(); w.b_capture_keystroke(); v.push(t() - t0); }
+r.b_capture_keystroke = stats(v);
+v = []; for (let i = 0; i < 1000; i++) { t0 = t(); w.base_keystroke(); v.push(t() - t0); }
+r.keystroke_without_capture = stats(v);
+// B: remote keystroke received, with 0 and with 5 pending local steps
+for (const pend of [0, 5]) {
+  w.b_setup(); if (pend) w.b_local_pending(pend);
+  v = [];
+  for (let i = 0; i < 300; i++) { const m = w.b_remote_message(); t0 = t(); w.b_receive(m); if (i >= 10) v.push(t() - t0); }
+  r['b_receive_pending_' + pend] = stats(v);
+}
+// B: 300 pending local keystrokes rebased through 300 remote keystrokes (one arriving batch)
+w.b_setup(); w.b_local_pending(300); w.b_typist_keystrokes(300);
+{ const m = w.b_submit(); t0 = t(); w.b_receive(m); r.b_rebase_300_through_300_ms = t() - t0; }
+// A: Y document build (M6), local keystroke, remote keystroke received
+v = []; for (let i = 0; i < 3; i++) { t0 = t(); r.a_state_bytes = w.a_build(); v.push(t() - t0); }
+r.a_build_ydoc = stats(v);
+w.a_setup();
+const vl = []; v = [];
+for (let i = 0; i < 300; i++) { t0 = t(); const u = w.a_local_keystroke(); const tl = t() - t0; t0 = t(); w.a_receive(u); if (i >= 10) { vl.push(tl); v.push(t() - t0); } }
+r.a_local_keystroke_with_capture = stats(vl);
+r.a_receive = stats(v);
+r.a_replicas_equal = w.a_equal();
+window.result = r;
+</script>

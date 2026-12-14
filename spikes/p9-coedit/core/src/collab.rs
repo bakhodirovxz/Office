@@ -16,7 +16,7 @@ pub struct Group {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub enum Msg {
     /// Client -> server: "I hold the log up to `seq`".
     Hello { seq: u64 },
@@ -118,7 +118,7 @@ pub fn apply_group(d: &mut Document, steps: &[Step]) -> (Vec<Step>, usize) {
             Ok(()) => out.push(st),
             Err(e) => {
                 failed += 1;
-                if std::env::var("P9_DEBUG_FAIL").is_ok() {
+                if crate::debug("P9_DEBUG_FAIL") {
                     eprintln!("APPLY FAIL {}: {e}: {}", st.kind(), serde_json::to_string(&st).unwrap_or_default().chars().take(300).collect::<String>());
                 }
             }
@@ -218,7 +218,7 @@ impl Client {
                     self.inflight = None;
                     self.stats.acks += 1;
                 } else {
-                    let pre = std::env::var("P9_DUMP").ok().map(|_| self.confirmed.clone());
+                    let pre = crate::debug("P9_DUMP").then(|| self.confirmed.clone());
                     let raw_groups = groups.to_vec();
                     let mut remote = Vec::new();
                     for g in groups {
@@ -246,6 +246,7 @@ impl Client {
                     self.dropped.extend(dropped);
                     self.stats.apply_failures += failed as u64;
                     let any_fail = failed > 0;
+                    #[cfg(not(target_arch = "wasm32"))]
                     if any_fail && let (Some(pre), Ok(dir)) = (&pre, std::env::var("P9_DUMP")) {
                         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -255,13 +256,15 @@ impl Client {
                             let _ = std::fs::write(format!("{dir}/case{n}.json"), serde_json::to_vec(&v).unwrap_or_default());
                         }
                     }
-                    if any_fail && std::env::var("P9_DEBUG_FAIL2").is_ok() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if any_fail && crate::debug("P9_DEBUG_FAIL2") {
                         eprintln!("FAIL CASE client {}:
   remote: {}
   pending: {}
   rebased: {}", self.id, serde_json::to_string(&remote).unwrap_or_default(), serde_json::to_string(&steps_dbg).unwrap_or_default(), serde_json::to_string(&kept.iter().map(|x| &x.1).collect::<Vec<_>>()).unwrap_or_default());
                     }
-                    if std::env::var("P9_DEBUG").is_ok() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if crate::debug("P9_DEBUG") {
                         let z = |d: &Document| d.body.iter().map(|b| crate::step::block_text(b)).collect::<String>().matches('Z').count();
                         let zp: usize = tags.len();
                         eprintln!("client {} rebase: Z before {} after {} (pending {} -> {}, remote {})", self.id, z(local), z(&d), zp, kept.len(), remote.len());

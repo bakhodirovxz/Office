@@ -2,8 +2,8 @@
 # See README.md and docs/phase9/PLAN.md section 4. Own workspace, excluded from the root workspace (`spikes`).
 # Cargo.lock started as a copy of domains/docs/Cargo.lock so the engine graph has the product's versions.
 [workspace]
-members = ["core", "crdt", "harness"]
-default-members = ["core", "crdt", "harness"]
+members = ["core", "crdt", "harness", "server", "wasm"]
+default-members = ["core", "crdt", "harness", "server"]
 resolver = "3"
 
 [workspace.package]

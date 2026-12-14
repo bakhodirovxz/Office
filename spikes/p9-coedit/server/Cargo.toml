@@ -1,0 +1,16 @@
+# S1: the socket server for the real-time runs: candidate B's sequencer and candidate A's y-sync relay over WebSocket.
+[package]
+name = "p9-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+p9-core = { path = "../core" }
+p9-crdt = { path = "../crdt" }
+wordcraft-doc = { path = "../../../upstream/wordcraft/crates/doc" }
+wordcraft-docx = { path = "../../../upstream/wordcraft/crates/docx" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "signal"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

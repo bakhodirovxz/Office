@@ -15,22 +15,23 @@ pub type R<T> = Result<T, String>;
 pub const DOC_KEYS: &[&str] =
     &["lastSection", "styles", "numbering", "revisions", "settings", "core", "sources", "customProps", "footnoteSeparators", "endnoteSeparators", "glossary"];
 
-pub fn doc_field(d: &Document, key: &str) -> Value {
+/// A document-level field as JSON text (the same serializer the model's own JSON uses, so no second serde copy).
+pub fn doc_field(d: &Document, key: &str) -> String {
     let v = match key {
-        "lastSection" => serde_json::to_value(&d.last_section),
-        "styles" => serde_json::to_value(&d.styles),
-        "numbering" => serde_json::to_value(&d.numbering),
-        "revisions" => serde_json::to_value(&d.revisions),
-        "settings" => serde_json::to_value(&d.settings),
-        "core" => serde_json::to_value(&d.core),
-        "sources" => serde_json::to_value(&d.sources),
-        "customProps" => serde_json::to_value(&d.custom_props),
-        "footnoteSeparators" => serde_json::to_value(&d.footnote_separators),
-        "endnoteSeparators" => serde_json::to_value(&d.endnote_separators),
-        "glossary" => serde_json::to_value(&d.glossary),
-        _ => Ok(Value::Null),
+        "lastSection" => serde_json::to_string(&d.last_section),
+        "styles" => serde_json::to_string(&d.styles),
+        "numbering" => serde_json::to_string(&d.numbering),
+        "revisions" => serde_json::to_string(&d.revisions),
+        "settings" => serde_json::to_string(&d.settings),
+        "core" => serde_json::to_string(&d.core),
+        "sources" => serde_json::to_string(&d.sources),
+        "customProps" => serde_json::to_string(&d.custom_props),
+        "footnoteSeparators" => serde_json::to_string(&d.footnote_separators),
+        "endnoteSeparators" => serde_json::to_string(&d.endnote_separators),
+        "glossary" => serde_json::to_string(&d.glossary),
+        _ => Ok("null".to_string()),
     };
-    v.unwrap_or(Value::Null)
+    v.unwrap_or_else(|_| "null".to_string())
 }
 
 /// Which document-level fields differ (cheap `PartialEq` checks, no serialisation unless they differ).
@@ -51,9 +52,9 @@ pub fn doc_fields_changed(a: &Document, b: &Document) -> Vec<&'static str> {
     DOC_KEYS.iter().zip(eq).filter(|(_, e)| !e).map(|(k, _)| *k).collect()
 }
 
-fn set_doc_field(d: &mut Document, key: &str, v: &Value) -> R<()> {
-    fn de<T: serde::de::DeserializeOwned>(v: &Value) -> R<T> {
-        serde_json::from_value(v.clone()).map_err(|e| e.to_string())
+fn set_doc_field(d: &mut Document, key: &str, v: &str) -> R<()> {
+    fn de<T: serde::de::DeserializeOwned>(v: &str) -> R<T> {
+        serde_json::from_slice(v.as_bytes()).map_err(|e| e.to_string())
     }
     match key {
         "lastSection" => d.last_section = de(v)?,

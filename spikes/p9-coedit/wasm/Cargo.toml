@@ -1,0 +1,24 @@
+# M7 size probes and the Chromium M4 bench (wasm32). Features: `base` = what the Docs wasm already links for this
+# (the model, the .docx reader, serde_json, wasm-bindgen); `b` / `a` = base + one candidate's co-editing code.
+[package]
+name = "p9-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["b", "a"]
+b = ["dep:p9-core"]
+a = ["dep:p9-core", "dep:p9-crdt"]
+
+[dependencies]
+wordcraft-doc = { path = "../../../upstream/wordcraft/crates/doc" }
+wordcraft-docx = { path = "../../../upstream/wordcraft/crates/docx" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+wasm-bindgen = "=0.2.129"
+p9-core = { path = "../core", optional = true }
+p9-crdt = { path = "../crdt", optional = true }

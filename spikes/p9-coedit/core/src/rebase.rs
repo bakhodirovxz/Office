@@ -800,14 +800,14 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
                 Ok(()) => applied.push(st),
                 Err(e) => {
                     failures += 1;
-                    if std::env::var("P9_DEBUG_FAIL").is_ok() {
+                    if crate::debug("P9_DEBUG_FAIL") {
                         eprintln!("REBASED STEP FAILS #{k}: {e}: {} (original {})", serde_json::to_string(&st).unwrap_or_default().chars().take(200).collect::<String>(), serde_json::to_string(&pending[k]).unwrap_or_default().chars().take(200).collect::<String>());
                     }
                 }
             }
         }
         if !applied.iter().any(|s| !matches!(s, Step::Notice { .. })) && !matches!(pending[k], Step::Notice { .. }) {
-            if std::env::var("P9_DEBUG_DROP").is_ok() && !pending[k].text_carried().is_empty() {
+            if crate::debug("P9_DEBUG_DROP") && !pending[k].text_carried().is_empty() {
                 let cause: Vec<String> = remote.iter().filter(|r| matches!(r, Step::RowDel { .. } | Step::ColDel { .. } | Step::BlockDel { .. } | Step::BlockSet { .. })).map(|r| serde_json::to_string(r).unwrap_or_default().chars().take(60).collect()).collect();
                 let own: Vec<String> = pending[..k].iter().filter(|r| matches!(r, Step::RowDel { .. } | Step::ColDel { .. } | Step::BlockDel { .. } | Step::RowIns { .. } | Step::ColIns { .. } | Step::BlockIns { .. })).map(|r| serde_json::to_string(r).unwrap_or_default().chars().take(50).collect()).collect();
                 eprintln!("DROPTEXT #{k} {} | remote deletes {cause:?} | own structure {own:?}", serde_json::to_string(&pending[k]).unwrap_or_default().chars().take(100).collect::<String>());

@@ -14,3 +14,8 @@ pub mod step;
 pub use apply::{apply, apply_all};
 pub use capture::{Capture, capture};
 pub use step::Step;
+
+/// Spike debugging switches (native only; compiled out of the wasm size probes).
+pub fn debug(name: &str) -> bool {
+    cfg!(not(target_arch = "wasm32")) && std::env::var(name).is_ok()
+}

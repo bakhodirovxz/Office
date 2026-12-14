@@ -13,7 +13,7 @@ use wordcraft_doc::{Block, Cell, CharProps, Comment, ControlWrap, InlineObject, 
 pub type P = Vec<u32>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub enum Step {
     /// Insert `text` at `off`; `runs` cover `text` exactly; `objs` are the objects of its U+FFFC, in order.
     TextIns { s: StoryRef, p: P, off: usize, text: String, runs: Vec<Run>, #[serde(default, skip_serializing_if = "Vec::is_empty")] objs: Vec<InlineObject> },
@@ -46,7 +46,7 @@ pub enum Step {
     PartSet { id: u32, part: Option<Box<wordcraft_doc::Part>> },
     CommentSet { id: u32, c: Option<Comment> },
     /// A whole document-level field (styles, numbering, settings, revisions...), by its serde name.
-    DocSet { key: String, value: Value },
+    DocSet { key: String, value: String },
     /// Media / passthrough bytes by key (`pass` = passthrough map).
     MediaSet { pass: bool, key: String, bytes: Option<Arc<Vec<u8>>> },
     /// No effect on the model: this group's structural delete removes text its author had not seen (added by another
