@@ -12,6 +12,8 @@ bin = "docs-web"
 [cli]
 src = "wordcraft-cli"
 bin = "docs-cli"
+# Phase 9 (owner P9-O13 = a): the co-editing layer only in the CLI (`coedit-apply`, wordcraft/0173), never in the web app's wasm
+extensions = ["docs-coedit"]
 
 # Our crates every app links (cargo xt gen-domain: optional path dependency + default `office-ext` feature; PLAN section 3.1)
 [extensions]

@@ -84,7 +84,14 @@ The server never transforms steps. It keeps the room's log: `seq` 1, 2, 3, ... i
 with `(seq, c, user, payload)`. Not accepted: answered `reject (k, head)`; the client receives the missing entries (they were sent
 to it before the reject on the same ordered link), rebases its pending groups and sends them again with a new base.
 
-- This lets a client pipeline several groups with the same base (its own groups do not make it stale).
+- This lets a client pipeline several groups with the same base (its own groups do not make it stale). The client sends one
+  **batch** at a time: every pending group, in order, on one base; it sends nothing more until each group of the batch is acked
+  or refused (a later group must never reach the server before an earlier one it was typed after). A refused batch is sent
+  again, rebased, once all its answers are in.
+- **Per connection, acks, refusals and relayed entries go out in log order on one ordered channel.** The client relies on it: a
+  remote entry that arrives before the ack of a group in flight means that group will be refused.
+- **Relay entries to a connection only after its `hello` was answered with the tail**, so a reconnecting client never sees an
+  entry newer than the tail first (that would be a gap: the client then asks for a resync).
 - `client id` must stay the same across reconnects of one editor instance; `client seq` grows by one per group and is never reused,
   so a group sent again after a reconnect whose `(c, k)` is already in the log is acked again, not appended twice.
 - On (re)connect the client says `hello {seq}` (the last seq it applied); the server sends every entry after it (the client's own

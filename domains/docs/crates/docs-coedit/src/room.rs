@@ -1,0 +1,135 @@
+//! The engine seam (patch wordcraft/0170, `Session::coedit`): a [`Room`] installed in a `Session` is told about every change a
+//! command makes (it captures the steps and queues them), answers Undo and Redo with selective undo of the user's own
+//! groups, and the bridge feeds it the server's entries through [`receive`]. Outside a room the session is untouched.
+use wordcraft_doc::Document;
+use wordcraft_engine::{Coedit, Session};
+
+use crate::capture::capture_checked;
+use crate::client::{Client, Entry, Event, Submit};
+
+pub struct Room {
+    pub client: Client,
+    /// The editor's model as this room last saw it (shares blocks with the session's, so a capture walks pointers).
+    last: Document,
+    /// Events the editor has not shown yet ([`take_events`]).
+    pub events: Vec<Event>,
+    /// Captures that even the coarse form did not reproduce (a bug: counted, and the editor's model is put to what every
+    /// replica will hold).
+    pub capture_misses: u64,
+    /// Blocks sent whole because no finer form reproduced them.
+    pub coarse: u64,
+}
+
+impl Room {
+    /// A room whose state at `seq` is `doc` (the editor's model must equal it when the room is installed).
+    pub fn new(doc: &Document, seq: u64, ns: u32) -> Room {
+        Room { client: Client::new(doc.clone(), seq, ns), last: doc.clone(), events: Vec::new(), capture_misses: 0, coarse: 0 }
+    }
+}
+
+impl Coedit for Room {
+    fn changed(&mut self, doc: &mut Document, new_unit: bool) {
+        let (cap, exact) = capture_checked(&self.last, doc);
+        if !exact {
+            // Every replica will hold `last` + these steps: so must this editor (convergence before fidelity of one edit).
+            self.capture_misses += 1;
+            let mut d = self.last.clone();
+            let _ = crate::apply::apply_all(&mut d, &cap.steps);
+            d.ensure_nonempty();
+            *doc = d;
+        }
+        self.coarse += cap.coarse as u64;
+        self.client.local(cap.steps, new_unit);
+        self.last = doc.clone();
+    }
+
+    fn undo(&mut self, doc: &mut Document, redo: bool) -> bool {
+        self.changed(doc, true);
+        let ok = self.client.undo(doc, redo, &mut self.events);
+        if ok {
+            self.last = doc.clone();
+        }
+        ok
+    }
+
+    fn can_undo(&self, redo: bool) -> bool {
+        self.client.can_undo(redo)
+    }
+
+    fn id_space(&self) -> u32 {
+        self.client.ns
+    }
+
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Put `room` into the session (the session's model must be the room's state). The snapshot undo history is dropped (in a
+/// room Undo is selective); while the room is in, commands allocate ids in its namespace (wordcraft/0171).
+pub fn install(s: &mut Session, room: Room) {
+    s.reset_history();
+    s.coedit = Some(Box::new(room));
+}
+
+/// Leave the room: the session is single-user again (its undo history starts empty).
+pub fn uninstall(s: &mut Session) -> Option<Room> {
+    let c = s.coedit.take()?;
+    s.reset_history();
+    let any: Box<dyn std::any::Any> = c;
+    any.downcast::<Room>().ok().map(|b| *b)
+}
+
+/// The installed room.
+pub fn room(s: &mut Session) -> Option<&mut Room> {
+    s.coedit.as_mut().and_then(|c| c.as_any().downcast_mut::<Room>())
+}
+
+fn with_room<T>(s: &mut Session, f: impl FnOnce(&mut Room, &mut Session) -> T) -> Option<T> {
+    let mut c = s.coedit.take()?;
+    let out = c.as_any().downcast_mut::<Room>().map(|r| f(r, s));
+    s.coedit = Some(c);
+    out
+}
+
+/// Entries from the server (acks and remote groups, in seq order): the model is updated, the selection mapped, and the
+/// events to show returned (dropped text, notices, a resync request).
+pub fn receive(s: &mut Session, entries: &[Entry]) -> Vec<Event> {
+    with_room(s, |r, s| {
+        r.changed(&mut s.doc, true);
+        let mut sel = [s.sel.anchor.clone(), s.sel.focus.clone()];
+        let ev = r.client.on_entries_mapping(entries, &mut s.doc, &mut sel);
+        r.last = s.doc.clone();
+        [s.sel.anchor, s.sel.focus] = sel;
+        s.touch();
+        s.clamp_selection();
+        let mut all = std::mem::take(&mut r.events);
+        all.extend(ev);
+        all
+    })
+    .unwrap_or_default()
+}
+
+/// The groups to send now.
+pub fn outgoing(s: &mut Session) -> Vec<Submit> {
+    with_room(s, |r, s| {
+        r.changed(&mut s.doc, true);
+        r.client.outgoing()
+    })
+    .unwrap_or_default()
+}
+
+/// The server refused group `cseq` at `head` (stale).
+pub fn reject(s: &mut Session, cseq: u64, head: u64) {
+    with_room(s, |r, _| r.client.on_reject(cseq, head));
+}
+
+/// The connection is back: the seq for `hello` (pending groups go again with [`outgoing`]).
+pub fn reconnect(s: &mut Session) -> Option<u64> {
+    with_room(s, |r, _| r.client.reconnect())
+}
+
+/// Events not shown yet (dropped text from Undo, for example).
+pub fn take_events(s: &mut Session) -> Vec<Event> {
+    room(s).map(|r| std::mem::take(&mut r.events)).unwrap_or_default()
+}

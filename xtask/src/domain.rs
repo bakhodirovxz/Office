@@ -14,8 +14,8 @@ const KINDS: [&str; 3] = ["desktop", "web", "cli"];
 struct Domain {
     name: String,
     upstream: String,
-    /// kind -> (upstream app dir name, our bin name)
-    apps: BTreeMap<String, (String, String)>,
+    /// kind -> (upstream app dir name, our bin name, that app's own extension crates)
+    apps: BTreeMap<String, (String, String, Vec<String>)>,
     /// `[extensions] crates`: our crates under `domains/<d>/crates/` that every app links through the `office-ext` feature
     /// (the carried install hook, e.g. patches/wordcraft/0120, is `#[cfg(feature = "office-ext")]`).
     extensions: Vec<String>,
@@ -48,7 +48,17 @@ fn load_domain(root: &Path, name: &str) -> Res<Domain> {
             .get("bin")
             .and_then(Item::as_str)
             .ok_or(format!("domain.toml [{kind}]: missing bin"))?;
-        apps.insert(kind.to_string(), (src.to_string(), bin.to_string()));
+        // `[<kind>] extensions = [...]`: our crates only this app links (Phase 9: docs-coedit in the CLI, never in the web app)
+        let own = t
+            .get("extensions")
+            .and_then(Item::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        apps.insert(kind.to_string(), (src.to_string(), bin.to_string(), own));
     }
     let extensions = doc
         .get("extensions")
@@ -228,7 +238,7 @@ fn gen_app(
     sha7: &str,
     ws_deps: &Table,
 ) -> Res<(PathBuf, String)> {
-    let (src, bin) = &d.apps[kind];
+    let (src, bin, own) = &d.apps[kind];
     let pkg = format!("{}-{kind}", d.name);
     let up_root = root.join("upstream").join(&d.upstream);
     let up_doc = read_doc(&up_root.join("apps").join(src).join("Cargo.toml"))?;
@@ -302,7 +312,7 @@ fn gen_app(
     if let Some(f) = up_doc.get("features") {
         doc.insert("features", f.clone());
     }
-    add_extensions(&mut doc, &d.extensions);
+    add_extensions(&mut doc, &[d.extensions.clone(), own.clone()].concat());
     let path = root
         .join("domains")
         .join(&d.name)
