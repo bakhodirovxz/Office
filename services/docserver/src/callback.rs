@@ -310,7 +310,7 @@ impl Docserver {
 
     /// Closes every edit session idle for `close_idle_s` (`close_if_idle`: its recovery copy becomes the last version) and sends its
     /// callback, as a close from the page would. Returns how many it closed.
-    pub fn close_idle(&self, at: u64) -> usize {
+    pub fn close_idle(self: &Arc<Self>, at: u64) -> usize {
         let Ok(dir) = std::fs::read_dir(self.data_dir.join("sessions")) else {
             return 0;
         };

@@ -97,14 +97,18 @@ case "${DOCSERVER_ALLOW_OPAQUE_ORIGIN:-0}" in   # dropin.md D3b: off unless the 
   0 | false | no | "") OPAQUE=false ;;
   *) die "DOCSERVER_ALLOW_OPAQUE_ORIGIN must be 1 or 0" ;;
 esac
-case "${DOCSERVER_COEDIT:-on}" in   # Phase 9: editors of one document.key edit it together; off = one private copy per open, as before
-  on | 1 | true | yes) COEDIT=true ;;
-  off | 0 | false | no) COEDIT=false ;;
-  *) die "DOCSERVER_COEDIT must be on or off" ;;
-esac
 # the engine tool that applies the step log when the last editor leaves without a whole copy (used only when it is there)
 CLI=${DOCSERVER_COEDIT_CLI:-}
 [ -n "$CLI" ] || ! [ -x /app/diff/docs-cli ] || CLI=/app/diff/docs-cli
+# Phase 9: editors of one document.key edit it together. Without the engine tool a crashed last editor's steps could not be turned into a
+# file, so co-editing is on by default only when the tool is there; DOCSERVER_COEDIT=on forces it (with a warning), off = one private copy
+# per open, as before
+case "${DOCSERVER_COEDIT:-auto}" in
+  auto | "") if [ -n "$CLI" ]; then COEDIT=true; else COEDIT=false; fi ;;
+  on | 1 | true | yes) COEDIT=true; [ -n "$CLI" ] || warn "DOCSERVER_COEDIT=on without the engine tool (DOCSERVER_COEDIT_CLI): if the last editor's browser dies, the newest saved copy is kept and the edits since are lost" ;;
+  off | 0 | false | no) COEDIT=false ;;
+  *) die "DOCSERVER_COEDIT must be on, off or auto" ;;
+esac
 PUB=${DOCSERVER_PUBLIC_URL%/}
 # the public origin frames itself: a mobile WebView with baseUrl = this server has it as its page origin
 FRAMES="${DOCSERVER_FRAME_ORIGINS:+$DOCSERVER_FRAME_ORIGINS,}$PUB"

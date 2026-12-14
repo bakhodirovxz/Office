@@ -102,8 +102,19 @@ impl Drop for PerIp {
     }
 }
 
-async fn run_connection<I>(io: I, addr: std::net::SocketAddr, router: Router, lim: ConnLimits)
-where
+/// The connection's slot (the total cap's permit and the per-address count). A request carries it as an extension, so a handler that
+/// takes the socket over (a WebSocket upgrade) can keep it until the socket ends: `with_upgrades` ends the HTTP connection at the upgrade,
+/// and without this the slot would be free the moment the upgrade is done.
+#[derive(Clone)]
+pub struct ConnHold(pub Arc<dyn std::any::Any + Send + Sync>);
+
+async fn run_connection<I>(
+    io: I,
+    addr: std::net::SocketAddr,
+    router: Router,
+    lim: ConnLimits,
+    hold: Arc<dyn std::any::Any + Send + Sync>,
+) where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     use hyper_util::rt::{TokioIo, TokioTimer};
@@ -115,6 +126,7 @@ where
         hyper::service::service_fn(move |mut req: axum::http::Request<hyper::body::Incoming>| {
             req.extensions_mut()
                 .insert(axum::extract::ConnectInfo(addr));
+            req.extensions_mut().insert(ConnHold(hold.clone()));
             let (router, last) = (
                 router.clone(),
                 seen.fetch_add(1, Ordering::Relaxed) + 1 >= max,
@@ -184,16 +196,16 @@ pub async fn serve(
         };
         let (acceptor, router, lim) = (acceptor.clone(), router.clone(), lim.clone());
         tokio::spawn(async move {
-            let (_permit, _ip) = (permit, ip_guard);
+            let hold: Arc<dyn std::any::Any + Send + Sync> = Arc::new((permit, ip_guard));
             match acceptor {
                 Some(a) => {
                     let Ok(Ok(io)) = tokio::time::timeout(lim.head_timeout, a.accept(tcp)).await
                     else {
                         return;
                     };
-                    run_connection(io, addr, router, lim).await;
+                    run_connection(io, addr, router, lim, hold).await;
                 }
-                None => run_connection(tcp, addr, router, lim).await,
+                None => run_connection(tcp, addr, router, lim, hold).await,
             }
         });
     }

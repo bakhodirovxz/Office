@@ -308,11 +308,15 @@ async fn save(
     // the answer comes after the provider's reply (the async-save ticket, 3.3): ok, failed or unknown; the version is kept either way
     let (v, cb, dirty) = blk(move || {
         // in a live room the copy must hold the whole log (PLAN 6.4): otherwise the client applies the tail and sends again
-        let room = ds.coedit_room_of(&rec).zip(seq);
+        // a viewer, a private copy beside a room, or a copy that does not name its seq is refused here (coedit_gate)
+        let room = ds.coedit_gate(&rec, seq)?.zip(seq);
         if let Some((r, s)) = &room
             && *s != r.head()
         {
-            return Err(SessErr::Conflict(format!("catch up: the room is at seq {}, the copy at {s}", r.head())));
+            return Err(SessErr::Conflict(format!(
+                "catch up: the room is at seq {}, the copy at {s}",
+                r.head()
+            )));
         }
         let v = ds.put_version(&sid, &body, &rec.user_id, true, now())?;
         if let Some((r, s)) = &room {
@@ -354,12 +358,9 @@ async fn autosave(
     check_body(&ds, &rec, &body)?;
     // in a live room the keeper's copy tagged with its seq becomes the room's snapshot (one upload per room, PLAN 6.4)
     let snap = blk(move || {
+        let room = ds.coedit_gate(&rec, seq)?.zip(seq);
         ds.put_autosave(&sid, &body, now())?;
-        Ok::<_, SessErr>(
-            ds.coedit_room_of(&rec)
-                .zip(seq)
-                .is_some_and(|(r, s)| r.set_snapshot(s, &body)),
-        )
+        Ok::<_, SessErr>(room.is_some_and(|(r, s)| r.set_snapshot(s, &body)))
     })
     .await??;
     json_ok(json!({"ok": true, "snapshot": snap}))
@@ -397,10 +398,9 @@ async fn close(
         Ok(b) if sound(&b) => (Some(b), "kept"),
         _ => (None, "refused"),
     };
-    let d2 = ds.clone();
     let (c, cb, dirty) = match blk(move || {
         // a session of a co-editing room: the room decides who reports and which copy is final (PLAN 6.4)
-        if let Some(o) = ds.coedit_close(&sid, last.as_ref().map(|b| (b.to_vec(), seq)), now(), Some(&ds)) {
+        if let Some(o) = ds.coedit_close(&sid, last.as_ref().map(|b| (b.to_vec(), seq)), now(), true) {
             let cb = if o.deferred { Some("deferred") } else { o.callback.map(|c| c.as_str()) };
             return Ok::<_, SessErr>(Err(json!({"status": o.status, "callback": cb, "dirty": false})));
         }
@@ -419,7 +419,6 @@ async fn close(
         Ok(x) => x,
         Err(v) => return json_ok(v),
     };
-    let _ = d2;
     json_ok(json!({"status": c.status, "callback": cb.map(|c| c.as_str()), "dirty": dirty}))
 }
 

@@ -85,7 +85,7 @@ internal_listen = "127.0.0.1:{port}"
 internal_allow = ["localhost"]
 internal_url = "{rewrite}"
 close_idle_minutes = 1
-{grace}coedit_fsync_ms = 1
+{grace}{on}coedit_fsync_ms = 1
 {extra}
 [[providers]]
 name = "docsapi"
@@ -101,6 +101,12 @@ frame_origins = ["https://app.test"]
         p("data"),
         p("prov.key"),
         b = hrm.base_url(),
+        on = if extra.contains("coedit =") {
+            ""
+        } else {
+            "coedit = true
+"
+        },
         grace = if extra.contains("coedit_grace_s") {
             ""
         } else {
@@ -292,6 +298,7 @@ impl Ws {
                 .await
                 .unwrap_or_else(|_| panic!("no {t}: {:?}", self.stash));
             match m {
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 Some(Ok(Message::Text(x))) => {
                     self.stash.push(serde_json::from_str(x.as_str()).unwrap())
                 }
@@ -635,6 +642,7 @@ async fn reopen(w: &W) -> Arc<Docserver> {
         r#"server_secret_file = "{}"
 data_dir = "{}"
 coedit_grace_s = 0
+coedit = true
 coedit_fsync_ms = 1
 [[providers]]
 name = "docsapi"
@@ -824,6 +832,235 @@ async fn a_reload_within_the_grace_does_not_end_the_room() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(w.hrm.object(Kind::File, 7), Some(package("a2-final", None)));
+}
+
+// ---- the architect review of d2c6eb01 / 7495e58d: every finding has a test here or in room.rs ----
+
+/// C1: viewers and a protected document's refused editors do not hold the final save back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connected_viewer_does_not_stop_the_final_status_2() {
+    let w = world("c1", "", package("v1", None)).await;
+    let (a, v) = (w.open("a", true).await, w.open("watcher", false).await);
+    let (mut wa, mut wv) = (w.connect(&a, 0).await, w.connect(&v, 0).await);
+    wa.next("welcome").await;
+    wv.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    let fin = package("final-a", None);
+    let r = w.close(&a, Some(1), fin.clone()).await;
+    assert_eq!(
+        (r["status"].as_u64(), r["callback"].as_str()),
+        (Some(2), Some("ok")),
+        "{r}"
+    );
+    let cb = w.callbacks(2).await;
+    assert_eq!(
+        ids(&cb),
+        [
+            (1, vec![s("a")], vec![(1, s("a"))]),
+            (2, vec![s("a")], vec![])
+        ]
+    );
+    assert_eq!(
+        wv.next("closed").await["t"],
+        "closed",
+        "the viewer is told the room ended"
+    );
+    assert_eq!(w.hrm.object(Kind::File, 7), Some(fin));
+}
+
+/// C1 variants: a viewer joining in the grace does not cancel the finish, and the closing session's own socket cannot come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_the_grace_a_viewer_changes_nothing_and_the_closing_session_is_not_let_back() {
+    let w = world("c1b", "coedit_grace_s = 2", package("v1", None)).await;
+    let (a, v) = (w.open("a", true).await, w.open("watcher", false).await);
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    let fin = package("final-a", None);
+    assert_eq!(
+        w.close(&a, Some(1), fin.clone()).await["callback"],
+        "deferred"
+    );
+    let mut wv = w.connect(&v, 0).await;
+    wv.next("welcome").await;
+    let mut again = w.connect(&a, 0).await;
+    assert_eq!(
+        again.next("refused").await["reason"],
+        "room_closed",
+        "no ghost editor"
+    );
+    let cb = w.callbacks(2).await;
+    assert_eq!(cb.last().unwrap().status, 2, "{:?}", ids(&cb));
+}
+
+/// H1: a second close request, or the idle sweep, during the grace does not lose the status 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_close_or_the_idle_sweep_in_the_grace_keeps_the_status_2() {
+    let w = world("h1", "coedit_grace_s = 2", package("v1", None)).await;
+    let a = w.open("a", true).await;
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    let fin = package("final-a", None);
+    assert_eq!(
+        w.close(&a, Some(1), fin.clone()).await["callback"],
+        "deferred"
+    );
+    assert_eq!(
+        w.close(&a, Some(1), vec![]).await["callback"],
+        "deferred",
+        "the second close changes nothing"
+    );
+    let ds = w.ds.clone();
+    tokio::task::spawn_blocking(move || ds.close_idle(convert_api::jwt::now() + 3600))
+        .await
+        .unwrap();
+    let cb = w.callbacks(2).await;
+    assert_eq!(cb.last().unwrap().status, 2, "{:?}", ids(&cb));
+    for _ in 0..200 {
+        if w.hrm.object(Kind::File, 7) == Some(fin.clone()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        w.hrm.object(Kind::File, 7),
+        Some(fin),
+        "with the copy the first close handed over"
+    );
+}
+
+/// H3 and M11: only an editing member of the room may send a copy, and it must name its seq.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_rooms_editors_may_save_and_every_copy_names_its_seq() {
+    let prot = package(
+        "v1",
+        Some(
+            r#"<w:settings><w:documentProtection w:edit="readOnly" w:enforcement="1"/></w:settings>"#,
+        ),
+    );
+    let w = world("h3", "", prot).await;
+    let (a, b) = (w.open("a", true).await, w.open("b", true).await);
+    let (mut wa, mut wb) = (w.connect(&a, 0).await, w.connect(&b, 0).await);
+    wa.next("welcome").await;
+    assert_eq!(
+        wb.next("welcome").await["edit"],
+        json!(false),
+        "protected: b only views"
+    );
+    let post = async |u: &U, route: &str, body: Vec<u8>| {
+        call(
+            &w.r,
+            "POST",
+            &format!("/ds/session/{}/{route}", u.sid),
+            Some(&u.tok),
+            body,
+        )
+        .await
+    };
+    // the refused editor holds an edit-permission session, but is no editor of the room
+    let (st, v, _) = post(&b, "save?seq=0", package("by-b", None)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    let (st, v, _) = post(&b, "autosave?seq=0", package("by-b", None)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{v}");
+    // the editor: a copy without a seq is not taken either
+    let (st, v, _) = post(&a, "save", package("by-a", None)).await;
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (StatusCode::CONFLICT, Some("catch_up")),
+        "{v}"
+    );
+    let (st, _, _) = post(&a, "autosave", package("by-a", None)).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(
+        w.hrm.callbacks().iter().all(|c| c.status != 6),
+        "no status 6 reached the host"
+    );
+    // M11: an edit session that never opened the live channel, while the room exists
+    let c = w.open("c", true).await;
+    let (st, v, _) = post(&c, "save?seq=0", package("private", None)).await;
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (StatusCode::CONFLICT, Some("catch_up")),
+        "{v}"
+    );
+    let r = w.close(&c, None, package("private", None)).await;
+    assert_eq!(
+        (r["status"].clone(), r["callback"].clone()),
+        (Value::Null, Value::Null),
+        "a private close sends nothing"
+    );
+    // the editor's own save at the head goes through
+    let (st, v, _) = post(&a, "save?seq=0", package("by-a", None)).await;
+    assert_eq!(
+        (st, v["callback"].as_str()),
+        (StatusCode::OK, Some("ok")),
+        "{v}"
+    );
+    assert!(
+        w.hrm
+            .callbacks()
+            .iter()
+            .all(|c| c.status == 1 || c.status == 6),
+        "{:?}",
+        ids(&w.hrm.callbacks())
+    );
+}
+
+/// M4: acknowledged steps with no engine tool and no whole copy are never reported as "closed without changes".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acknowledged_steps_without_a_final_copy_never_end_as_status_4() {
+    let w = world("m4", "", package("v1", None)).await;
+    w.ds.coedit.set_headless(None);
+    let a = w.open("a", true).await;
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    drop(wa);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let ds = w.ds.clone();
+    tokio::task::spawn_blocking(move || ds.close_idle(convert_api::jwt::now() + 3600))
+        .await
+        .unwrap();
+    let cb = w.callbacks(2).await;
+    assert_eq!(cb.last().unwrap().status, 2, "{:?}", ids(&cb));
+}
+
+/// M5: the closing editor's copy is kept as the recovery copy at once, so a restart in the grace does not lose it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_closing_copy_is_stored_before_the_grace_starts() {
+    let w = world("m5", "coedit_grace_s = 3", package("v1", None)).await;
+    let a = w.open("a", true).await;
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    assert_eq!(
+        w.close(&a, Some(1), package("final-a", None)).await["callback"],
+        "deferred"
+    );
+    assert!(w.ds.load_session(&a.sid).unwrap().autosave.is_some());
+}
+
+/// M9: status 1 only when the set of connected editors changes: a second tab of the same user adds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_1_is_sent_only_when_the_set_of_editors_changes() {
+    let w = world("m9", "", package("v1", None)).await;
+    let (t1, t2) = (w.open("same", true).await, w.open("same", true).await);
+    let mut w1 = w.connect(&t1, 0).await;
+    w1.next("welcome").await;
+    w.callbacks(1).await;
+    let mut w2 = w.connect(&t2, 0).await;
+    w2.next("welcome").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        ids(&w.hrm.callbacks()),
+        [(1, vec![s("same")], vec![(1, s("same"))])]
+    );
 }
 
 #[test]

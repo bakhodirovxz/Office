@@ -11,11 +11,12 @@ use crate::api::{Cl, authorize, authorize_token, blk, client};
 use crate::tokens::SESSION_TTL_S;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Extension, Path, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use convert_api::jwt::now;
 use convert_api::routes::{ApiError, Client};
+use convert_api::tls::ConnHold;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::sync::Arc;
@@ -57,7 +58,14 @@ fn on_message(
             };
             match room.submit(sid, base, cseq, steps, now_ms()) {
                 Ok(()) => {}
-                Err(Refuse::Reason(r)) => room.refuse(sid, r, Some(cseq)),
+                Err(Refuse::Reason(r)) => {
+                    ds.audit_once(
+                        &format!("coedit.refuse.{sid}.{r}"),
+                        "coedit.refused",
+                        json!({"session": crate::audit::sid_ref(sid), "reason": r}),
+                    );
+                    room.refuse(sid, r, Some(cseq));
+                }
                 Err(Refuse::Stale(_)) => {}
             }
             Ok(())
@@ -67,6 +75,10 @@ fn on_message(
             Ok(())
         }
         "renew" => {
+            // one renewal per half minute is plenty (a token lasts 15 min): the check is an HMAC and a disk read
+            if *exp > now() + SESSION_TTL_S - 30 {
+                return Ok(());
+            }
             let c = ds
                 .session_claims(m.token.as_deref().unwrap_or(""), now())
                 .ok_or("unauthorized")?;
@@ -96,15 +108,38 @@ pub(crate) async fn ws_route(
     State(ds): Ds,
     cl: Cl,
     Path(sid): Path<String>,
+    h: HeaderMap,
+    hold: Option<Extension<ConnHold>>,
     up: WebSocketUpgrade,
 ) -> Response {
     if !ds.coedit.cfg.on {
         return off();
     }
+    // the wrapper page is ours: a socket opened from another origin is refused (PLAN 6.2; the listener's guard says the same)
+    if let Some(o) = h.get(header::ORIGIN) {
+        let host = h
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_ascii_lowercase);
+        let same = o
+            .to_str()
+            .ok()
+            .and_then(|o| o.split_once("://"))
+            .is_some_and(|(_, a)| Some(a.to_ascii_lowercase()) == host);
+        if !same {
+            return ApiError::new(
+                StatusCode::FORBIDDEN,
+                "bad_origin",
+                "cross-origin requests are not allowed",
+            )
+            .into_response();
+        }
+    }
     let max = ds.coedit.cfg.limits.max_step_bytes + 4096;
+    let hold = hold.map(|e| e.0);
     up.max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |s| ws_conn(ds, client(cl), sid, s))
+        .on_upgrade(move |s| ws_conn(ds, client(cl), sid, s, hold))
 }
 
 async fn say(sock: &mut WebSocket, t: &str, reason: &str) {
@@ -115,7 +150,13 @@ async fn say(sock: &mut WebSocket, t: &str, reason: &str) {
         .await;
 }
 
-async fn ws_conn(ds: Arc<Docserver>, cl: Client, sid: String, mut sock: WebSocket) {
+async fn ws_conn(
+    ds: Arc<Docserver>,
+    cl: Client,
+    sid: String,
+    mut sock: WebSocket,
+    _hold: Option<ConnHold>,
+) {
     let first = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match sock.recv().await {
@@ -147,9 +188,8 @@ async fn ws_conn(ds: Arc<Docserver>, cl: Client, sid: String, mut sock: WebSocke
     );
     let room = match blk(move || d.coedit_join(&r2, seq, o2, false, e2)).await {
         Ok(Ok((room, j))) => {
-            // the host's answer is not waited for: the welcome is already queued
-            let (d, r2) = (ds.clone(), rec.clone());
-            tokio::spawn(blk(move || d.coedit_announce(&r2, &j)));
+            // the host's answer is not waited for: it goes through the callback queue
+            ds.coedit_announce(&rec, &j);
             room
         }
         Ok(Err(why)) => return say(&mut sock, "refused", why).await,
@@ -157,11 +197,19 @@ async fn ws_conn(ds: Arc<Docserver>, cl: Client, sid: String, mut sock: WebSocke
     };
     let mut cur = 0u64;
     let mut tick = tokio::time::interval(Duration::from_secs(5));
+    let mut last_rx = tokio::time::Instant::now();
+    // a send that does not finish (a dead mobile socket with a full buffer) ends the connection instead of blocking it
+    let send = async |sock: &mut WebSocket, m: Message| {
+        matches!(
+            tokio::time::timeout(Duration::from_secs(15), sock.send(m)).await,
+            Ok(Ok(()))
+        )
+    };
     'conn: loop {
         let (msgs, next) = out.take(cur);
         cur = next;
         for m in msgs {
-            if sock.send(Message::Text(m.into())).await.is_err() {
+            if !send(&mut sock, Message::Text(m.into())).await {
                 break 'conn;
             }
         }
@@ -172,6 +220,7 @@ async fn ws_conn(ds: Arc<Docserver>, cl: Client, sid: String, mut sock: WebSocke
             () = out.notify.notified() => {}
             m = sock.recv() => match m {
                 Some(Ok(Message::Text(t))) => {
+                    last_rx = tokio::time::Instant::now();
                     if let Err(why) = on_message(&ds, &room, &sid, &mut exp, t.as_str()) {
                         bad(&ds, &sid, why);
                         if why != "bye" {
@@ -181,17 +230,27 @@ async fn ws_conn(ds: Arc<Docserver>, cl: Client, sid: String, mut sock: WebSocke
                     }
                 }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                _ => {}
+                _ => last_rx = tokio::time::Instant::now(),
             },
             _ = tick.tick() => {
                 if now() > exp {
                     say(&mut sock, "expired", "token").await;
                     break;
                 }
+                // a socket that answers no ping for 45 s is gone (a phone that lost its network keeps the TCP connection for minutes)
+                if last_rx.elapsed() > Duration::from_secs(45) || !send(&mut sock, Message::Ping(Vec::new().into())).await {
+                    break;
+                }
             }
         }
     }
-    let _ = sock.send(Message::Close(None)).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), sock.send(Message::Close(None))).await;
+    // let the client read what was sent and answer the close: dropping a socket with unread data resets it, and the client then loses
+    // the last messages (the `closed` of a finished room among them)
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        while sock.recv().await.is_some_and(|m| m.is_ok()) {}
+    })
+    .await;
     let d = ds.clone();
     let _ = blk(move || d.coedit_left(&rec, &room, now())).await;
 }
@@ -237,20 +296,14 @@ pub(crate) async fn poll_post(
             .await
         {
             Ok(Ok((_, j))) => {
-                let (d, r2, edit, slot) = (ds.clone(), rec.clone(), j.edit, j.slot);
-                tokio::spawn(blk(move || d.coedit_announce(&r2, &j)));
-                axum::Json(json!({"ok": true, "client": slot, "edit": edit})).into_response()
+                ds.coedit_announce(&rec, &j);
+                axum::Json(json!({"ok": true, "client": j.slot, "edit": j.edit})).into_response()
             }
             Ok(Err(why)) => refused(why),
             Err(e) => e.into_response(),
         };
     }
-    let Some(room) = rec
-        .room
-        .as_deref()
-        .and_then(|id| ds.coedit_find(id))
-        .filter(|r| r.is_member(&sid))
-    else {
+    let Some(room) = found(&ds, &rec).await.filter(|r| r.is_member(&sid)) else {
         return refused("not_joined");
     };
     room.touch(&sid, now());
@@ -290,10 +343,8 @@ pub(crate) async fn poll_get(
         .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("since=")))
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
-    let Some((room, out)) = rec
-        .room
-        .as_deref()
-        .and_then(|id| ds.coedit_find(id))
+    let Some((room, out)) = found(&ds, &rec)
+        .await
         .and_then(|r| r.touch(&sid, now()).map(|o| (r, o)))
     else {
         return refused("not_joined");
@@ -305,7 +356,13 @@ pub(crate) async fn poll_get(
         let _ = tokio::time::timeout_at(end, out.notify.notified()).await;
         (msgs, next) = out.take(since);
     }
-    room.touch(&sid, now());
+    if out.is_closed() {
+        // cut off (it fell too far behind, or the room ended): it is not a member any more, and asking again does not make it one
+        let (d, rec) = (ds.clone(), rec.clone());
+        let _ = blk(move || d.coedit_left(&rec, &room, now())).await;
+    } else {
+        room.touch(&sid, now());
+    }
     // every message is a JSON object already: the array is built without parsing them again
     let body = format!(
         "{{\"msgs\":[{}],\"next\":{next},\"closed\":{}}}",
@@ -317,4 +374,10 @@ pub(crate) async fn poll_get(
         body,
     )
         .into_response()
+}
+
+/// The room of a session's record, found off the async workers (it may be read from disk).
+async fn found(ds: &Arc<Docserver>, rec: &crate::sessions::SessionRecord) -> Option<Arc<Room>> {
+    let (d, id) = (ds.clone(), rec.room.clone()?);
+    blk(move || d.coedit_find(&id)).await.ok().flatten()
 }

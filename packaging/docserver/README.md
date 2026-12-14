@@ -126,10 +126,10 @@ ONLYOFFICE's names first (same meaning), then ours (`DOCSERVER_*`). The containe
 | `DOCSERVER_MAX_DOCUMENT_MB` | `100` | Largest document it downloads. |
 | `DOCSERVER_KEEP_CLOSED_HOURS`, `DOCSERVER_KEEP_ABANDONED_DAYS` | `168`, `7` | Retention of closed and abandoned sessions in `/data`. |
 | `DOCSERVER_CLOSE_IDLE_MINUTES` | `5` | A page that went away is closed (and saved) after this many idle minutes. |
-| `DOCSERVER_COEDIT` | `on` | `on`: editors that open the same `document.key` edit it together (ONLYOFFICE's contract: the same key is one editing session; Docs files only, see [Co-editing](#co-editing)). `off`: every open is a private copy, the last save wins. |
+| `DOCSERVER_COEDIT` | `auto` | `auto`: on when the engine tool (`DOCSERVER_COEDIT_CLI`, `/app/diff/docs-cli` in the image) is present, else off. `on`: editors that open the same `document.key` edit it together (ONLYOFFICE's contract: the same key is one editing session; Docs files only, see [Co-editing](#co-editing)); without the tool a crashed last editor's recent edits are lost (a warning at start). `off`: every open is a private copy, the last save wins. |
 | `DOCSERVER_COEDIT_MAX_USERS` | `20` | Most people connected to one document. A further one is refused ("the document is full"). |
 | `DOCSERVER_COEDIT_MAX_STEP_KB`, `DOCSERVER_COEDIT_MAX_MSGS_PER_S` | `256`, `50` | The largest group of edit steps one message may carry, and how many messages one person may send per second; over either, the message is refused. |
-| `DOCSERVER_COEDIT_MAX_LOG_MB` | `64` | The edit log of one document; at the limit new edits are refused until the document is saved and reopened. |
+| `DOCSERVER_COEDIT_MAX_LOG_MB` | `64` | The edit log of one document since its last saved snapshot (a snapshot moves the older part to an archive file); one editor may use a quarter of it. At the limit new edits are refused until a snapshot is saved. |
 | `DOCSERVER_COEDIT_GRACE_S` | `10` | After the last editor leaves, the server waits this long (a page reload comes back within it) before the final save and callback status 2. |
 | `DOCSERVER_COEDIT_FSYNC_MS` | `50` | The edit log is flushed to disk every this many milliseconds (or 64 edits); an edit is acknowledged only after that. |
 | `DOCSERVER_COEDIT_CLI` | `/app/diff/docs-cli` if present | The engine tool that builds the final file from the log when the last editor's browser died. Without it the newest saved copy is used and the loss is written to the audit log. |

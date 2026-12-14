@@ -32,6 +32,19 @@ impl HeadlessApply for CliApply {
         steps: &[Box<RawValue>],
     ) -> Result<Vec<u8>, String> {
         use std::process::{Command, Stdio};
+        // at most two at a time: each is a whole engine process holding the document in memory
+        static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        struct Slot;
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        if RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2 {
+            RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return Err("the engine tool is busy".into());
+        }
+        let _slot = Slot;
         let mut tag = [0u8; 8];
         getrandom::getrandom(&mut tag).map_err(|e| e.to_string())?;
         let dir = self

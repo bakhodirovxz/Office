@@ -7,8 +7,11 @@
 //! transforms.
 //!
 //! Disk (`<data_dir>/rooms/<id>/`): `room.json` (meta), `snapshot.bin` (the document at `snap_seq`), `steps.log` (frames: a u32 LE length,
-//! then the record as JSON; sealed per record when encryption at rest is on). A record is acknowledged and relayed only after its frame
-//! is synced; syncs are batched (`fsync_ms` or `fsync_batch` records, whichever first). A torn last frame (a crash) is cut at recovery.
+//! then the record as JSON; sealed per record when encryption at rest is on), `steps.archive` (the frames a snapshot made unneeded, kept
+//! for attribution, PLAN 6.3). A record is acknowledged and relayed only after its frame is synced; syncs are batched (`fsync_ms` or
+//! `fsync_batch` records, whichever first). A torn tail (a crash) is moved to `steps.log.bad-*` at recovery, never deleted.
+//!
+//! Locks: `st` guards the state and is never held across disk I/O; the log writer thread owns the log file.
 use crate::atrest::AtRest;
 use crate::sessions::Perms;
 use serde::{Deserialize, Serialize};
@@ -23,13 +26,18 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 pub const PROTOCOL: u32 = 1;
-const MAX_QUEUE: usize = 20_000;
+const MAX_QUEUE: usize = 4096;
+/// steps.md 3.1: client slots are 1 to 1023 (the high bits of the ids a client allocates)
+const MAX_SLOT: u32 = 1023;
+/// the largest presence payload relayed and kept
+const MAX_PRESENCE: usize = 2048;
+const LOG_AAD: &str = "steps.log";
 
 /// The envelope of one accepted group: who, when, where in the order. `steps` is the engine's payload, untouched.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Record {
     pub seq: u64,
-    /// the sender's slot in this room (stable per session, never reused: the high bits of the ids it allocates, D8)
+    /// the sender's slot in this room (stable per editing session, never reused: the high bits of the ids it allocates, D8)
     pub client: u32,
     /// the sender's own counter, for a resend after a reconnect
     pub cseq: u64,
@@ -68,7 +76,8 @@ impl StepPolicy for EditOnly {
     }
 }
 
-/// A queue of server-to-client messages with a cursor, shared by the WebSocket task and the long-poll route.
+/// A queue of server-to-client messages with a cursor, shared by the WebSocket task and the long-poll route. It is bounded: a consumer
+/// that falls `MAX_QUEUE` messages behind is cut off (the queue is closed, nothing more is kept) and resyncs from its own `seq`.
 #[derive(Default)]
 pub struct Outbox {
     q: Mutex<(u64, VecDeque<String>)>,
@@ -82,10 +91,10 @@ impl Outbox {
     }
     pub fn push(&self, m: String) {
         let mut g = self.lock();
-        g.1.push_back(m);
-        // a consumer that stopped reading is cut off; it resyncs from its own `seq` when it comes back
-        if g.1.len() > MAX_QUEUE {
+        if self.is_closed() || g.1.len() >= MAX_QUEUE {
             self.closed.store(true, Ordering::SeqCst);
+        } else {
+            g.1.push_back(m);
         }
         drop(g);
         self.notify.notify_one();
@@ -110,11 +119,12 @@ impl Outbox {
 
 pub struct Member {
     pub sid: String,
+    /// 0 for a session that may not edit (it needs no id space)
     pub slot: u32,
     pub user: String,
     pub name: String,
     pub perms: Perms,
-    /// may send steps: an edit session, and not a later joiner of a protected document
+    /// may send steps: an edit session with a slot, and not a later joiner of a protected document
     pub edit: bool,
     pub out: Arc<Outbox>,
     pub poll: bool,
@@ -145,6 +155,8 @@ pub struct Joined {
     pub edit: bool,
     /// the user ids of the connected editors, this one included
     pub users: Vec<String>,
+    /// the set of connected editors is not what it was: the host is told (status 1)
+    pub changed: bool,
 }
 
 pub struct Left {
@@ -156,6 +168,7 @@ pub struct Left {
     pub sessions_left: usize,
     /// no member is connected any more
     pub emptied: bool,
+    pub changed: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -180,23 +193,38 @@ struct Meta {
 
 struct State {
     meta: Meta,
+    /// the seq before the first record kept in `recs` (the records before it went to the archive)
+    base: u64,
     recs: Vec<Arc<Record>>,
+    /// the size of each record's frame in the log
+    sizes: Vec<u32>,
     synced: u64,
     log_bytes: u64,
+    quota: HashMap<u32, u64>,
     last: HashMap<u32, (u64, u64)>,
     members: HashMap<String, Member>,
     sessions: BTreeSet<String>,
+    /// sessions that closed (or are closing): they never join again
+    closed_sids: BTreeSet<String>,
     keeper: Option<String>,
     order: u64,
     epoch: u64,
     empty_since: Option<u64>,
+    meta_ver: u64,
+    /// the final copy is being made: no join, no step
+    finishing: bool,
     retired: bool,
     failed: bool,
 }
 
 enum Job {
     Rec(Arc<Record>, Vec<u8>),
+    /// move the frames up to this seq to the archive
+    Compact(u64),
     Close(mpsc::Sender<()>),
+    /// answered once everything queued before it (a compaction included) is done
+    #[cfg_attr(not(test), allow(dead_code))]
+    Barrier(mpsc::Sender<()>),
 }
 
 pub struct Room {
@@ -206,6 +234,10 @@ pub struct Room {
     at_rest: Option<Arc<AtRest>>,
     policy: Arc<dyn StepPolicy>,
     st: Mutex<State>,
+    /// serialises `room.json` writes and keeps the newest version written
+    meta_written: Mutex<u64>,
+    /// serialises snapshot writes (a disk write that must not hold `st`)
+    snap_lock: Mutex<()>,
     tx: mpsc::Sender<Job>,
 }
 
@@ -215,12 +247,26 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+fn sync_dir(dir: &Path) {
+    // a rename or a new file is durable only once its folder is synced; Windows cannot open a folder this way, so it is skipped there
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
 fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     let mut f = std::fs::File::create(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path)?;
+    if let Some(d) = path.parent() {
+        sync_dir(d);
+    }
+    Ok(())
 }
 
 fn rec_json(r: &Record) -> String {
@@ -259,18 +305,26 @@ impl Room {
         }
     }
 
-    fn persist(&self, s: &State) {
+    /// The sealed `room.json` for the state as it is now, with its version; written by `write_meta` after the state lock is released.
+    fn meta_bytes(&self, s: &mut State) -> (u64, Vec<u8>) {
+        s.meta_ver += 1;
         let b = serde_json::to_vec_pretty(&s.meta).unwrap_or_default();
-        match self
-            .seal("room.json", &b)
-            .and_then(|b| put(&self.dir.join("room.json"), &b))
-        {
-            Ok(()) => {}
+        (s.meta_ver, self.seal("room.json", &b).unwrap_or_default())
+    }
+
+    fn write_meta(&self, m: (u64, Vec<u8>)) {
+        let mut w = self.meta_written.lock().unwrap_or_else(|e| e.into_inner());
+        if m.0 <= *w || m.1.is_empty() {
+            return;
+        }
+        match put(&self.dir.join("room.json"), &m.1) {
+            Ok(()) => *w = m.0,
             Err(e) => eprintln!("docserver: coedit: room.json could not be written: {e}"),
         }
     }
 
-    /// A new room holding `snapshot` as the document at seq 0.
+    /// A new room holding `snapshot` as the document at seq 0. A folder already there (a room that did not open, or one still being set
+    /// aside) is moved aside, never appended to.
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         data_dir: &Path,
@@ -285,7 +339,28 @@ impl Room {
         policy: Arc<dyn StepPolicy>,
         now: u64,
     ) -> std::io::Result<Arc<Room>> {
-        let dir = data_dir.join("rooms").join(id);
+        let rooms = data_dir.join("rooms");
+        let dir = rooms.join(id);
+        if dir.exists() {
+            let mut n = 0;
+            loop {
+                let tag = if n == 0 {
+                    String::new()
+                } else {
+                    format!("-{n}")
+                };
+                let to = rooms.join(format!("{id}.closed-{now}{tag}"));
+                if !to.exists() && std::fs::rename(&dir, &to).is_ok() {
+                    break;
+                }
+                n += 1;
+                if n > 50 {
+                    return Err(std::io::Error::other(
+                        "the old room folder cannot be moved aside",
+                    ));
+                }
+            }
+        }
         std::fs::create_dir_all(&dir)?;
         let meta = Meta {
             v: 1,
@@ -297,12 +372,12 @@ impl Room {
             created: now,
             ..Meta::default()
         };
-        let st = State::new(meta, vec![]);
+        let st = State::new(meta, vec![], vec![], 0);
         Room::start(dir, id, lim, at_rest, policy, st, Some(snapshot))
     }
 
-    /// Rebuilds a room from disk: the meta, the snapshot is read on demand, the log is read to its last whole frame (a torn tail from a
-    /// crash is cut off). None when there is no room under `id`, or it does not open.
+    /// Rebuilds a room from disk: the meta, the snapshot is read on demand, the log is read to its last whole record (a torn or damaged
+    /// tail from a crash is moved to a side file). None when there is no room under `id`, or it does not open.
     pub fn open(
         data_dir: &Path,
         id: &str,
@@ -324,14 +399,21 @@ impl Room {
                 .ok()?,
         )
         .ok()?;
-        let (recs, valid) = probe.read_log(&dir.join("steps.log"));
-        if let Ok(f) = std::fs::OpenOptions::new()
-            .write(true)
-            .open(dir.join("steps.log"))
-        {
-            let _ = f.set_len(valid); // cut a torn tail so appends stay aligned
+        let log = dir.join("steps.log");
+        let (recs, sizes, valid, total) = probe.read_log(&log);
+        if total > valid {
+            // keep what could not be read: a damaged byte may hide good records, and they are never ours to delete
+            if let Ok(b) = std::fs::read(&log) {
+                let _ = std::fs::write(
+                    dir.join(format!("steps.log.bad-{}", now_ms())),
+                    &b[valid as usize..],
+                );
+            }
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&log) {
+                let _ = f.set_len(valid);
+            }
         }
-        let st = State::new(meta, recs);
+        let st = State::new(meta, recs, sizes, valid);
         Room::start(dir, id, lim, at_rest, policy, st, None).ok()
     }
 
@@ -349,34 +431,38 @@ impl Room {
             lim,
             at_rest,
             policy,
-            st: Mutex::new(State::new(Meta::default(), vec![])),
+            st: Mutex::new(State::new(Meta::default(), vec![], vec![], 0)),
+            meta_written: Mutex::new(0),
+            snap_lock: Mutex::new(()),
             tx,
         }
     }
 
-    fn read_log(&self, path: &Path) -> (Vec<Arc<Record>>, u64) {
+    /// The records of the log file, their frame sizes, the length of the valid part, and the file's length. The first record may have
+    /// any seq (the earlier ones are in the archive); the rest must follow it one by one.
+    fn read_log(&self, path: &Path) -> (Vec<Arc<Record>>, Vec<u32>, u64, u64) {
         let Ok(b) = std::fs::read(path) else {
-            return (vec![], 0);
+            return (vec![], vec![], 0, 0);
         };
-        let (mut recs, mut at) = (Vec::<Arc<Record>>::new(), 0usize);
+        let (mut recs, mut sizes, mut at) = (Vec::<Arc<Record>>::new(), Vec::<u32>::new(), 0usize);
         while at + 4 <= b.len() {
             let n = u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes")) as usize;
             if at + 4 + n > b.len() {
                 break;
             }
-            let seq = recs.len() as u64 + 1;
             let Some(r) = self
-                .open_sealed(&format!("steps.log#{seq}"), &b[at + 4..at + 4 + n])
+                .open_sealed(LOG_AAD, &b[at + 4..at + 4 + n])
                 .ok()
                 .and_then(|p| serde_json::from_slice::<Record>(&p).ok())
-                .filter(|r| r.seq == seq)
+                .filter(|r| recs.last().is_none_or(|l| r.seq == l.seq + 1))
             else {
                 break;
             };
             recs.push(Arc::new(r));
+            sizes.push(4 + n as u32);
             at += 4 + n;
         }
-        (recs, at as u64)
+        (recs, sizes, at as u64, b.len() as u64)
     }
 
     fn start(
@@ -385,10 +471,15 @@ impl Room {
         lim: Limits,
         at_rest: Option<Arc<AtRest>>,
         policy: Arc<dyn StepPolicy>,
-        st: State,
+        mut st: State,
         snapshot: Option<&[u8]>,
     ) -> std::io::Result<Arc<Room>> {
         let (tx, rx) = mpsc::channel();
+        let first_seq = st.base + 1;
+        if snapshot.is_some() {
+            st.meta_ver = 1;
+        }
+        let meta_json = serde_json::to_vec_pretty(&st.meta).unwrap_or_default();
         let room = Arc::new(Room {
             id: id.into(),
             dir: dir.clone(),
@@ -396,20 +487,26 @@ impl Room {
             at_rest,
             policy,
             st: Mutex::new(st),
+            meta_written: Mutex::new(0),
+            snap_lock: Mutex::new(()),
             tx,
         });
         if let Some(s) = snapshot {
             put(&dir.join("snapshot.bin"), &room.seal("snapshot.bin", s)?)?;
-            room.persist(&room.st());
+            room.write_meta((1, room.seal("room.json", &meta_json)?));
         }
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(dir.join("steps.log"))?;
+        if let Some(p) = dir.parent() {
+            sync_dir(p);
+        }
+        sync_dir(&dir);
         let weak = Arc::downgrade(&room);
         std::thread::Builder::new()
             .name("coedit-log".into())
-            .spawn(move || writer(rx, weak, file))?;
+            .spawn(move || writer(rx, weak, file, dir, first_seq))?;
         Ok(room)
     }
 
@@ -422,8 +519,14 @@ impl Room {
     pub fn file_type(&self) -> String {
         self.st().meta.file_type.clone()
     }
+    /// The seq of the newest record (synced or not).
     pub fn head(&self) -> u64 {
-        self.st().recs.len() as u64
+        let s = self.st();
+        s.base + s.recs.len() as u64
+    }
+    /// The newest seq that is on disk: what a client can hold.
+    pub fn synced(&self) -> u64 {
+        self.st().synced
     }
     pub fn snap_seq(&self) -> u64 {
         self.st().meta.snap_seq
@@ -431,8 +534,14 @@ impl Room {
     pub fn protected(&self) -> bool {
         self.st().meta.protected_owner.is_some()
     }
+    pub fn protected_owner(&self) -> Option<String> {
+        self.st().meta.protected_owner.clone()
+    }
     pub fn retired(&self) -> bool {
         self.st().retired
+    }
+    pub fn finishing(&self) -> bool {
+        self.st().finishing
     }
     pub fn members(&self) -> usize {
         self.st().members.len()
@@ -443,14 +552,23 @@ impl Room {
     pub fn edit_sessions(&self) -> Vec<String> {
         self.st().sessions.iter().cloned().collect()
     }
+    /// Re-adds the open editing sessions after a restart (a protected document: only the owner counts as an editor).
     pub fn add_sessions(&self, sids: impl IntoIterator<Item = String>) {
-        self.st().sessions.extend(sids);
+        let mut s = self.st();
+        let owner = s.meta.protected_owner.clone();
+        s.sessions.extend(
+            sids.into_iter()
+                .filter(|x| owner.as_ref().is_none_or(|o| o.is_empty() || o == x)),
+        );
     }
     pub fn has_session(&self, sid: &str) -> bool {
         self.st().sessions.contains(sid)
     }
     pub fn is_member(&self, sid: &str) -> bool {
         self.st().members.contains_key(sid)
+    }
+    pub fn is_closing(&self, sid: &str) -> bool {
+        self.st().closed_sids.contains(sid)
     }
     pub fn empty_since(&self) -> Option<u64> {
         self.st().empty_since
@@ -537,40 +655,63 @@ impl Room {
     /// Adds a member (or replaces the same session's earlier connection) and queues its `welcome`: the room's state, the peers, and the
     /// log after `seq` (what is synced; the rest follows as it syncs).
     pub fn join(&self, r: JoinReq) -> Result<Joined, &'static str> {
-        let mut s = self.st();
-        if s.retired || s.failed {
+        let (res, meta) = {
+            let mut s = self.st();
+            let res = self.join_locked(&mut s, r);
+            let meta = match &res {
+                Ok((_, true)) => Some(self.meta_bytes(&mut s)),
+                _ => None,
+            };
+            (res.map(|x| x.0), meta)
+        };
+        if let Some(m) = meta {
+            self.write_meta(m);
+        }
+        res
+    }
+
+    fn join_locked(&self, s: &mut State, r: JoinReq) -> Result<(Joined, bool), &'static str> {
+        if s.retired || s.failed || s.finishing || s.closed_sids.contains(&r.sid) {
             return Err("room_closed");
         }
-        let head = s.recs.len() as u64;
+        let head = s.base + s.recs.len() as u64;
         if r.seq > head {
             return Err("bad_seq");
+        }
+        if r.seq < s.base {
+            return Err("resync"); // the records it lacks went to the archive: it reloads the document
         }
         if !s.members.contains_key(&r.sid) && s.members.len() >= self.lim.max_users {
             return Err("room_full");
         }
-        let slot = match s.meta.slots.get(&r.sid) {
-            Some(n) => *n,
-            None => {
-                let n = s.meta.next_slot;
-                s.meta.next_slot += 1;
-                s.meta.slots.insert(r.sid.clone(), n);
-                self.persist(&s);
-                n
-            }
-        };
+        let mut dirty = false;
         if s.meta.protected_owner.as_deref() == Some("") && r.perms.edit {
             // a protected document was opened first by a viewer: the first editor to come holds the edit
             s.meta.protected_owner = Some(r.sid.clone());
-            self.persist(&s);
+            dirty = true;
         }
         let owner_ok = s.meta.protected_owner.as_ref().is_none_or(|o| *o == r.sid);
-        let edit = r.perms.edit && owner_ok;
+        // only editors take a slot; past 1023 a further one joins as a viewer
+        let slot = match s.meta.slots.get(&r.sid) {
+            Some(n) => *n,
+            None if r.perms.edit && owner_ok && s.meta.next_slot <= MAX_SLOT => {
+                let n = s.meta.next_slot;
+                s.meta.next_slot += 1;
+                s.meta.slots.insert(r.sid.clone(), n);
+                dirty = true;
+                n
+            }
+            None => 0,
+        };
+        let edit = r.perms.edit && owner_ok && slot != 0;
+        let before = Self::editors(s);
         if let Some(old) = s.members.remove(&r.sid) {
             old.out.push(msg("replaced", ""));
             old.out.close();
         }
         if edit {
             s.sessions.insert(r.sid.clone());
+            s.epoch += 1; // a viewer joining must not cancel a finish; an editor does
         }
         s.order += 1;
         let synced = s.synced;
@@ -595,12 +736,11 @@ impl Room {
         let tail: Vec<String> = s
             .recs
             .iter()
-            .skip(r.seq as usize)
-            .take((synced.saturating_sub(r.seq)) as usize)
+            .filter(|x| x.seq > r.seq && x.seq <= synced)
             .map(|x| rec_json(x))
             .collect();
         let reason = if r.perms.edit && !edit {
-            "protected"
+            if owner_ok { "slots_full" } else { "protected" }
         } else {
             ""
         };
@@ -614,36 +754,35 @@ impl Room {
         m.out.push(msg("welcome", &w));
         let joined = msg("joined", &format!("\"peer\":{}", Self::peer_json(&m)));
         s.members.insert(r.sid.clone(), m);
-        Self::broadcast(&s, Some(&r.sid), &joined);
-        Self::elect(&mut s);
-        if let Some(k) = s
-            .keeper
-            .as_ref()
-            .and_then(|k| s.members.get(k))
-            .map(|k| k.slot)
-            && k == slot
-        {
-            s.members[&r.sid]
-                .out
-                .push(msg("keeper", &format!("\"client\":{slot}")));
-        }
+        Self::broadcast(s, Some(&r.sid), &joined);
+        Self::elect(s);
         s.empty_since = None;
-        s.epoch += 1;
-        let users = Self::editors(&s);
-        Ok(Joined { slot, edit, users })
+        let users = Self::editors(s);
+        let changed = users != before;
+        Ok((
+            Joined {
+                slot,
+                edit,
+                users,
+                changed,
+            },
+            dirty,
+        ))
     }
 
     /// The connection of `sid` is gone (the session stays in the room until it is closed).
     pub fn leave(&self, sid: &str, now: u64) -> Left {
         let mut s = self.st();
+        let before = Self::editors(&s);
         let Some(m) = s.members.remove(sid) else {
             return Left {
                 was_member: false,
                 was_editor: false,
                 user: String::new(),
-                users: Self::editors(&s),
+                users: before,
                 sessions_left: s.sessions.len(),
                 emptied: s.members.is_empty(),
+                changed: false,
             };
         };
         m.out.close();
@@ -653,37 +792,62 @@ impl Room {
         if emptied {
             s.empty_since = Some(now);
         }
+        let users = Self::editors(&s);
         Left {
             was_member: true,
             was_editor: m.edit,
             user: m.user,
-            users: Self::editors(&s),
+            changed: users != before,
+            users,
             sessions_left: s.sessions.len(),
             emptied,
         }
     }
 
-    /// The session is closed: it is no longer an editing session of the room. Returns how many remain.
+    /// The session is closed: it is no longer an editing session of the room and never joins again. Returns whether it was one, and how
+    /// many remain.
     pub fn close_session(&self, sid: &str) -> (bool, usize) {
         let mut s = self.st();
+        s.closed_sids.insert(sid.to_string());
         let was = s.sessions.remove(sid);
         (was, s.sessions.len())
     }
 
-    /// Starts the last-leave grace; the returned token is valid while nobody joins.
-    pub fn begin_closing(&self) -> u64 {
+    /// Starts the last-leave grace for `sid`; the returned token stays valid until an editor joins.
+    pub fn begin_closing(&self, sid: &str) -> u64 {
         let mut s = self.st();
+        s.closed_sids.insert(sid.to_string());
         s.epoch += 1;
         s.epoch
     }
 
+    /// Takes the room for its last save: only when no editing session is left and no editor is connected (viewers do not count), and,
+    /// with `epoch`, nobody joined as an editor since the grace began. From then on nobody joins and nothing is sequenced. Returns the
+    /// head and the snapshot seq to finish with.
+    pub fn try_finish(&self, epoch: Option<u64>) -> Option<(u64, u64)> {
+        let mut s = self.st();
+        if s.finishing
+            || s.retired
+            || epoch.is_some_and(|e| e != s.epoch)
+            || !s.sessions.is_empty()
+            || s.members.values().any(|m| m.edit)
+        {
+            return None;
+        }
+        s.finishing = true;
+        Some((s.base + s.recs.len() as u64, s.meta.snap_seq))
+    }
+
     pub fn presence(&self, sid: &str, data: Box<RawValue>, now: u64) {
+        if data.get().len() > MAX_PRESENCE {
+            return;
+        }
         let mut s = self.st();
         let Some(m) = s.members.get_mut(sid) else {
             return;
         };
-        if now.saturating_sub(m.pres_ms) < 50 {
-            return; // 20 per second at most; a client sends about 10
+        if !m.edit || now.saturating_sub(m.pres_ms) < 50 {
+            return; // viewers have no id of their own; 20 a second at most, a client sends about 10
         }
         m.pres_ms = now;
         let slot = m.slot;
@@ -706,10 +870,10 @@ impl Room {
         now: u64,
     ) -> Result<(), Refuse> {
         let mut s = self.st();
-        if s.retired || s.failed {
+        if s.retired || s.failed || s.finishing {
             return Err(Refuse::Reason("room_closed"));
         }
-        let head = s.recs.len() as u64;
+        let head = s.base + s.recs.len() as u64;
         let protected = s.meta.protected_owner.is_some();
         let Some(m) = s.members.get_mut(sid) else {
             return Err(Refuse::Reason("not_joined"));
@@ -729,8 +893,13 @@ impl Room {
         if m.win.1 > self.lim.max_msgs_per_s {
             return Err(Refuse::Reason("rate"));
         }
-        if steps.get().len() > self.lim.max_step_bytes {
+        let text = steps.get();
+        if text.len() > self.lim.max_step_bytes {
             return Err(Refuse::Reason("too_large"));
+        }
+        // the headless tool reads one group per line
+        if text.contains(['\n', '\r']) {
+            return Err(Refuse::Reason("bad_steps"));
         }
         if let Err(why) = self.policy.admit(&m.perms, &m.user, &steps) {
             return Err(Refuse::Reason(why));
@@ -739,8 +908,9 @@ impl Room {
         if let Some(&(c, q)) = s.last.get(&slot)
             && cseq <= c
         {
-            // a resend after a reconnect: the group is already in the log
-            if cseq == c {
+            // a resend after a reconnect: the group is already in the log. Its ack goes out once it is synced (the first send's
+            // delivery does it, to the member as it is then); an unsynced one is not acknowledged here.
+            if cseq == c && q <= s.synced {
                 let m = &s.members[sid];
                 m.out
                     .push(msg("ack", &format!("\"seq\":{q},\"cseq\":{cseq}")));
@@ -765,17 +935,26 @@ impl Room {
         };
         let json = serde_json::to_vec(&rec).map_err(|_| Refuse::Reason("bad_steps"))?;
         let framed = self
-            .seal(&format!("steps.log#{}", rec.seq), &json)
+            .seal(LOG_AAD, &json)
             .map_err(|_| Refuse::Reason("storage"))?;
-        if s.log_bytes + framed.len() as u64 + 4 > self.lim.max_log_bytes {
+        let flen = framed.len() as u64 + 4;
+        if s.log_bytes + flen > self.lim.max_log_bytes {
             return Err(Refuse::Reason("log_full"));
+        }
+        // one editor may not fill the whole log: a snapshot compacts it, and the rest of the room must keep room to type
+        if s.quota.get(&slot).copied().unwrap_or(0) + flen
+            > (self.lim.max_log_bytes / 4).max(1 << 20)
+        {
+            return Err(Refuse::Reason("quota"));
         }
         let mut frame = (framed.len() as u32).to_le_bytes().to_vec();
         frame.extend_from_slice(&framed);
-        s.log_bytes += frame.len() as u64;
+        s.log_bytes += flen;
+        *s.quota.entry(slot).or_insert(0) += flen;
         s.last.insert(slot, (cseq, rec.seq));
         let rec = Arc::new(rec);
         s.recs.push(rec.clone());
+        s.sizes.push(flen as u32);
         let _ = self.tx.send(Job::Rec(rec, frame));
         Ok(())
     }
@@ -795,7 +974,7 @@ impl Room {
                 if *seq <= m.sent_upto {
                     continue;
                 }
-                if *client == m.slot {
+                if *client == m.slot && m.slot != 0 {
                     m.out
                         .push(msg("ack", &format!("\"seq\":{seq},\"cseq\":{cseq}")));
                 } else {
@@ -821,23 +1000,45 @@ impl Room {
         }
     }
 
-    /// Stores `bytes` as the room's snapshot at `seq` (a client's copy, checked by the caller). False when it is not newer than the stored
-    /// one or names a seq the log has not reached.
+    /// Stores `bytes` as the room's snapshot at `seq` (a client's copy, checked by the caller) and moves the log before it to the archive.
+    /// False when it is not newer than the stored one or names a seq that is not on disk yet. The disk writes happen outside the state lock.
     pub fn set_snapshot(&self, seq: u64, bytes: &[u8]) -> bool {
-        let mut s = self.st();
-        if seq <= s.meta.snap_seq || seq > s.recs.len() as u64 || s.retired {
-            return false;
+        let _g = self.snap_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let s = self.st();
+            if seq <= s.meta.snap_seq || seq > s.synced || s.retired {
+                return false;
+            }
         }
-        let ok = self
+        let wrote = self
             .seal("snapshot.bin", bytes)
             .and_then(|b| put(&self.dir.join("snapshot.bin"), &b))
             .is_ok();
-        if ok {
-            s.meta.snap_seq = seq;
-            self.persist(&s);
-            Self::broadcast(&s, None, &msg("snapshot", &format!("\"seq\":{seq}")));
+        if !wrote {
+            return false;
         }
-        ok
+        let meta = {
+            let mut s = self.st();
+            s.meta.snap_seq = seq;
+            Self::broadcast(&s, None, &msg("snapshot", &format!("\"seq\":{seq}")));
+            // the records the snapshot contains leave memory and the log (they stay in the archive)
+            let n = s.recs.iter().take_while(|r| r.seq <= seq).count();
+            if n > 0 {
+                let dropped: u64 = s.sizes.drain(..n).map(u64::from).sum();
+                s.recs.drain(..n);
+                s.base += n as u64;
+                s.log_bytes = s.log_bytes.saturating_sub(dropped);
+                let mut q: HashMap<u32, u64> = HashMap::new();
+                for (r, z) in s.recs.iter().zip(&s.sizes) {
+                    *q.entry(r.client).or_insert(0) += u64::from(*z);
+                }
+                s.quota = q;
+                let _ = self.tx.send(Job::Compact(seq));
+            }
+            self.meta_bytes(&mut s)
+        };
+        self.write_meta(meta);
+        true
     }
 
     /// Ends the room: the log writer closes its file, every member is told, and the folder is renamed `<id>.closed-<now>` (the retention
@@ -849,6 +1050,7 @@ impl Room {
                 return;
             }
             s.retired = true;
+            s.finishing = true;
             for m in s.members.values() {
                 m.out.push(msg("closed", ""));
                 m.out.close();
@@ -862,6 +1064,8 @@ impl Room {
         let to = self.dir.with_file_name(format!("{}.closed-{now}", self.id));
         if let Err(e) = std::fs::rename(&self.dir, &to) {
             eprintln!("docserver: coedit: a finished room could not be set aside: {e}");
+        } else if let Some(p) = to.parent() {
+            sync_dir(p);
         }
     }
 
@@ -897,55 +1101,115 @@ impl Room {
         }
     }
 
-    /// A member whose last answer to `joined`: its slot and whether it may edit.
+    /// Returns when the log writer has done everything queued so far (tests that restart a room need the files settled).
+    #[cfg(test)]
+    fn barrier(&self) {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(Job::Barrier(tx)).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(30));
+        }
+    }
+
+    /// A member's slot and whether it may edit.
     pub fn member_info(&self, sid: &str) -> Option<(u32, bool)> {
         self.st().members.get(sid).map(|m| (m.slot, m.edit))
     }
 }
 
 impl State {
-    fn new(meta: Meta, recs: Vec<Arc<Record>>) -> State {
+    fn new(meta: Meta, recs: Vec<Arc<Record>>, sizes: Vec<u32>, log_bytes: u64) -> State {
         let mut last = HashMap::new();
-        for r in &recs {
+        let mut quota: HashMap<u32, u64> = HashMap::new();
+        for (r, z) in recs.iter().zip(&sizes) {
             last.insert(r.client, (r.cseq, r.seq));
+            *quota.entry(r.client).or_insert(0) += u64::from(*z);
         }
+        let base = recs.first().map_or(meta.snap_seq, |r| r.seq - 1);
         State {
-            synced: recs.len() as u64,
-            log_bytes: recs.iter().map(|r| rec_json(r).len() as u64 + 4).sum(),
+            synced: base + recs.len() as u64,
+            log_bytes,
+            quota,
+            base,
             recs,
+            sizes,
             meta,
             last,
             members: HashMap::new(),
             sessions: BTreeSet::new(),
+            closed_sids: BTreeSet::new(),
             keeper: None,
             order: 0,
             epoch: 0,
             empty_since: None,
+            meta_ver: 0,
+            finishing: false,
             retired: false,
             failed: false,
         }
     }
 }
 
+/// Moves the frames of seq `first..=upto` out of `steps.log` into `steps.archive` (the log keeps the rest). Returns the new first seq.
+fn compact(dir: &Path, file: &mut std::fs::File, first: u64, upto: u64) -> std::io::Result<u64> {
+    if upto < first {
+        return Ok(first);
+    }
+    let log = dir.join("steps.log");
+    let b = std::fs::read(&log)?;
+    let (mut at, mut n) = (0usize, upto - first + 1);
+    while n > 0 && at + 4 <= b.len() {
+        at += 4 + u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes")) as usize;
+        n -= 1;
+    }
+    let at = at.min(b.len());
+    let mut a = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("steps.archive"))?;
+    a.write_all(&b[..at])?;
+    a.sync_data()?;
+    // the open handle must go before the file under it is replaced (Windows)
+    *file = std::fs::File::open(dir.join("room.json"))?;
+    put(&log, &b[at..])?;
+    *file = std::fs::OpenOptions::new().append(true).open(&log)?;
+    Ok(upto + 1)
+}
+
 /// The log writer of one room: takes frames, waits up to `fsync_ms` (or `fsync_batch` frames) to share one sync, writes, syncs, then
 /// lets the room acknowledge and relay. Ends when the room is dropped or asks it to close.
-fn writer(rx: mpsc::Receiver<Job>, room: std::sync::Weak<Room>, mut file: std::fs::File) {
+fn writer(
+    rx: mpsc::Receiver<Job>,
+    room: std::sync::Weak<Room>,
+    mut file: std::fs::File,
+    dir: PathBuf,
+    mut first_seq: u64,
+) {
     loop {
         let Ok(first) = rx.recv() else { return };
         let Some(r) = room.upgrade() else { return };
         let (ms, n) = (r.lim.fsync_ms, r.lim.fsync_batch.max(1));
         drop(r);
         let mut batch: Vec<(Arc<Record>, Vec<u8>)> = vec![];
-        let mut close = None;
-        match first {
-            Job::Rec(r, b) => batch.push((r, b)),
-            Job::Close(c) => close = Some(c),
+        let (mut close, mut compact_to, mut barrier) = (None, None, None);
+        fn take(
+            j: Job,
+            batch: &mut Vec<(Arc<Record>, Vec<u8>)>,
+            close: &mut Option<mpsc::Sender<()>>,
+            compact_to: &mut Option<u64>,
+            barrier: &mut Option<mpsc::Sender<()>>,
+        ) {
+            match j {
+                Job::Rec(r, b) => batch.push((r, b)),
+                Job::Compact(u) => *compact_to = Some(u),
+                Job::Close(c) => *close = Some(c),
+                Job::Barrier(c) => *barrier = Some(c),
+            }
         }
+        take(first, &mut batch, &mut close, &mut compact_to, &mut barrier);
         let end = Instant::now() + Duration::from_millis(ms);
-        while close.is_none() && batch.len() < n {
+        while close.is_none() && compact_to.is_none() && barrier.is_none() && batch.len() < n {
             match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(Job::Rec(r, b)) => batch.push((r, b)),
-                Ok(Job::Close(c)) => close = Some(c),
+                Ok(j) => take(j, &mut batch, &mut close, &mut compact_to, &mut barrier),
                 Err(_) => break,
             }
         }
@@ -963,6 +1227,18 @@ fn writer(rx: mpsc::Receiver<Job>, room: std::sync::Weak<Room>, mut file: std::f
                     return;
                 }
             }
+        }
+        if let Some(u) = compact_to {
+            if room.upgrade().is_none() {
+                return; // the room is gone: nothing may rewrite the files under whoever opens them next
+            }
+            match compact(&dir, &mut file, first_seq, u) {
+                Ok(f) => first_seq = f,
+                Err(e) => eprintln!("docserver: coedit: the step log could not be compacted: {e}"),
+            }
+        }
+        if let Some(b) = barrier {
+            let _ = b.send(());
         }
         if let Some(c) = close {
             drop(file);
@@ -1051,7 +1327,7 @@ mod tests {
 
         /// The next message of type `t` (earlier ones of other types are kept in `seen`), or a panic after 5 s.
         fn wait(&mut self, t: &str) -> Value {
-            let end = Instant::now() + Duration::from_secs(5);
+            let end = Instant::now() + Duration::from_secs(30); // the disk here stalls for seconds
             loop {
                 let (msgs, next) = self.out.take(self.cur);
                 self.cur = next;
@@ -1168,6 +1444,7 @@ mod tests {
             a.wait("ack");
         }
         assert!(room.set_snapshot(3, b"snap-3"));
+        room.barrier();
         drop(a);
         drop(room); // the writer thread ends with the room
         std::thread::sleep(Duration::from_millis(50));
@@ -1201,7 +1478,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         let room = Room::open(&d, "r1", lim(), None, Arc::new(EditOnly)).unwrap();
         assert_eq!(room.head(), 6, "the append after the cut is whole");
-        let mut b = Peer::join(&room, "b", true, 0).unwrap();
+        let mut b = Peer::join(&room, "b", true, 3).unwrap();
         assert_eq!(b.wait("welcome")["client"], 2, "slots are never reused");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1358,8 +1635,8 @@ mod tests {
         let p = b.wait("presence");
         assert_eq!(
             (p["client"].as_u64(), p["data"].clone()),
-            (Some(2), json!({"sel": [1, 2]})),
-            "a joined second: slot 2"
+            (Some(1), json!({"sel": [1, 2]})),
+            "the viewer before it took no slot"
         );
         room.presence("a", raw(r#"{"sel":[3]}"#), 1010); // faster than 20 a second: dropped
         assert!(b.quiet().iter().all(|m| m["t"] != "presence"));
@@ -1378,14 +1655,227 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn a_finish_ignores_viewers_and_a_closing_session_never_comes_back() {
+        let d = dir("finish");
+        let room = make(&d, lim());
+        let mut a = Peer::join(&room, "a", true, 0).unwrap();
+        a.wait("welcome");
+        let mut v = Peer::join(&room, "v", false, 0).unwrap();
+        v.wait("welcome");
+        // the last editor closes while a viewer is connected: a viewer joining in the grace changes nothing
+        assert_eq!(room.close_session("a"), (true, 0));
+        room.leave("a", 5);
+        let e = room.begin_closing("a");
+        let _w = Peer::join(&room, "w", false, 0).unwrap();
+        assert_eq!(room.epoch(), e, "a viewer does not bump the epoch");
+        assert_eq!(
+            Peer::join(&room, "a", true, 0).err(),
+            Some("room_closed"),
+            "the closing session is not let back in"
+        );
+        // an editor who joins in the grace cancels the finish
+        let _b = Peer::join(&room, "b", true, 0).unwrap();
+        assert!(room.try_finish(Some(e)).is_none());
+        room.leave("b", 6);
+        room.close_session("b");
+        let e = room.begin_closing("b");
+        assert!(
+            room.try_finish(Some(e)).is_some(),
+            "viewers are still connected, the finish goes on"
+        );
+        assert!(room.try_finish(None).is_none(), "taken once");
+        assert_eq!(
+            Peer::join(&room, "x", true, 0).err(),
+            Some("room_closed"),
+            "nobody joins a room that is finishing"
+        );
+        assert_eq!(
+            room.submit("v", 0, 1, raw("{}"), 5),
+            Err(Refuse::Reason("room_closed"))
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_snapshot_compacts_the_log_and_an_old_client_must_reload() {
+        let d = dir("compact");
+        let room = make(
+            &d,
+            Limits {
+                max_users: 5,
+                ..lim()
+            },
+        );
+        let mut a = Peer::join(&room, "a", true, 0).unwrap();
+        a.wait("welcome");
+        for i in 1..=4u64 {
+            room.submit("a", i - 1, i, raw(&format!(r#"{{"n":{i}}}"#)), 10 + i)
+                .unwrap();
+            a.wait("ack");
+        }
+        assert!(!room.set_snapshot(9, b"future"), "not a seq that exists");
+        assert!(room.set_snapshot(3, b"snap-3"));
+        assert_eq!(
+            (room.head(), room.synced(), room.steps_after(0).len()),
+            (4, 4, 1),
+            "memory keeps only the tail"
+        );
+        assert_eq!(Peer::join(&room, "b", true, 1).err(), Some("resync"));
+        let mut c = Peer::join(&room, "c", true, 3).unwrap();
+        assert_eq!(c.wait("welcome")["records"].as_array().unwrap().len(), 1);
+        room.submit("a", 4, 5, raw(r#"{"n":5}"#), 20).unwrap();
+        a.wait("ack");
+        room.barrier();
+        drop((a, c));
+        drop(room);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            d.join("rooms/r1/steps.archive").exists(),
+            "the older frames are kept, not deleted"
+        );
+        let room = Room::open(&d, "r1", lim(), None, Arc::new(EditOnly)).unwrap();
+        assert_eq!(
+            (room.head(), room.snap_seq(), room.steps_after(3).len()),
+            (5, 3, 2)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn small_refusals_a_newline_a_slot_limit_a_cap_on_the_queue() {
+        let d = dir("small");
+        let room = make(
+            &d,
+            Limits {
+                max_users: 2000,
+                ..lim()
+            },
+        );
+        let mut a = Peer::join(&room, "a", true, 0).unwrap();
+        a.wait("welcome");
+        assert_eq!(
+            room.submit("a", 0, 1, raw("{\"x\":\n1}"), 5),
+            Err(Refuse::Reason("bad_steps")),
+            "one group per line"
+        );
+        room.presence("a", raw(&format!("\"{}\"", "p".repeat(3000))), 1000);
+        assert!(a.quiet().iter().all(|m| m["t"] != "presence"));
+        // the slots run out at 1023: the next editor joins as a viewer
+        room.st().meta.next_slot = MAX_SLOT;
+        Peer::join(&room, "last", true, 0).unwrap();
+        let mut late = Peer::join(&room, "late", true, 0).unwrap();
+        let w = late.wait("welcome");
+        assert_eq!(
+            (
+                w["edit"].clone(),
+                w["client"].as_u64(),
+                w["reason"].as_str()
+            ),
+            (json!(false), Some(0), Some("slots_full"))
+        );
+        // a consumer that never reads is cut off, the queue stops growing
+        let o = Outbox::default();
+        for i in 0..(MAX_QUEUE + 10) {
+            o.push(i.to_string());
+        }
+        assert!(o.is_closed() && o.take(0).0.len() == MAX_QUEUE);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_resend_of_an_unsynced_group_is_not_acknowledged_before_the_sync() {
+        let d = dir("unsynced");
+        let room = make(
+            &d,
+            Limits {
+                fsync_ms: 400,
+                ..lim()
+            },
+        );
+        let mut a = Peer::join(&room, "a", true, 0).unwrap();
+        a.wait("welcome");
+        room.submit("a", 0, 1, raw("{}"), 5).unwrap();
+        room.submit("a", 0, 1, raw("{}"), 6).unwrap(); // the resend, still inside the sync window
+        assert!(
+            std::iter::once(()).all(|()| a.out.take(0).0.iter().all(|m| !m.contains("\"ack\""))),
+            "no ack before the record is on disk"
+        );
+        assert_eq!(a.wait("ack")["seq"], 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_new_room_over_an_old_folder_moves_it_aside_and_a_bad_tail_is_kept() {
+        let d = dir("m10");
+        let room = make(&d, lim());
+        let mut a = Peer::join(&room, "a", true, 0).unwrap();
+        a.wait("welcome");
+        room.submit("a", 0, 1, raw("{}"), 5).unwrap();
+        a.wait("ack");
+        drop((a, room));
+        std::thread::sleep(Duration::from_millis(50));
+        // a room that was not opened (its meta unreadable) and is created again: the old log is not appended to
+        std::fs::write(d.join("rooms/r1/room.json"), b"garbage").unwrap();
+        assert!(Room::open(&d, "r1", lim(), None, Arc::new(EditOnly)).is_none());
+        let room = make(&d, lim());
+        assert_eq!(room.head(), 0);
+        let aside = std::fs::read_dir(d.join("rooms"))
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("r1.closed-")
+            })
+            .count();
+        assert_eq!(
+            aside, 1,
+            "the old folder with its acknowledged record is still there"
+        );
+        // a record in the middle that cannot be read: what follows is moved to a side file, not truncated away
+        let mut a = Peer::join(&room, "a", true, 0).unwrap();
+        a.wait("welcome");
+        room.submit("a", 0, 1, raw("{}"), 5).unwrap();
+        a.wait("ack");
+        drop((a, room));
+        std::thread::sleep(Duration::from_millis(50));
+        let log = d.join("rooms/r1/steps.log");
+        let mut b = std::fs::read(&log).unwrap();
+        b.extend_from_slice(&[3, 0, 0, 0, b'x', b'y', b'z']);
+        std::fs::write(&log, &b).unwrap();
+        let room = Room::open(&d, "r1", lim(), None, Arc::new(EditOnly)).unwrap();
+        assert_eq!(room.head(), 1);
+        assert!(std::fs::read_dir(d.join("rooms/r1")).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("steps.log.bad-")
+        }));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// `cargo test -p docserver --lib coedit_measure -- --ignored --nocapture`: ack latency and throughput of one room on this disk (PLAN 16.4 O10).
     #[test]
     #[ignore]
     fn coedit_measure_ack_latency_and_throughput() {
         for fsync_ms in [1u64, 50] {
             let d = dir(&format!("measure{fsync_ms}"));
-            let room = make(&d, Limits { max_users: 10, max_msgs_per_s: 1_000_000, max_log_bytes: 1 << 30, fsync_ms, ..lim() });
-            let mut peers: Vec<Peer> = ["a", "b", "c"].iter().map(|s| Peer::join(&room, s, true, 0).unwrap()).collect();
+            let room = make(
+                &d,
+                Limits {
+                    max_users: 10,
+                    max_msgs_per_s: 1_000_000,
+                    max_log_bytes: 1 << 30,
+                    fsync_ms,
+                    ..lim()
+                },
+            );
+            let mut peers: Vec<Peer> = ["a", "b", "c"]
+                .iter()
+                .map(|s| Peer::join(&room, s, true, 0).unwrap())
+                .collect();
             for p in &mut peers {
                 p.wait("welcome");
             }
@@ -1396,7 +1886,8 @@ mod tests {
                 let who = ["a", "b", "c"][(i % 3) as usize];
                 let t = Instant::now();
                 // the user types on the head they hold: one group at a time, as the client does
-                room.submit(who, i, i / 3 + 1, step.clone(), 1000 + i).unwrap();
+                room.submit(who, i, i / 3 + 1, step.clone(), 1000 + i)
+                    .unwrap();
                 peers[(i % 3) as usize].wait("ack");
                 lat.push(t.elapsed().as_secs_f64() * 1000.0);
                 for (j, p) in peers.iter_mut().enumerate() {

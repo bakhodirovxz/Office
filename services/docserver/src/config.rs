@@ -149,8 +149,8 @@ pub struct Config {
     /// so this turns the frame check off for everyone; the config token's signature stays the gate. Default false.
     pub allow_opaque_origin: bool,
     pub providers: Vec<ProviderConfig>,
-    /// Phase 9: several editors of one `document.key` edit it together (default on; a session only enters a room through the live
-    /// channel, so a page that never opens one is unaffected)
+    /// Phase 9: several editors of one `document.key` edit it together (default off here; the container's entrypoint turns it on when the
+    /// engine tool that builds the final file from the step log is there; a session only enters a room through the live channel)
     pub coedit: bool,
     /// the file types that co-edit
     pub coedit_types: Vec<String>,
@@ -198,7 +198,7 @@ impl Default for Config {
             max_versions_per_session: 500,
             allow_opaque_origin: false,
             providers: vec![],
-            coedit: true,
+            coedit: false,
             coedit_types: vec!["docx".into()],
             coedit_max_users: 20,
             coedit_max_step_kb: 256,

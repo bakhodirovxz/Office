@@ -29,7 +29,7 @@ passes). The session token is **not** in the URL: the first text frame is
 - `POST /ds/session/{sid}/steps` with one client message as the body. `hello` answers `{"ok":true,"client":N,"edit":bool}`; anything
   else `{"ok":true}`; a refusal is `409 {"ok":false,"reason":...}`.
 - `GET /ds/session/{sid}/steps?since=C` returns `{"msgs":[...],"next":C2,"closed":bool}`: the server messages after cursor `C`
-  (start with 0, then pass the `next` you got; what is before the cursor is dropped). Held up to 25 s when empty. A client that has
+  (start with 0, then pass the `next` you got; what is before the cursor is dropped; a new `hello` replaces the connection and the cursor starts from 0 again). Held up to 25 s when empty. A client that has
   not asked for 45 s is treated as disconnected.
 
 ## Client to server
@@ -50,17 +50,18 @@ answered with its `ack` (no duplicate in the log). Send groups one at a time and
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `welcome` | `protocol`, `room`, `client`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `client` is your slot (stable per session, never reused in a room: the high bits of the ids you allocate); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
+| `welcome` | `protocol`, `room`, `client`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
 | `remote` | `records` | other users' records, in order |
 | `ack` | `seq`, `cseq` | your group is `seq` in the log (after the sync to disk) |
 | `reject` | `head`, `cseq` | stale base, see above |
-| `refused` | `reason`, `cseq`? | not taken: `read_only`, `protected`, `not_joined`, `rate`, `too_large`, `log_full`, `room_closed`, `storage`, or a step policy's reason; at join: `unsupported`, `not_loaded`, `room_full`, `bad_seq`, `unauthorized` |
+| `refused` | `reason`, `cseq`? | not taken: `read_only`, `protected`, `not_joined`, `rate`, `too_large`, `log_full`, `room_closed`, `storage`, or a step policy's reason; `quota`, `bad_steps` (a payload with a line break: one group is one line); at join: `unsupported`, `not_loaded`, `room_full`, `bad_seq`, `unauthorized`, `room_closed` (the room is being finished, or this session already closed: reload and open again), `resync` (the records the client lacks went to the archive: reload the document) |
 | `joined`, `left` | `peer` / `client` | a user came or went |
 | `presence` | `client`, `data` | someone's caret |
 | `keeper` | `client` | this client uploads the room's recovery copy (below) |
 | `snapshot` | `seq` | the room's snapshot moved to `seq` |
 | `error` | `reason` | a bad message: the server closes the socket (audited) |
 | `closed` | | the room ended (the last editor left): reopen the document |
+| `replaced` | | the same session connected again elsewhere |
 
 A record: `{seq, client, cseq, base, user, name, ts, steps}`. `user` and `name` are stamped from the session, `ts` is server time in
 milliseconds; the client's own values for them are never read. Your own records appear in `welcome.records` after a reconnect: match
@@ -69,6 +70,7 @@ them by `(client, cseq)` and treat them as acknowledged.
 ## Saves (WP5)
 
 All tagged with the seq the sent bytes contain, as `?seq=N`:
+- Only an **editing member of the room** may send a copy. A viewer, a later joiner of a protected document, and an edit session that never opened the live channel while a room exists get 403 or 409, and every copy must name its seq (a missing `?seq=` is 409). The seq of an autosave must be on disk already.
 - **Autosave** `POST /ds/session/{sid}/autosave?seq=N`: only the **keeper** sends it (about every 30 s while there is activity). A seq
   past the room's snapshot becomes the new snapshot (`"snapshot": true` in the answer, `snapshot` message to everyone).
 - **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: taken only when `N` equals the head, else **409 `catch_up`**: apply the
@@ -81,8 +83,7 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
 
 ## Limits and refusals (config keys, `packaging/docserver/README.md`)
 
-`coedit_max_users` per room, `coedit_max_step_kb` per message, `coedit_max_msgs_per_s` per member, `coedit_max_log_mb` per room (the log
-is not compacted in v1: at the limit steps are refused until the document is saved and reopened), `coedit_fsync_ms` and 64 records per
+`coedit_max_users` per room, `coedit_max_step_kb` per message, `coedit_max_msgs_per_s` per member, `coedit_max_log_mb` per room (the log since the last snapshot; one editor may use a quarter; a snapshot moves the older frames to `steps.archive` and the live log shrinks), `coedit_fsync_ms` and 64 records per
 sync. A view session receives records and presence and sends none. A comment or review session is refused steps until the engine layer
 supplies its `StepPolicy` (`coedit::room::StepPolicy`, `Coedit::set_policy`): the server cannot read step kinds. The protection rule
 (PLAN 10.3) is by the document: `w:documentProtection` with enforcement on makes the first editor the only one who may type.
