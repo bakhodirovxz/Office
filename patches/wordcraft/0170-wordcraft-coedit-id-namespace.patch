@@ -10,7 +10,7 @@ templates computed as max + 1 now go through `free_id`. Ids stay below 2^31 (OOX
 ---
 diff --git a/crates/doc/src/ids.rs b/crates/doc/src/ids.rs
 new file mode 100644
-index 00000000..c125a179
+index 00000000..2811d766
 --- /dev/null
 +++ b/crates/doc/src/ids.rs
 @@ -0,0 +1,90 @@
@@ -101,7 +101,7 @@ index 00000000..c125a179
 +        let top = (MAX_SPACE << SPACE_BITS) | ((1 << SPACE_BITS) - 1);
 +        assert!(top <= i32::MAX as u32, "every id is a positive 32-bit decimal");
 +        assert_eq!(free_in(MAX_SPACE, [top].into_iter(), 0), Some(MAX_SPACE << SPACE_BITS), "a full range reuses a gap");
-+        assert_eq!(free_in(1, (1 << SPACE_BITS..2 << SPACE_BITS).into_iter(), 0), None, "a range with no gap gives none");
++        assert_eq!(free_in(1, 1 << SPACE_BITS..2 << SPACE_BITS, 0), None, "a range with no gap gives none");
 +    }
 +}
 diff --git a/crates/doc/src/lib.rs b/crates/doc/src/lib.rs

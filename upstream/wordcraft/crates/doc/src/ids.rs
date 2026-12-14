@@ -85,6 +85,6 @@ mod tests {
         let top = (MAX_SPACE << SPACE_BITS) | ((1 << SPACE_BITS) - 1);
         assert!(top <= i32::MAX as u32, "every id is a positive 32-bit decimal");
         assert_eq!(free_in(MAX_SPACE, [top].into_iter(), 0), Some(MAX_SPACE << SPACE_BITS), "a full range reuses a gap");
-        assert_eq!(free_in(1, (1 << SPACE_BITS..2 << SPACE_BITS).into_iter(), 0), None, "a range with no gap gives none");
+        assert_eq!(free_in(1, 1 << SPACE_BITS..2 << SPACE_BITS, 0), None, "a range with no gap gives none");
     }
 }
