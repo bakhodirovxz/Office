@@ -484,7 +484,12 @@ pub enum Up {
 #[derive(Clone, Debug)]
 pub enum Down {
     Entry(Entry),
-    Reject { cseq: u64, head: u64 },
+    /// The tail after a `hello`, as one message (one rebase on the client, not one per entry).
+    Entries(Vec<Entry>),
+    Reject {
+        cseq: u64,
+        head: u64,
+    },
 }
 
 pub struct Hub {
@@ -509,10 +514,9 @@ impl Hub {
     }
 
     fn tail_of(&self, c: usize, seq: u64) -> Vec<(usize, Down)> {
-        self.seq
-            .tail(seq)
-            .map(|(s, e)| (c, Down::Entry(Entry { seq: s, mine: (e.client as usize == c).then_some(e.cseq), payload: e.payload.clone() })))
-            .collect()
+        let entries: Vec<Entry> =
+            self.seq.tail(seq).map(|(s, e)| Entry { seq: s, mine: (e.client as usize == c).then_some(e.cseq), payload: e.payload.clone() }).collect();
+        vec![(c, Down::Entries(entries))]
     }
 
     fn submit(&mut self, c: usize, sub: Submit, connected: &[bool]) -> Vec<(usize, Down)> {
@@ -709,6 +713,7 @@ pub fn simulate(base: &Document, cfg: &Cfg, check_xml: bool) -> (Res, Vec<Docume
                 }
                 let ev = match d {
                     Down::Entry(e) => room::receive(&mut sess[c], &[e]),
+                    Down::Entries(v) => room::receive(&mut sess[c], &v),
                     Down::Reject { cseq, head } => {
                         room::reject(&mut sess[c], cseq, head);
                         Vec::new()

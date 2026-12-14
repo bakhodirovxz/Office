@@ -64,6 +64,7 @@ impl Room {
                 while let Some(d) = self.inbox[c].pop_front() {
                     let ev = match d {
                         Down::Entry(e) => room::receive(&mut self.sess[c], &[e]),
+                        Down::Entries(v) => room::receive(&mut self.sess[c], &v),
                         Down::Reject { cseq, head } => {
                             room::reject(&mut self.sess[c], cseq, head);
                             Vec::new()
