@@ -114,6 +114,19 @@ table's last measured base is 9,970,215). Budget `base_br + delta_br_max` = 10,0
 (about 70 KB raw for 0170 + 0171, whose code is a few hundred bytes: thin LTO and `wasm-opt` re-inline around the changed
 functions); the budget holds, but the Docs headroom shrinks from about 32 KB to 12.7 KB.
 
+### 3.6 CI jobs run (`OFFICE_TARGET=E:/office-target/p9-engine`)
+
+| Job | Result |
+|---|---|
+| `queue` | ok: verify-queue all five repos (wordcraft 83 patches), `cargo xt register check`, quarantine format; patch files 281 = REGISTER rows 281 |
+| `deny` | ok (root + 4 domains) |
+| `lint` | ok for the root workspace and wordcraft (fmt, clippy `-D warnings`, layers, assets, the upstream clippy ratchet); the other three upstream trees were not touched and not linted here |
+| `test wordcraft` | ok: nextest 3,526 passed, 6 skipped; quarantine pass; doctests |
+| `coedit` | ok on the final code (section 3.3) |
+| `sizes` | Docs ok (section 3.5); the other dists were not built here |
+| `gen-check` | gen-domain (all four domains) and lockdiff x4 ok (0 version changes, 0 foreign additions); the `plugin commands --check` step was cut by my own 40-minute timeout while it was still compiling, not run to the end |
+| `test-ours` | not run: E: was at 66-69 GB free during the session (other agents building); the docs-coedit tests ran in `coedit`, the engine changes in `test wordcraft` |
+
 ## 4. Findings
 
 | # | Fact | Evidence | Consequence |
