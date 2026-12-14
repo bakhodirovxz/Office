@@ -68,6 +68,16 @@ fn the_headless_apply_reproduces_the_editor() {
     let docx = dir.join("out.docx");
     docs_coedit::cli::main(&[arg(&b), arg(&l), "-o".into(), arg(&docx)]).expect("cli docx");
     assert!(std::fs::metadata(&docx).expect("docx").len() > 1000);
+    // for a run of the real `docs-cli coedit-apply` (patch 0173): the files the server would hand it
+    if let Ok(keep) = std::env::var("COEDIT_CLI_DIR") {
+        let k = std::path::Path::new(&keep);
+        std::fs::create_dir_all(k).expect("dir");
+        std::fs::write(k.join("base.docx"), wordcraft_engine::io::save_bytes("base.docx", &base).expect("docx")).expect("write");
+        std::fs::write(k.join("steps.jsonl"), lines.join("
+") + "
+").expect("write");
+        std::fs::write(k.join("expected.docx"), wordcraft_engine::io::save_bytes("expected.docx", &s.doc).expect("docx")).expect("write");
+    }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = Session::new(base);
 }

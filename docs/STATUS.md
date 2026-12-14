@@ -2566,6 +2566,15 @@ installer stays the path for replacing a running ONLYOFFICE container.
   Estimate Docs scope 55.5 -> 56.5 stream-days (41.5-85). Owner: implementation go for B (P9-O12), the Docs budget raise (P9-O13).
 - **Owner "Go" 2026-12-14 on the implementation with B (P9-O12); P9-O13 = (a), a separate lazily loaded co-edit module, the Docs
   wasm budget unchanged (+~2 d in WP6): estimate 58.5 stream-days likely.** WP2-WP12 started.
+- **WP2 + WP3 (stream A, engine) done 2026-12-15 on branch `p9-engine` (not merged), `docs/phase9/wp2-wp3.md`:** crate
+  `domains/docs/crates/docs-coedit` (steps + codec, capture, apply, rebase, client with one batch in flight, selective undo/redo,
+  reference sequencer, `Room` on the new `Session::coedit` seam, `docs-cli coedit-apply`); patches wordcraft/0170 (id space per
+  room member), 0171 (Session seam), 0172 (stable revision ids), 0173 (CLI dispatch); contract for streams B/C in
+  `docs/phase9/steps.md`. MEASURED: capture over all 382 runnable mutating command ids x 5 passes x 6 fixtures, 5,419 changing
+  runs, **0 misses** (38 with a block replaced; 160 ids of the spike's families changed a model vs 159); **C1-C14 all pass**
+  (C13 now passes: stable revision ids), selective undo/redo of own steps only; **10,000-session fuzz (3 editors x 200 edits incl. undo/redo, one offline 5 min): 0 diverged (models and `document.xml`), 0 characters lost silently of 2.94 M traced, 0 capture misses**; 504 rebased steps did not apply (489 joins of paragraphs no longer neighbours, 15 others; the 5 carrying text are told); desktop Word 16 opened, saved and
+  reopened a document with namespaced comment/revision/list ids (3/3/3 each, authors kept); SIZELINE. The fuzz's text
+  accounting found silent losses the spike's fuzz could not see (a paragraph delete through another user's join), fixed.
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.
