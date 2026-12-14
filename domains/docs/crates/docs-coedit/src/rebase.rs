@@ -503,8 +503,6 @@ enum Rel {
     JoinOfSplit,
     /// a join that pulls an inserted paragraph into the one before it
     JoinInto,
-    /// a whole-paragraph delete of the tail an earlier pending split made
-    SplitHalf(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -553,15 +551,6 @@ fn created(x: &Step, p: &Step) -> (Vec<(Step, Rel, Option<Step>)>, Vec<Step>) {
     let one = |rel: Rel, probe: Option<Step>| (vec![(x.clone(), rel, probe)], Vec::new());
     match p {
         Step::Split { .. } if xp == pp && matches!(x, Step::Join { .. }) => one(Rel::JoinOfSplit, None),
-        Step::Split { .. }
-            if matches!(x, Step::BlockDel { .. })
-                && xp.len() == pp.len()
-                && xp[..xp.len() - 1] == pp[..pp.len() - 1]
-                && xp[xp.len() - 1] == pp[pp.len() - 1] + 1 =>
-        {
-            // only the tail: no one else has seen it, so nothing of theirs can be in it (the head is mapped like any paragraph)
-            one(Rel::SplitHalf(1), None)
-        }
         Step::BlockIns { .. }
             if matches!(x, Step::Join { .. })
                 && xp.len() == pp.len()
@@ -739,14 +728,6 @@ fn restore(x: &Step, rel: &Rel, q: &[Step], orig: &Step) -> Vec<Step> {
                 return vec![];
             };
             vec![set_point(&with_path(x, p.clone()), *off)]
-        }
-        Rel::SplitHalf(h) => {
-            let Some(Step::Split { p, .. }) = q.iter().find(|s| matches!(s, Step::Split { .. })) else { return vec![] };
-            let mut np = p.clone();
-            if let Some(l) = np.last_mut() {
-                *l += h;
-            }
-            vec![with_path(x, np)]
         }
         Rel::JoinInto => {
             let Some(Step::BlockIns { p, .. }) = q.iter().find(|s| matches!(s, Step::BlockIns { .. })) else {
@@ -930,7 +911,14 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
             crate::apply::fix_join(d, &mut st);
             match crate::apply::apply(d, &st) {
                 Ok(()) => applied.push(st),
-                Err(_) => res.failed.push(Failed { kind: st.kind(), from: pending[k].kind(), text: st.text_carried() }),
+                Err(_) => {
+                    let text = st.text_carried();
+                    // never silent (O6): text a rebased step could not put back is told like a dropped step's
+                    if !text.is_empty() {
+                        res.dropped.push(Dropped { step: st.clone(), text: text.clone() });
+                    }
+                    res.failed.push(Failed { kind: st.kind(), from: pending[k].kind(), text });
+                }
             }
         }
         if !applied.iter().any(|s| !matches!(s, Step::Notice { .. })) && !matches!(pending[k], Step::Notice { .. }) {

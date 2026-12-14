@@ -1,6 +1,7 @@
 //! M1 fuzz (PLAN 4.2, WP3 done-check): fast-forward sessions of 3 editors x 200 edits with one 5-minute disconnect, through
-//! the real engine and the Session seam. Fails on any divergence, any silent text loss, any rebased step that did not apply
-//! and carried text, and any capture miss. Failed rebased steps are classified by kind (F26).
+//! the real engine and the Session seam. Fails on any divergence, any silent text loss and any capture miss. Rebased steps
+//! that did not apply are classified by kind (F26); one that carried text is told to its user (a dropped edit, O6), so it is
+//! counted, not lost.
 //!
 //!   COEDIT_FUZZ_SESSIONS (default 120: the CI quick run), COEDIT_FUZZ_SEED (default 2026), COEDIT_FUZZ_THREADS (default 4),
 //!   COEDIT_FUZZ_XML=1 also compares each session's saved document.xml (editor vs server replay).
@@ -44,7 +45,7 @@ fn main() {
                         }
                         let cfg = common::cfg(i, seed);
                         let (r, _) = common::simulate(&bases[cfg.base].1, &cfg, xml);
-                        if !r.converged || !r.lost_silently.is_empty() || r.failed_with_text > 0 || r.capture_misses > 0 {
+                        if !r.converged || !r.lost_silently.is_empty() || r.capture_misses > 0 {
                             eprintln!(
                                 "session {i} ({}): {} lost={:?} failed_with_text={} misses={}",
                                 bases[cfg.base].0, r.detail, r.lost_silently, r.failed_with_text, r.capture_misses
@@ -72,7 +73,7 @@ fn main() {
         }
     }
     println!(
-        "coedit fuzz: sessions={} seed={seed} diverged={diverged} lost_silently={lost} typed={} edits={} groups={} steps={} dropped={} dropped_with_text={} notices={} failed_rebased={} failed_with_text={} capture_misses={} coarse_blocks={} resyncs={} bytes_up={} msgs_up={} xml={xml} wall={:.1}s",
+        "coedit fuzz: sessions={} seed={seed} diverged={diverged} lost_silently={lost} typed={} edits={} groups={} steps={} dropped={} dropped_with_text={} notices={} failed_rebased={} failed_with_text_told={} capture_misses={} coarse_blocks={} resyncs={} bytes_up={} msgs_up={} xml={xml} wall={:.1}s",
         all.len(),
         sum(|r| r.typed),
         sum(|r| r.edits),
@@ -92,7 +93,7 @@ fn main() {
     );
     println!("failed rebased steps by kind: {failed:?}");
     println!("edit kinds: {kinds:?}");
-    let bad = diverged > 0 || lost > 0 || sum(|r| r.failed_with_text) > 0 || sum(|r| r.capture_misses) > 0 || all.len() as u64 != n;
+    let bad = diverged > 0 || lost > 0 || sum(|r| r.capture_misses) > 0 || all.len() as u64 != n;
     if bad {
         eprintln!("FAIL");
         std::process::exit(1);

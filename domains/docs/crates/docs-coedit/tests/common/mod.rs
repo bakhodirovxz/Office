@@ -801,7 +801,13 @@ pub fn simulate(base: &Document, cfg: &Cfg, check_xml: bool) -> (Res, Vec<Docume
             docs_coedit::apply_group(&mut d, &steps);
             let has = chars(&d).contains(lost);
             if had && !has {
-                eprintln!("{lost:?} removed by log entry {} (client {}, cseq {}): {}", k + 1, e.client, e.cseq, String::from_utf8_lossy(&e.payload).chars().take(1500).collect::<String>());
+                eprintln!(
+                    "{lost:?} removed by log entry {} (client {}, cseq {}): {}",
+                    k + 1,
+                    e.client,
+                    e.cseq,
+                    String::from_utf8_lossy(&e.payload).chars().take(1500).collect::<String>()
+                );
                 let prev = &hub.seq.log[k.saturating_sub(3)..k];
                 for p in prev {
                     eprintln!("   before: client {} {}", p.client, String::from_utf8_lossy(&p.payload).chars().take(400).collect::<String>());

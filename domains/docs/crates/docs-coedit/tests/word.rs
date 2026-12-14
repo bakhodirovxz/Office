@@ -15,7 +15,11 @@ fn dir() -> std::path::PathBuf {
 }
 
 fn comment_texts(d: &Document) -> Vec<String> {
-    d.comments.values().filter_map(|c| d.parts.get(&c.part)).map(|p| p.blocks.iter().map(|b| docs_coedit::step::block_text(b)).collect::<String>()).collect()
+    d.comments
+        .values()
+        .filter_map(|c| d.parts.get(&c.part))
+        .map(|p| p.blocks.iter().map(|b| docs_coedit::step::block_text(b)).collect::<String>())
+        .collect()
 }
 
 #[test]
@@ -76,6 +80,12 @@ fn check() {
     for c in 1..=3 {
         assert!(authors.iter().any(|a| *a == format!("User{c}")), "revision author User{c} after Word: {authors:?}");
     }
-    let notes = d.para_paths(StoryRef::Body).iter().filter_map(|p| d.para(StoryRef::Body, p)).flat_map(|p| p.objects.iter()).filter(|o| matches!(o, InlineObject::NoteRef { .. })).count();
+    let notes = d
+        .para_paths(StoryRef::Body)
+        .iter()
+        .filter_map(|p| d.para(StoryRef::Body, p))
+        .flat_map(|p| p.objects.iter())
+        .filter(|o| matches!(o, InlineObject::NoteRef { .. }))
+        .count();
     println!("after Word: {} comments, {} revisions, {} notes, {} lists", d.comments.len(), d.revisions.len(), notes, d.numbering.nums.len());
 }
