@@ -2564,6 +2564,8 @@ installer stays the path for replacing a running ONLYOFFICE container.
   M7 B +221.2 KiB brotli (projection was 40-80 KB: the step codec's serde code; a budget raise is needed). M8 0 carried lines for
   both in the spike. S0 capture: 1,575 of 1,575 changing command runs reproduced exactly (159 of 207 command ids exercised).
   Estimate Docs scope 55.5 -> 56.5 stream-days (41.5-85). Owner: implementation go for B (P9-O12), the Docs budget raise (P9-O13).
+- **Owner "Go" 2026-12-14 on the implementation with B (P9-O12); P9-O13 = (a), a separate lazily loaded co-edit module, the Docs
+  wasm budget unchanged (+~2 d in WP6): estimate 58.5 stream-days likely.** WP2-WP12 started.
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.
