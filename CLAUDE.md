@@ -1,8 +1,10 @@
 # Office suite on the Craft engines — agent working rules
 
-**Current phase: Phase 9 (Real-time co-editing)**, from the Phase 7 gate (owner "Go" 2026-12-12): write the plan, then only the
-CRDT-vs-OT spike after the owner's go. Branch `phase-9` from `phase-7`. Phase 8 (fidelity) runs continuously; report the loss-rate
-trend with the Phase 9 plan.
+**Current phase: Phase 9 (Real-time co-editing)**, from the Phase 7 gate (owner "Go" 2026-12-12). Plan docs/phase9/PLAN.md on branch
+`phase-9` (from `phase-7`). **Owner "Go" 2026-12-14 on the plan, every recommendation P9-O1..O11 (PLAN §16.4):** only the spike
+(WP0-WP1, `spikes/p9-coedit`, Docs only) now; the implementation needs a second go after the spike report. Docs only for the gate,
+co-editing only through the document server (local mode and the APK stay single-user), no co-editing on protected documents,
+plain `ws://` allowed. Phase 8 (fidelity) runs continuously.
 **Phase 7 gate passed 2026-12-12** (owner "Go", all recommendations of docs/phase7/gate-review.md: first-party signing key to be
 made by the owner and kept offline, the ~35 ms translit gap and large-Sheets slowness accepted for v1, the SDK sample plugin out
 of the APK, the 17 Low findings after the gate). Phase 7 fixes and follow-ups still go on `phase-7` and are merged forward.
