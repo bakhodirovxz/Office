@@ -24,9 +24,9 @@
 
 | Patch | Files / +/- | What |
 |---|---|---|
-| wordcraft/0170 | 4 / +100/-6 | `wordcraft_doc::ids`: a per-thread id space; `free_id` and `add_media` take ids and media names from the room member's range `ns << 21 ..` (outside a room: upstream's "largest + 1"); paste and templates list ids through `free_id`. |
-| wordcraft/0171 | 2 / +78/-4 | `Session::coedit: Option<Box<dyn Coedit>>`: the outermost mutating command reports its change (with "new undo step"), runs in the room's id space; Undo/Redo/can_undo/can_redo ask the room; `coedit_sync` for host edits. `None` outside a room. |
-| wordcraft/0172 | 10 / +193/-36 | Tracked-change revisions by **stable id** (`Revisions`, a sorted `Vec<(id, Revision)>`): accept/reject never renumber; `push` returns the id; saved as a list when dense (old files and recovery copies read as before), else a map. C13 needs it (spike F22). |
+| wordcraft/0170 | 4 / +103/-6 | `wordcraft_doc::ids`: a per-thread id space; `free_id` and `add_media` take ids and media names from the room member's range `ns << 21 ..` (outside a room: upstream's "largest + 1"); paste and templates list ids through `free_id`. |
+| wordcraft/0171 | 2 / +77/-3 | `Session::coedit: Option<Box<dyn Coedit>>`: the outermost mutating command reports its change (with "new undo step"), runs in the room's id space; Undo/Redo/can_undo/can_redo ask the room; `coedit_sync` for host edits. `None` outside a room. |
+| wordcraft/0172 | 10 / +145/-36 | Tracked-change revisions by **stable id** (`Revisions`, a map from id to record): accept/reject never renumber; `push` returns the id; saved as the list of records as before (old files and recovery copies read as before; a room's snapshots carry the ids beside it). C13 needs it (spike F22). |
 | wordcraft/0173 | 1 / +6/-0 | `coedit-apply` dispatch in `wordcraft-cli` behind `office-ext`. |
 
 ## 2. Crate boundaries and the size rule (P9-O13 = a)
