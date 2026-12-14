@@ -8,7 +8,7 @@ use crate::tokens::ct_eq;
 use axum::Extension;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -31,6 +31,7 @@ impl From<SessErr> for ApiError {
                 "forbidden",
                 "this session may not do that",
             ),
+            SessErr::Conflict(m) => ApiError::new(StatusCode::CONFLICT, "catch_up", m),
             SessErr::TooLarge => ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "too_large",
@@ -107,14 +108,28 @@ pub(crate) fn authorize(
     route: &str,
     cl: &Client,
 ) -> Result<SessionRecord, ApiError> {
-    let t = now();
-    let no = |why: &str| denied(ds, route, cl, why, unauthorized());
     let tok = h
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|t| t.len() <= 8192)
-        .ok_or_else(|| no("no bearer token"))?;
+        .filter(|t| t.len() <= 8192);
+    let Some(tok) = tok else {
+        return Err(denied(ds, route, cl, "no bearer token", unauthorized()));
+    };
+    authorize_token(ds, tok, sid, allow_closed, route, cl)
+}
+
+/// `authorize` for a token that did not come in a header (the live socket's first message).
+pub(crate) fn authorize_token(
+    ds: &Docserver,
+    tok: &str,
+    sid: &str,
+    allow_closed: bool,
+    route: &str,
+    cl: &Client,
+) -> Result<SessionRecord, ApiError> {
+    let t = now();
+    let no = |why: &str| denied(ds, route, cl, why, unauthorized());
     let c = ds
         .session_claims(tok, t)
         .ok_or_else(|| no("bad session token"))?;
@@ -187,7 +202,7 @@ async fn create(State(ds): Ds, cl: Cl, body: Bytes) -> Res {
     json_ok(
         json!({"sid": rec.sid, "token": token, "editor": rec.editor, "mode": rec.mode,
                    "perms": rec.perms, "title": rec.title, "expires": rec.expires, "lang": lang,
-                   "plugins": ds.plugin_descriptors(&rec), "history": history}),
+                   "plugins": ds.plugin_descriptors(&rec), "history": history, "coedit": ds.coedit_for(&rec)}),
     )
 }
 
@@ -198,6 +213,23 @@ async fn renew(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap) -> 
 
 async fn document(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap) -> Res {
     let mut rec = authorize(&ds, &h, &sid, false, "document", &client(cl))?;
+    // a key with a live room: the room's snapshot, so every editor starts from the same bytes, and the seq it holds (PLAN 6.4)
+    let live = {
+        let (d, r2) = (ds.clone(), rec.clone());
+        blk(move || d.coedit_document(&r2)).await??
+    };
+    if let Some((b, seq)) = live {
+        if rec.versions.is_empty() {
+            let (d, s, p) = (ds.clone(), sid.clone(), rec.provider.clone());
+            let bb = b.clone();
+            blk(move || d.put_version(&s, &bb, &p, false, now())).await??;
+        }
+        let mut r = ([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response();
+        if let Ok(v) = header::HeaderValue::from_str(&seq.to_string()) {
+            r.headers_mut().insert("x-coedit-seq", v);
+        }
+        return Ok(r);
+    }
     if rec.versions.is_empty() {
         // the first call of a new session: fetch the provider's document (WP4)
         let (d, s) = (ds.clone(), sid.clone());
@@ -211,10 +243,23 @@ async fn document(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap) 
             "the document has not been loaded yet",
         )
     })?;
+    let first = rec.versions.len() == 1 && ds.coedit_for(&rec);
     let b = blk(move || ds.read_version(&sid, n))
         .await?
         .ok_or_else(not_found)?;
-    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response())
+    let mut r = ([(header::CONTENT_TYPE, "application/octet-stream")], b).into_response();
+    if first {
+        // the provider's own bytes: no step of any room is in them
+        r.headers_mut()
+            .insert("x-coedit-seq", header::HeaderValue::from_static("0"));
+    }
+    Ok(r)
+}
+
+/// The `seq` of a request's query: the room's log position the sent copy holds.
+fn seq_of(q: Option<String>) -> Option<u64> {
+    q?.split('&')
+        .find_map(|p| p.strip_prefix("seq")?.strip_prefix('=')?.parse().ok())
 }
 
 /// A change (save, autosave, dirty) needs the edit permission, and the provider's document fetched first: otherwise a replayed config
@@ -247,14 +292,32 @@ async fn read_body(ds: &Docserver, body: Body) -> Result<Bytes, ApiError> {
         .map_err(|_| SessErr::TooLarge.into())
 }
 
-async fn save(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap, body: Body) -> Res {
+async fn save(
+    State(ds): Ds,
+    cl: Cl,
+    Path(sid): Path<String>,
+    RawQuery(q): RawQuery,
+    h: HeaderMap,
+    body: Body,
+) -> Res {
+    let seq = seq_of(q);
     let rec = authorize(&ds, &h, &sid, false, "save", &client(cl))?;
     editable(&rec)?;
     let body = read_body(&ds, body).await?;
     check_body(&ds, &rec, &body)?;
     // the answer comes after the provider's reply (the async-save ticket, 3.3): ok, failed or unknown; the version is kept either way
     let (v, cb, dirty) = blk(move || {
+        // in a live room the copy must hold the whole log (PLAN 6.4): otherwise the client applies the tail and sends again
+        let room = ds.coedit_room_of(&rec).zip(seq);
+        if let Some((r, s)) = &room
+            && *s != r.head()
+        {
+            return Err(SessErr::Conflict(format!("catch up: the room is at seq {}, the copy at {s}", r.head())));
+        }
         let v = ds.put_version(&sid, &body, &rec.user_id, true, now())?;
+        if let Some((r, s)) = &room {
+            r.set_snapshot(*s, &body);
+        }
         ds.audit(
             "save",
             json!({"session": sid_ref(&sid), "version": v.n, "sha256": v.sha256, "size": v.size, "user": rec.user_id}),
@@ -276,13 +339,30 @@ async fn dirty(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap) -> 
     json_ok(json!({"callback": cb.map(|c| c.as_str())}))
 }
 
-async fn autosave(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap, body: Body) -> Res {
+async fn autosave(
+    State(ds): Ds,
+    cl: Cl,
+    Path(sid): Path<String>,
+    RawQuery(q): RawQuery,
+    h: HeaderMap,
+    body: Body,
+) -> Res {
+    let seq = seq_of(q);
     let rec = authorize(&ds, &h, &sid, false, "autosave", &client(cl))?;
     editable(&rec)?;
     let body = read_body(&ds, body).await?;
     check_body(&ds, &rec, &body)?;
-    blk(move || ds.put_autosave(&sid, &body, now())).await??;
-    json_ok(json!({"ok": true}))
+    // in a live room the keeper's copy tagged with its seq becomes the room's snapshot (one upload per room, PLAN 6.4)
+    let snap = blk(move || {
+        ds.put_autosave(&sid, &body, now())?;
+        Ok::<_, SessErr>(
+            ds.coedit_room_of(&rec)
+                .zip(seq)
+                .is_some_and(|(r, s)| r.set_snapshot(s, &body)),
+        )
+    })
+    .await??;
+    json_ok(json!({"ok": true, "snapshot": snap}))
 }
 
 /// `POST /ds/session/{sid}/ping`: the editor page is still open (every minute); without it an edit session is closed when idle.
@@ -295,7 +375,15 @@ async fn ping(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap) -> R
 /// `POST /ds/session/{sid}/close`, with an optional body: the editor's final copy, the edits no autosave holds yet (the wrapper
 /// sends it in the one keepalive request that closes, so it cannot arrive after the close). It is checked as an autosave body;
 /// one the session cannot take (view session, too large, not a sound document of its type) is left out and the close goes on.
-async fn close(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap, body: Body) -> Res {
+async fn close(
+    State(ds): Ds,
+    cl: Cl,
+    Path(sid): Path<String>,
+    RawQuery(q): RawQuery,
+    h: HeaderMap,
+    body: Body,
+) -> Res {
+    let seq = seq_of(q);
     let rec = authorize(&ds, &h, &sid, true, "close", &client(cl))?;
     // one byte past the cap, so that `check_body` names it too large; a longer body stops there and is refused the same way
     let cap = (ds.max_document_mb << 20) as usize + 1;
@@ -309,7 +397,13 @@ async fn close(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap, bod
         Ok(b) if sound(&b) => (Some(b), "kept"),
         _ => (None, "refused"),
     };
-    let (c, cb, dirty) = blk(move || {
+    let d2 = ds.clone();
+    let (c, cb, dirty) = match blk(move || {
+        // a session of a co-editing room: the room decides who reports and which copy is final (PLAN 6.4)
+        if let Some(o) = ds.coedit_close(&sid, last.as_ref().map(|b| (b.to_vec(), seq)), now(), Some(&ds)) {
+            let cb = if o.deferred { Some("deferred") } else { o.callback.map(|c| c.as_str()) };
+            return Ok::<_, SessErr>(Err(json!({"status": o.status, "callback": cb, "dirty": false})));
+        }
         let c = ds.close_with(&sid, last.as_deref(), now())?;
         ds.audit(
             "close",
@@ -318,9 +412,14 @@ async fn close(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap, bod
         // status 2 is queued and retried until the provider acknowledges it; 4 is one try
         let cb = ds.callback_closed(&sid);
         let dirty = ds.load_session(&sid).is_some_and(|r| r.dirty());
-        Ok::<_, SessErr>((c, cb, dirty))
+        Ok::<_, SessErr>(Ok((c, cb, dirty)))
     })
-    .await??;
+    .await??
+    {
+        Ok(x) => x,
+        Err(v) => return json_ok(v),
+    };
+    let _ = d2;
     json_ok(json!({"status": c.status, "callback": cb.map(|c| c.as_str()), "dirty": dirty}))
 }
 
@@ -516,6 +615,11 @@ impl Docserver {
             .route("/ds/session/{sid}/dirty", post(dirty))
             .route("/ds/session/{sid}/ping", post(ping))
             .route("/ds/session/{sid}/close", post(close))
+            .route("/ds/session/{sid}/live", get(crate::coedit::live::ws_route))
+            .route(
+                "/ds/session/{sid}/steps",
+                post(crate::coedit::live::poll_post).get(crate::coedit::live::poll_get),
+            )
             .route("/ds/session/{sid}/export/{name}", post(export))
             .route("/ds/exports/{sid}/{name}", get(exported))
             .with_state(self.clone())

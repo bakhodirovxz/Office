@@ -47,6 +47,7 @@ impl Docserver {
 
     /// One sweep at `now` (the caller's clock; tests inject it). Returns the number of session folders deleted.
     pub fn sweep(&self, now: u64) -> usize {
+        self.coedit_sweep(now);
         let Ok(dir) = std::fs::read_dir(self.data_dir.join("sessions")) else {
             return 0;
         };

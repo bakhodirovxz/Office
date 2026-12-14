@@ -32,6 +32,8 @@ pub enum SessErr {
     NotFound,
     /// 403
     Forbidden,
+    /// 409: the request is fine but the state is not (a co-editing save that must catch up first)
+    Conflict(String),
     /// 413
     TooLarge,
     /// 415: not a document of the session's type, or a zip bomb; the text names the reason, never the content
@@ -119,6 +121,9 @@ pub struct SessionRecord {
     /// the stored `autosave.bin`, when there is one
     #[serde(default)]
     pub autosave: Option<AutosaveRec>,
+    /// the co-editing room this session joined (`coedit::room_id`), set at its first `hello`
+    #[serde(default)]
+    pub room: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -379,6 +384,7 @@ impl Docserver {
             acked: 0,
             dirty_sent: false,
             autosave: None,
+            room: None,
         };
         let _g = lock();
         let dir = self.session_dir(&rec.sid).ok_or(SessErr::NotFound)?;

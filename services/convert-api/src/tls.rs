@@ -133,7 +133,9 @@ where
     let conn = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(lim.head_timeout)
-        .serve_connection(TokioIo::new(io), svc);
+        .serve_connection(TokioIo::new(io), svc)
+        // a WebSocket upgrade (the document server's live channel, Phase 9) hands the socket over; the age limit ends with the upgrade
+        .with_upgrades();
     let _ = tokio::time::timeout(lim.max_age, conn).await;
 }
 

@@ -68,7 +68,7 @@ list() { # <comma list> [table]: ["a", "b"], or [{ url = "a", internal = true },
 need() { [ -n "${!1:-}" ] || die "$1 is required (packaging/docserver/README.md, docs/phase5/dropin.md D6)"; }
 # checked here, in this shell: a die inside the $(...) of the heredoc below would only end that subshell
 for v in "${!DOCSERVER_@}"; do q "${!v}" > /dev/null; done
-for v in DOCSERVER_PUBLIC_PORT DOCSERVER_INTERNAL_PORT DOCSERVER_MAX_DOCUMENT_MB DOCSERVER_KEEP_CLOSED_HOURS DOCSERVER_KEEP_ABANDONED_DAYS DOCSERVER_CLOSE_IDLE_MINUTES; do
+for v in DOCSERVER_PUBLIC_PORT DOCSERVER_INTERNAL_PORT DOCSERVER_MAX_DOCUMENT_MB DOCSERVER_KEEP_CLOSED_HOURS DOCSERVER_KEEP_ABANDONED_DAYS DOCSERVER_CLOSE_IDLE_MINUTES DOCSERVER_COEDIT_MAX_USERS DOCSERVER_COEDIT_MAX_STEP_KB DOCSERVER_COEDIT_MAX_MSGS_PER_S DOCSERVER_COEDIT_MAX_LOG_MB DOCSERVER_COEDIT_GRACE_S DOCSERVER_COEDIT_FSYNC_MS; do
   case "${!v:-1}" in *[!0-9]*) die "$v must be a number" ;; esac
 done
 for v in DOCSERVER_PUBLIC_URL DOCSERVER_FETCH_ALLOW DOCSERVER_INTERNAL_URL DOCSERVER_INTERNAL_ALLOW; do need "$v"; done
@@ -97,6 +97,14 @@ case "${DOCSERVER_ALLOW_OPAQUE_ORIGIN:-0}" in   # dropin.md D3b: off unless the 
   0 | false | no | "") OPAQUE=false ;;
   *) die "DOCSERVER_ALLOW_OPAQUE_ORIGIN must be 1 or 0" ;;
 esac
+case "${DOCSERVER_COEDIT:-on}" in   # Phase 9: editors of one document.key edit it together; off = one private copy per open, as before
+  on | 1 | true | yes) COEDIT=true ;;
+  off | 0 | false | no) COEDIT=false ;;
+  *) die "DOCSERVER_COEDIT must be on or off" ;;
+esac
+# the engine tool that applies the step log when the last editor leaves without a whole copy (used only when it is there)
+CLI=${DOCSERVER_COEDIT_CLI:-}
+[ -n "$CLI" ] || ! [ -x /app/diff/docs-cli ] || CLI=/app/diff/docs-cli
 PUB=${DOCSERVER_PUBLIC_URL%/}
 # the public origin frames itself: a mobile WebView with baseUrl = this server has it as its page origin
 FRAMES="${DOCSERVER_FRAME_ORIGINS:+$DOCSERVER_FRAME_ORIGINS,}$PUB"
@@ -134,6 +142,14 @@ keep_closed_hours = ${DOCSERVER_KEEP_CLOSED_HOURS:-168}
 keep_abandoned_days = ${DOCSERVER_KEEP_ABANDONED_DAYS:-7}
 close_idle_minutes = ${DOCSERVER_CLOSE_IDLE_MINUTES:-5}
 allow_opaque_origin = $OPAQUE
+coedit = $COEDIT
+coedit_max_users = ${DOCSERVER_COEDIT_MAX_USERS:-20}
+coedit_max_step_kb = ${DOCSERVER_COEDIT_MAX_STEP_KB:-256}
+coedit_max_msgs_per_s = ${DOCSERVER_COEDIT_MAX_MSGS_PER_S:-50}
+coedit_max_log_mb = ${DOCSERVER_COEDIT_MAX_LOG_MB:-64}
+coedit_grace_s = ${DOCSERVER_COEDIT_GRACE_S:-10}
+coedit_fsync_ms = ${DOCSERVER_COEDIT_FSYNC_MS:-50}
+$([ -z "$CLI" ] || echo "coedit_cli = $(q "$CLI")")
 
 [[docserver.providers]]
 name = $(q "$P")
