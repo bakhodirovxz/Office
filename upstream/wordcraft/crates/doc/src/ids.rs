@@ -21,11 +21,15 @@ pub fn space() -> u32 {
 
 /// Run `f` with new ids taken from `space` (0 = none; above [`MAX_SPACE`] counts as none); the previous space comes back after.
 pub fn with_space<T>(space: u32, f: impl FnOnce() -> T) -> T {
-    let space = if space > MAX_SPACE { 0 } else { space };
-    let before = SPACE.with(|c| c.replace(space));
+    let before = set_space(space);
     let out = f();
-    SPACE.with(|c| c.set(before));
+    set_space(before);
     out
+}
+
+/// Set the space (0 = none; above [`MAX_SPACE`] counts as none) and return the one before.
+pub fn set_space(space: u32) -> u32 {
+    SPACE.with(|c| c.replace(if space > MAX_SPACE { 0 } else { space }))
 }
 
 /// A free id at least `min` in `space`'s range: one past the largest used there, else the lowest free one in it.

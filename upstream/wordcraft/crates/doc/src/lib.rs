@@ -391,8 +391,7 @@ pub struct Revision {
 /// a revision by its id; accepting or rejecting changes removes records without renumbering the others, and in a
 /// co-editing room a member's new records take ids from its own range (wordcraft/0170), so a revision another member
 /// adds or removes at the same time never changes who made this one (Phase 9 C13). The API keeps `Vec`'s shape where it
-/// can (`get(id as usize)`, `iter`, `len`); `push` returns the new id. Saved as a list when the ids are 0, 1, 2... (every
-/// document outside a room: files and recovery copies read as before), else as a map from id to record.
+/// can (`get(id as usize)`, `iter`, `len`); `push` returns the new id. Saved as the list of records, as before.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Revisions(Vec<(u32, Revision)>);
 
@@ -504,41 +503,17 @@ impl FromIterator<Revision> for Revisions {
     }
 }
 
+// Saved as the list of records in id order, as before (files, recovery copies and the model JSON keep their form); a list
+// reads back as ids 0, 1, 2... A co-editing room keeps other ids, and its own snapshots carry them (docs-coedit).
 impl Serialize for Revisions {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        if self.0.iter().enumerate().all(|(i, (k, _))| *k as usize == i) {
-            s.collect_seq(self.iter())
-        } else {
-            s.collect_map(self.0.iter().map(|(k, v)| (k, v)))
-        }
+        s.collect_seq(self.iter())
     }
 }
 
 impl<'de> Deserialize<'de> for Revisions {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = Revisions;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a list of revisions or a map from id to revision")
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Revisions, A::Error> {
-                let mut v = Vec::new();
-                while let Some(r) = a.next_element::<Revision>()? {
-                    v.push(r);
-                }
-                Ok(Revisions::from(v))
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> std::result::Result<Revisions, A::Error> {
-                let mut out = Revisions::new();
-                while let Some((k, r)) = a.next_entry::<String, Revision>()? {
-                    let id = k.parse::<u32>().map_err(|_| serde::de::Error::custom(format!("revision id {k}")))?;
-                    out.insert(id, r);
-                }
-                Ok(out)
-            }
-        }
-        d.deserialize_any(V)
+        Vec::<Revision>::deserialize(d).map(Revisions::from)
     }
 }
 

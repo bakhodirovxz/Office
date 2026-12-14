@@ -10,10 +10,10 @@ templates computed as max + 1 now go through `free_id`. Ids stay below 2^31 (OOX
 ---
 diff --git a/crates/doc/src/ids.rs b/crates/doc/src/ids.rs
 new file mode 100644
-index 00000000..2811d766
+index 00000000..c6ce0d70
 --- /dev/null
 +++ b/crates/doc/src/ids.rs
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,94 @@
 +//! office overlay (wordcraft/0170): where new ids come from. Outside a co-editing room (the default) a new comment, part,
 +//! list or revision id is one past the largest in use, as before. In a room every member allocates from its own range
 +//! `space << 21 .. (space + 1) << 21` (`space` 1..=1023, so every id stays a positive 32-bit decimal, as OOXML `w:id`
@@ -37,11 +37,15 @@ index 00000000..2811d766
 +
 +/// Run `f` with new ids taken from `space` (0 = none; above [`MAX_SPACE`] counts as none); the previous space comes back after.
 +pub fn with_space<T>(space: u32, f: impl FnOnce() -> T) -> T {
-+    let space = if space > MAX_SPACE { 0 } else { space };
-+    let before = SPACE.with(|c| c.replace(space));
++    let before = set_space(space);
 +    let out = f();
-+    SPACE.with(|c| c.set(before));
++    set_space(before);
 +    out
++}
++
++/// Set the space (0 = none; above [`MAX_SPACE`] counts as none) and return the one before.
++pub fn set_space(space: u32) -> u32 {
++    SPACE.with(|c| c.replace(if space > MAX_SPACE { 0 } else { space }))
 +}
 +
 +/// A free id at least `min` in `space`'s range: one past the largest used there, else the lowest free one in it.

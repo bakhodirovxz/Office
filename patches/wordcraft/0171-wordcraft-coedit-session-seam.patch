@@ -23,7 +23,7 @@ index 0158a605..ec45120c 100644
  pub use wordcraft_doc as doc;
  pub use wordcraft_geom::Region;
 diff --git a/crates/engine/src/session.rs b/crates/engine/src/session.rs
-index 89bfd06c..2da2ab7d 100644
+index 89bfd06c..8e3080a5 100644
 --- a/crates/engine/src/session.rs
 +++ b/crates/engine/src/session.rs
 @@ -349,6 +349,22 @@ impl EditSnapshot {
@@ -154,15 +154,14 @@ index 89bfd06c..2da2ab7d 100644
          let sel_before = self.sel.clone();
          let run = spec.run;
          let mutates = spec.mutates;
--        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::cmd::column::dispatch(self, id, mutates, run, params)));
 +        // office overlay (wordcraft/0170): in a co-editing room new ids come from the room's namespace, and only the
 +        // outermost command reports its change.
 +        let outer = self.coedit_nest == 0;
 +        let space = self.coedit.as_ref().map_or(0, |c| c.id_space());
 +        self.coedit_nest += 1;
-+        let result = wordcraft_doc::ids::with_space(space, || {
-+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::cmd::column::dispatch(self, id, mutates, run, params)))
-+        });
++        let space_before = wordcraft_doc::ids::set_space(space);
+         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::cmd::column::dispatch(self, id, mutates, run, params)));
++        wordcraft_doc::ids::set_space(space_before);
 +        self.coedit_nest -= 1;
          let mut result = match result {
              Ok(r) => r,

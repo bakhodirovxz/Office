@@ -1466,9 +1466,9 @@ impl Session {
         let outer = self.coedit_nest == 0;
         let space = self.coedit.as_ref().map_or(0, |c| c.id_space());
         self.coedit_nest += 1;
-        let result = wordcraft_doc::ids::with_space(space, || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::cmd::column::dispatch(self, id, mutates, run, params)))
-        });
+        let space_before = wordcraft_doc::ids::set_space(space);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::cmd::column::dispatch(self, id, mutates, run, params)));
+        wordcraft_doc::ids::set_space(space_before);
         self.coedit_nest -= 1;
         let mut result = match result {
             Ok(r) => r,

@@ -4,17 +4,17 @@ Subject: [PATCH] doc, engine, docx, formats: tracked-change revisions by stable 
 
 office overlay, Phase 9 WP2/WP8 (docs/phase9/PLAN.md 5.4, 9; spike C13, F22): tracked-change revisions were a Vec addressed
 by position, so a revision another co-editing room member added or removed at the same time changed who made this one.
-`Revisions` keeps the records by stable id (accept/reject removes without renumbering; `push` returns the new id from
-`free_id`, so a room member's ids come from its own range, wordcraft/0170). The Vec-shaped API stays where it can
-(`get(id as usize)`, `iter`, `len`, `Index`); the sites that took `len() - 1` as the new index use the returned id; paste
-maps the source's ids. Saved as a list when the ids are 0, 1, 2... (files and recovery copies read as before), else as a
-map from id to record.
+`Revisions` keeps the records by stable id in a sorted Vec (accept/reject removes without renumbering; `push` returns the
+new id from `free_id`, so a room member's ids come from its own range, wordcraft/0170). The Vec-shaped API stays where it
+can (`get(id as usize)`, `iter`, `len`, `Index`); the sites that took `len() - 1` as the new index use the returned id; paste
+maps the source's ids. Saved as the list of records, as before (a list reads back as ids 0, 1, 2...); a co-editing room's
+own snapshots carry the ids beside it.
 ---
 diff --git a/crates/doc/src/lib.rs b/crates/doc/src/lib.rs
-index 916c71b8..93154274 100644
+index 916c71b8..180bb7c0 100644
 --- a/crates/doc/src/lib.rs
 +++ b/crates/doc/src/lib.rs
-@@ -387,6 +387,161 @@ pub struct Revision {
+@@ -387,6 +387,136 @@ pub struct Revision {
      pub move_name: Option<String>,
  }
  
@@ -22,8 +22,7 @@ index 916c71b8..93154274 100644
 +/// a revision by its id; accepting or rejecting changes removes records without renumbering the others, and in a
 +/// co-editing room a member's new records take ids from its own range (wordcraft/0170), so a revision another member
 +/// adds or removes at the same time never changes who made this one (Phase 9 C13). The API keeps `Vec`'s shape where it
-+/// can (`get(id as usize)`, `iter`, `len`); `push` returns the new id. Saved as a list when the ids are 0, 1, 2... (every
-+/// document outside a room: files and recovery copies read as before), else as a map from id to record.
++/// can (`get(id as usize)`, `iter`, `len`); `push` returns the new id. Saved as the list of records, as before.
 +#[derive(Clone, Debug, PartialEq, Default)]
 +pub struct Revisions(Vec<(u32, Revision)>);
 +
@@ -135,48 +134,24 @@ index 916c71b8..93154274 100644
 +    }
 +}
 +
++// Saved as the list of records in id order, as before (files, recovery copies and the model JSON keep their form); a list
++// reads back as ids 0, 1, 2... A co-editing room keeps other ids, and its own snapshots carry them (docs-coedit).
 +impl Serialize for Revisions {
 +    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-+        if self.0.iter().enumerate().all(|(i, (k, _))| *k as usize == i) {
-+            s.collect_seq(self.iter())
-+        } else {
-+            s.collect_map(self.0.iter().map(|(k, v)| (k, v)))
-+        }
++        s.collect_seq(self.iter())
 +    }
 +}
 +
 +impl<'de> Deserialize<'de> for Revisions {
 +    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-+        struct V;
-+        impl<'de> serde::de::Visitor<'de> for V {
-+            type Value = Revisions;
-+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-+                f.write_str("a list of revisions or a map from id to revision")
-+            }
-+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Revisions, A::Error> {
-+                let mut v = Vec::new();
-+                while let Some(r) = a.next_element::<Revision>()? {
-+                    v.push(r);
-+                }
-+                Ok(Revisions::from(v))
-+            }
-+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> std::result::Result<Revisions, A::Error> {
-+                let mut out = Revisions::new();
-+                while let Some((k, r)) = a.next_entry::<String, Revision>()? {
-+                    let id = k.parse::<u32>().map_err(|_| serde::de::Error::custom(format!("revision id {k}")))?;
-+                    out.insert(id, r);
-+                }
-+                Ok(out)
-+            }
-+        }
-+        d.deserialize_any(V)
++        Vec::<Revision>::deserialize(d).map(Revisions::from)
 +    }
 +}
 +
  impl Revision {
      pub fn new(kind: RevisionKind, author: impl Into<String>, date: impl Into<String>) -> Revision {
          Revision { kind, author: author.into(), date: date.into(), move_name: None }
-@@ -715,7 +870,7 @@ pub struct Document {
+@@ -715,7 +845,7 @@ pub struct Document {
      pub styles: StyleSheet,
      pub numbering: Numbering,
      pub comments: BTreeMap<u32, Comment>,
@@ -185,7 +160,7 @@ index 916c71b8..93154274 100644
      pub settings: Settings,
      pub core: CoreProps,
      /// Bibliography sources (References › Manage Sources).
-@@ -755,7 +910,7 @@ impl Document {
+@@ -755,7 +885,7 @@ impl Document {
              styles: StyleSheet::builtin(),
              numbering: Numbering::default(),
              comments: BTreeMap::new(),
@@ -195,32 +170,31 @@ index 916c71b8..93154274 100644
              core: CoreProps::default(),
              sources: Vec::new(),
 diff --git a/crates/doc/src/tests.rs b/crates/doc/src/tests.rs
-index 3ed63a66..15f555ee 100644
+index 3ed63a66..28a8a99d 100644
 --- a/crates/doc/src/tests.rs
 +++ b/crates/doc/src/tests.rs
-@@ -506,3 +506,23 @@ fn start_and_end_of_match_the_paragraph_walk_on_nested_structures() {
+@@ -506,3 +506,22 @@ fn start_and_end_of_match_the_paragraph_walk_on_nested_structures() {
      assert_story_edges(&d, StoryRef::Part(fn_));
      assert_story_edges(&d, StoryRef::Part(fn_ + 100));
  }
 +
 +// office overlay (wordcraft/0172): revision ids are stable and a room member's new ones come from its own range.
 +#[test]
-+fn revision_ids_stay_put_and_save_as_a_list_when_dense() {
++fn revision_ids_stay_put_and_save_as_a_list() {
 +    let r = |a: &str| Revision::new(RevisionKind::Insert, a, "");
 +    let mut revs = Revisions::new();
 +    assert_eq!((revs.push(r("Ana")), revs.push(r("Ben")), revs.push(r("Cy"))), (0, 1, 2));
-+    assert_eq!(serde_json::to_string(&revs).unwrap_or_default().chars().next(), Some('['));
 +    revs.remove(0);
 +    assert_eq!(revs.get(2).map(|x| x.author.as_str()), Some("Cy"), "removing one renumbers no other");
 +    assert_eq!(revs.push(r("Di")), 3);
 +    let mine = ids::with_space(5, || revs.push(r("Eve")));
 +    assert_eq!(mine, 5 << ids::SPACE_BITS);
++    assert_eq!(revs.get(mine as usize).map(|x| x.author.as_str()), Some("Eve"));
 +    let json = serde_json::to_string(&revs).unwrap_or_default();
-+    assert!(json.starts_with('{'), "{json}");
++    assert!(json.starts_with('['), "the saved form stays a list: {json}");
 +    let back: Revisions = serde_json::from_str(&json).unwrap_or_default();
-+    assert_eq!(back, revs);
-+    let old: Revisions = serde_json::from_str(r#"[{"kind":"insert","author":"Ana","date":""}]"#).unwrap_or_default();
-+    assert_eq!(old.get(0).map(|x| x.author.as_str()), Some("Ana"), "a list (files and recovery copies saved before) reads as ids 0, 1, ...");
++    let authors: Vec<&str> = back.iter().map(|x| x.author.as_str()).collect();
++    assert_eq!(authors, ["Ben", "Cy", "Di", "Eve"], "a list reads back in order as ids 0, 1, ...");
 +}
 diff --git a/crates/docx/src/read/mod.rs b/crates/docx/src/read/mod.rs
 index 23db3bd4..540d5c28 100644
