@@ -10,6 +10,8 @@ Open source under MIT OR Apache-2.0. **Status: preview / pre-release. Expect rou
 
 **[Code signing policy](CODE-SIGNING-POLICY.md)**: releases are not code-signed yet; verify downloads against `SHA256SUMS`.
 
+**Website and downloads:** [bakhodirov.uz/projects/hoshiya-office](https://bakhodirov.uz/projects/hoshiya-office) (in Uzbek: [bakhodirov.uz/uz/ishlar/hoshiya-office](https://bakhodirov.uz/uz/ishlar/hoshiya-office)). The Windows keyboard and the Office add-in for the 2026 alphabet: [bakhodirov.uz/projects/hoshiya-addin](https://bakhodirov.uz/projects/hoshiya-addin).
+
 ## Contents
 
 1. [Why Hoshiya exists](#why-hoshiya-exists)
