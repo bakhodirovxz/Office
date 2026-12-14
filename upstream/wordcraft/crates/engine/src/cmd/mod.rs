@@ -166,15 +166,13 @@ pub fn new_revision(s: &mut Session, kind: RevisionKind) -> u32 {
     if let Some((i, _)) = s
         .doc
         .revisions
-        .iter()
-        .enumerate()
+        .ids()
         .rev()
-        .find(|(i, r)| r.kind == kind && r.author == s.author && r.date == date && r.move_name.is_none() && held != Some(*i as u32))
+        .find(|(i, r)| r.kind == kind && r.author == s.author && r.date == date && r.move_name.is_none() && held != Some(*i))
     {
-        return i as u32;
+        return i;
     }
-    s.doc.revisions.push(Revision { kind, author: s.author.clone(), date, move_name: None });
-    (s.doc.revisions.len() - 1) as u32
+    s.doc.revisions.push(Revision { kind, author: s.author.clone(), date, move_name: None })
 }
 
 /// Whether the paragraph at `path` is followed by another paragraph in the same container (so

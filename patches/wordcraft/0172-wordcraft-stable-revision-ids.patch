@@ -1,0 +1,391 @@
+From: office <office@localhost>
+Date: Mon, 14 Dec 2026 12:00:00 +0500
+Subject: [PATCH] doc, engine, docx, formats: tracked-change revisions by stable id
+
+office overlay, Phase 9 WP2/WP8 (docs/phase9/PLAN.md 5.4, 9; spike C13, F22): tracked-change revisions were a Vec addressed
+by position, so a revision another co-editing room member added or removed at the same time changed who made this one.
+`Revisions` keeps the records by stable id (accept/reject removes without renumbering; `push` returns the new id from
+`free_id`, so a room member's ids come from its own range, wordcraft/0170). The Vec-shaped API stays where it can
+(`get(id as usize)`, `iter`, `len`, `Index`); the sites that took `len() - 1` as the new index use the returned id; paste
+maps the source's ids. Saved as a list when the ids are 0, 1, 2... (files and recovery copies read as before), else as a
+map from id to record.
+---
+diff --git a/crates/doc/src/lib.rs b/crates/doc/src/lib.rs
+index 916c71b8..b2f79bfa 100644
+--- a/crates/doc/src/lib.rs
++++ b/crates/doc/src/lib.rs
+@@ -387,6 +387,133 @@ pub struct Revision {
+     pub move_name: Option<String>,
+ }
+ 
++/// office overlay (wordcraft/0172): the tracked-change revision records by stable id. Text, marks and properties refer to
++/// a revision by its id; accepting or rejecting changes removes records without renumbering the others, and in a
++/// co-editing room a member's new records take ids from its own range (wordcraft/0170), so a revision another member
++/// adds or removes at the same time never changes who made this one (Phase 9 C13). The API keeps `Vec`'s shape where it
++/// can (`get(id as usize)`, `iter`, `len`); `push` returns the new id. Saved as a list when the ids are 0, 1, 2... (every
++/// document outside a room: files and recovery copies read as before), else as a map from id to record.
++#[derive(Clone, Debug, PartialEq, Default)]
++pub struct Revisions(BTreeMap<u32, Revision>);
++
++impl Revisions {
++    pub fn new() -> Self {
++        Revisions::default()
++    }
++    pub fn get(&self, id: usize) -> Option<&Revision> {
++        u32::try_from(id).ok().and_then(|id| self.0.get(&id))
++    }
++    pub fn get_mut(&mut self, id: usize) -> Option<&mut Revision> {
++        u32::try_from(id).ok().and_then(|id| self.0.get_mut(&id))
++    }
++    pub fn len(&self) -> usize {
++        self.0.len()
++    }
++    pub fn is_empty(&self) -> bool {
++        self.0.is_empty()
++    }
++    pub fn clear(&mut self) {
++        self.0.clear();
++    }
++    /// The record with the smallest id.
++    pub fn first(&self) -> Option<&Revision> {
++        self.0.values().next()
++    }
++    /// The records in id order.
++    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Revision> {
++        self.0.values()
++    }
++    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Revision> {
++        self.0.values_mut()
++    }
++    /// The records with their ids, in id order.
++    pub fn ids(&self) -> impl DoubleEndedIterator<Item = (u32, &Revision)> {
++        self.0.iter().map(|(k, v)| (*k, v))
++    }
++    pub fn insert(&mut self, id: u32, r: Revision) -> Option<Revision> {
++        self.0.insert(id, r)
++    }
++    pub fn remove(&mut self, id: u32) -> Option<Revision> {
++        self.0.remove(&id)
++    }
++    /// Add a record under a new id ([`free_id`]: one past the largest, or the room member's own range) and return the id.
++    pub fn push(&mut self, r: Revision) -> u32 {
++        let id = free_id(self.0.keys().next_back().copied(), self.0.keys().copied(), 0).unwrap_or(u32::MAX);
++        self.0.insert(id, r);
++        id
++    }
++}
++
++impl std::ops::Index<usize> for Revisions {
++    type Output = Revision;
++    fn index(&self, id: usize) -> &Revision {
++        &self.0[&(id as u32)]
++    }
++}
++
++impl<'a> IntoIterator for &'a Revisions {
++    type Item = &'a Revision;
++    type IntoIter = std::collections::btree_map::Values<'a, u32, Revision>;
++    fn into_iter(self) -> Self::IntoIter {
++        self.0.values()
++    }
++}
++
++impl<'a> IntoIterator for &'a mut Revisions {
++    type Item = &'a mut Revision;
++    type IntoIter = std::collections::btree_map::ValuesMut<'a, u32, Revision>;
++    fn into_iter(self) -> Self::IntoIter {
++        self.0.values_mut()
++    }
++}
++
++/// Records numbered 0, 1, 2... in order, as a file lists them.
++impl From<Vec<Revision>> for Revisions {
++    fn from(v: Vec<Revision>) -> Self {
++        Revisions(v.into_iter().enumerate().map(|(i, r)| (i as u32, r)).collect())
++    }
++}
++
++impl FromIterator<Revision> for Revisions {
++    fn from_iter<I: IntoIterator<Item = Revision>>(it: I) -> Self {
++        Revisions::from(it.into_iter().collect::<Vec<_>>())
++    }
++}
++
++impl Serialize for Revisions {
++    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
++        if self.0.keys().enumerate().all(|(i, k)| *k as usize == i) { s.collect_seq(self.0.values()) } else { s.collect_map(self.0.iter()) }
++    }
++}
++
++impl<'de> Deserialize<'de> for Revisions {
++    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
++        struct V;
++        impl<'de> serde::de::Visitor<'de> for V {
++            type Value = Revisions;
++            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
++                f.write_str("a list of revisions or a map from id to revision")
++            }
++            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Revisions, A::Error> {
++                let mut v = Vec::new();
++                while let Some(r) = a.next_element::<Revision>()? {
++                    v.push(r);
++                }
++                Ok(Revisions::from(v))
++            }
++            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> std::result::Result<Revisions, A::Error> {
++                let mut m = BTreeMap::new();
++                while let Some((k, r)) = a.next_entry::<String, Revision>()? {
++                    let id = k.parse::<u32>().map_err(|_| serde::de::Error::custom(format!("revision id {k}")))?;
++                    m.insert(id, r);
++                }
++                Ok(Revisions(m))
++            }
++        }
++        d.deserialize_any(V)
++    }
++}
++
+ impl Revision {
+     pub fn new(kind: RevisionKind, author: impl Into<String>, date: impl Into<String>) -> Revision {
+         Revision { kind, author: author.into(), date: date.into(), move_name: None }
+@@ -715,7 +842,7 @@ pub struct Document {
+     pub styles: StyleSheet,
+     pub numbering: Numbering,
+     pub comments: BTreeMap<u32, Comment>,
+-    pub revisions: Vec<Revision>,
++    pub revisions: Revisions,
+     pub settings: Settings,
+     pub core: CoreProps,
+     /// Bibliography sources (References › Manage Sources).
+@@ -755,7 +882,7 @@ impl Document {
+             styles: StyleSheet::builtin(),
+             numbering: Numbering::default(),
+             comments: BTreeMap::new(),
+-            revisions: Vec::new(),
++            revisions: Revisions::new(),
+             settings: Settings::default(),
+             core: CoreProps::default(),
+             sources: Vec::new(),
+diff --git a/crates/doc/src/tests.rs b/crates/doc/src/tests.rs
+index 3ed63a66..15f555ee 100644
+--- a/crates/doc/src/tests.rs
++++ b/crates/doc/src/tests.rs
+@@ -506,3 +506,23 @@ fn start_and_end_of_match_the_paragraph_walk_on_nested_structures() {
+     assert_story_edges(&d, StoryRef::Part(fn_));
+     assert_story_edges(&d, StoryRef::Part(fn_ + 100));
+ }
++
++// office overlay (wordcraft/0172): revision ids are stable and a room member's new ones come from its own range.
++#[test]
++fn revision_ids_stay_put_and_save_as_a_list_when_dense() {
++    let r = |a: &str| Revision::new(RevisionKind::Insert, a, "");
++    let mut revs = Revisions::new();
++    assert_eq!((revs.push(r("Ana")), revs.push(r("Ben")), revs.push(r("Cy"))), (0, 1, 2));
++    assert_eq!(serde_json::to_string(&revs).unwrap_or_default().chars().next(), Some('['));
++    revs.remove(0);
++    assert_eq!(revs.get(2).map(|x| x.author.as_str()), Some("Cy"), "removing one renumbers no other");
++    assert_eq!(revs.push(r("Di")), 3);
++    let mine = ids::with_space(5, || revs.push(r("Eve")));
++    assert_eq!(mine, 5 << ids::SPACE_BITS);
++    let json = serde_json::to_string(&revs).unwrap_or_default();
++    assert!(json.starts_with('{'), "{json}");
++    let back: Revisions = serde_json::from_str(&json).unwrap_or_default();
++    assert_eq!(back, revs);
++    let old: Revisions = serde_json::from_str(r#"[{"kind":"insert","author":"Ana","date":""}]"#).unwrap_or_default();
++    assert_eq!(old.get(0).map(|x| x.author.as_str()), Some("Ana"), "a list (files and recovery copies saved before) reads as ids 0, 1, ...");
++}
+diff --git a/crates/docx/src/read/mod.rs b/crates/docx/src/read/mod.rs
+index 23db3bd4..540d5c28 100644
+--- a/crates/docx/src/read/mod.rs
++++ b/crates/docx/src/read/mod.rs
+@@ -619,8 +619,7 @@ impl Reader<'_> {
+         if let Some(i) = self.revs.get(&key) {
+             return *i;
+         }
+-        let i = self.doc.revisions.len() as u32;
+-        self.doc.revisions.push(Revision { kind, author, date, move_name });
++        let i = self.doc.revisions.push(Revision { kind, author, date, move_name });
+         self.revs.insert(key, i);
+         i
+     }
+diff --git a/crates/engine/src/cmd/fmt_revisions.rs b/crates/engine/src/cmd/fmt_revisions.rs
+index 16b1a3e6..d7cd286f 100644
+--- a/crates/engine/src/cmd/fmt_revisions.rs
++++ b/crates/engine/src/cmd/fmt_revisions.rs
+@@ -15,7 +15,7 @@ use serde_json::{Value, json};
+ use wordcraft_doc::props::{CellProps, CharProps, ParaProps, PropChange, RowProps, TableProps};
+ use wordcraft_doc::section::SectionProps;
+ use wordcraft_doc::table::{Cell, Row, Table};
+-use wordcraft_doc::{Block, Blocks, Document, Paragraph, Revision, RevisionKind};
++use wordcraft_doc::{Block, Blocks, Document, Paragraph, Revision, RevisionKind, Revisions};
+ 
+ use crate::Session;
+ 
+@@ -34,8 +34,8 @@ const MAX_DEPTH: usize = 16;
+ struct Recorder<'a> {
+     author: String,
+     date: String,
+-    before: &'a [Revision],
+-    revisions: &'a mut Vec<Revision>,
++    before: &'a Revisions,
++    revisions: &'a mut Revisions,
+     rid: Option<u32>,
+ }
+ 
+@@ -45,12 +45,11 @@ impl Recorder<'_> {
+         if let Some(r) = self.rid {
+             return r;
+         }
+-        let found = self.revisions.iter().rposition(|r| r.kind == RevisionKind::Format && r.author == self.author && r.date == self.date);
++        let found = self.revisions.ids().rev().find(|(_, r)| r.kind == RevisionKind::Format && r.author == self.author && r.date == self.date);
+         let r = match found {
+-            Some(i) => i as u32,
++            Some((i, _)) => i,
+             None => {
+-                self.revisions.push(Revision { kind: RevisionKind::Format, author: self.author.clone(), date: self.date.clone(), move_name: None });
+-                self.revisions.len().saturating_sub(1) as u32
++                self.revisions.push(Revision { kind: RevisionKind::Format, author: self.author.clone(), date: self.date.clone(), move_name: None })
+             }
+         };
+         self.rid = Some(r);
+@@ -184,8 +183,9 @@ pub(crate) fn record(s: &mut Session, id: &str, before: &Document) {
+ 
+ /// Compare Documents: record how paragraph `new` (the revised version, same text) is formatted
+ /// differently from `old` as tracked formatting changes by `author`.
+-pub(crate) fn compare_formatting(old: &Paragraph, new: &mut Paragraph, revisions: &mut Vec<Revision>, author: &str, date: &str) {
+-    let mut r = Recorder { author: author.to_string(), date: date.to_string(), before: &[], revisions, rid: None };
++pub(crate) fn compare_formatting(old: &Paragraph, new: &mut Paragraph, revisions: &mut Revisions, author: &str, date: &str) {
++    let none = Revisions::new();
++    let mut r = Recorder { author: author.to_string(), date: date.to_string(), before: &none, revisions, rid: None };
+     r.para(old, new);
+ }
+ 
+diff --git a/crates/engine/src/cmd/mod.rs b/crates/engine/src/cmd/mod.rs
+index 5ccf5bf4..226f0bce 100644
+--- a/crates/engine/src/cmd/mod.rs
++++ b/crates/engine/src/cmd/mod.rs
+@@ -166,15 +166,13 @@ pub fn new_revision(s: &mut Session, kind: RevisionKind) -> u32 {
+     if let Some((i, _)) = s
+         .doc
+         .revisions
+-        .iter()
+-        .enumerate()
++        .ids()
+         .rev()
+-        .find(|(i, r)| r.kind == kind && r.author == s.author && r.date == date && r.move_name.is_none() && held != Some(*i as u32))
++        .find(|(i, r)| r.kind == kind && r.author == s.author && r.date == date && r.move_name.is_none() && held != Some(*i))
+     {
+-        return i as u32;
++        return i;
+     }
+-    s.doc.revisions.push(Revision { kind, author: s.author.clone(), date, move_name: None });
+-    (s.doc.revisions.len() - 1) as u32
++    s.doc.revisions.push(Revision { kind, author: s.author.clone(), date, move_name: None })
+ }
+ 
+ /// Whether the paragraph at `path` is followed by another paragraph in the same container (so
+diff --git a/crates/engine/src/cmd/moves.rs b/crates/engine/src/cmd/moves.rs
+index 4e23cf8e..e0023614 100644
+--- a/crates/engine/src/cmd/moves.rs
++++ b/crates/engine/src/cmd/moves.rs
+@@ -56,8 +56,7 @@ pub fn cut_tracked(s: &mut Session) -> Result<bool, CmdError> {
+     if !s.doc.settings.track_changes || !s.doc.settings.track_moves || a == b || a.story != b.story || !move_sized(&s.clipboard_text) {
+         return Ok(false);
+     }
+-    s.doc.revisions.push(Revision::new(RevisionKind::Delete, s.author.clone(), now_iso()));
+-    let rid = (s.doc.revisions.len() - 1) as u32;
++    let rid = s.doc.revisions.push(Revision::new(RevisionKind::Delete, s.author.clone(), now_iso()));
+     let at = track_delete_as(s, &a, &b, rid)?;
+     s.sel = Selection::caret(at);
+     // Only the author's own insertions were cut: they are gone, not moved.
+@@ -81,8 +80,7 @@ pub fn take_paste(s: &mut Session, frag: &Fragment) -> Option<u32> {
+     if let Some(r) = s.doc.revisions.get_mut(m.rev as usize) {
+         r.move_name = Some(name.clone());
+     }
+-    s.doc.revisions.push(Revision { kind: RevisionKind::Insert, author: s.author.clone(), date, move_name: Some(name) });
+-    Some((s.doc.revisions.len() - 1) as u32)
++    Some(s.doc.revisions.push(Revision { kind: RevisionKind::Insert, author: s.author.clone(), date, move_name: Some(name) }))
+ }
+ 
+ /// The move names of the insertions and deletions in `a..b` (and of the paragraph marks it
+diff --git a/crates/engine/src/cmd/paste.rs b/crates/engine/src/cmd/paste.rs
+index 7bb84f0a..c775283e 100644
+--- a/crates/engine/src/cmd/paste.rs
++++ b/crates/engine/src/cmd/paste.rs
+@@ -476,11 +476,10 @@ fn adopt(s: &mut Session, src: Document) -> Fragment {
+     }
+     // Tracked changes the source carries (RTF revisions) point at its own revisions: add them
+     // after ours and renumber.
+-    let rev_base = u32::try_from(s.doc.revisions.len()).unwrap_or(u32::MAX);
+-    let src_revs = src.revisions.len();
+-    s.doc.revisions.extend(src.revisions.iter().cloned());
++    // office overlay (wordcraft/0172): each gets a new id of ours (revision ids are stable, not positions).
++    let rev_map: BTreeMap<u32, u32> = src.revisions.ids().map(|(id, r)| (id, s.doc.revisions.push(r.clone()))).collect();
+     let rev = |i: &mut Option<u32>| {
+-        *i = i.filter(|v| (*v as usize) < src_revs).and_then(|v| rev_base.checked_add(v));
++        *i = i.and_then(|v| rev_map.get(&v).copied());
+     };
+     let mut blocks: Vec<Block> = src.body.iter().map(|b| (**b).clone()).collect();
+     // Pasted pictures fit our text width, like Insert › Pictures (layout keeps their size).
+diff --git a/crates/engine/src/cmd/tools.rs b/crates/engine/src/cmd/tools.rs
+index b02408dd..ea6f4918 100644
+--- a/crates/engine/src/cmd/tools.rs
++++ b/crates/engine/src/cmd/tools.rs
+@@ -1193,10 +1193,10 @@ fn compare(s: &mut Session, v: &Value) -> CmdResult {
+     let date = super::now_iso();
+     let old: Vec<Arc<Block>> = s.doc.body.clone();
+     let new: Vec<Arc<Block>> = revised.body.clone();
+-    s.doc.revisions.push(wordcraft_doc::Revision { kind: RevisionKind::Insert, author: author.clone(), date: date.clone(), move_name: None });
+-    let ins = (s.doc.revisions.len() - 1) as u32;
+-    s.doc.revisions.push(wordcraft_doc::Revision { kind: RevisionKind::Delete, author: author.clone(), date: date.clone(), move_name: None });
+-    let del = (s.doc.revisions.len() - 1) as u32;
++    let ins =
++        s.doc.revisions.push(wordcraft_doc::Revision { kind: RevisionKind::Insert, author: author.clone(), date: date.clone(), move_name: None });
++    let del =
++        s.doc.revisions.push(wordcraft_doc::Revision { kind: RevisionKind::Delete, author: author.clone(), date: date.clone(), move_name: None });
+     let key = |b: &Arc<Block>| match &**b {
+         Block::Para(p) => opts.key(&p.plain_text()),
+         // Tables match as a whole, by their text.
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index 449ba199..a187074e 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -485,10 +485,10 @@ fn rev_key(kind: RevisionKind) -> u8 {
+ impl<'a> Builder<'a> {
+     fn new(doc: &'a mut Document) -> Builder<'a> {
+         let mut revs = std::collections::HashMap::new();
+-        for (i, r) in doc.revisions.iter().enumerate() {
++        for (i, r) in doc.revisions.ids() {
+             if r.move_name.is_none() {
+                 let mark = RevMark { author: r.author.clone(), date: r.date.clone(), id: None };
+-                revs.entry((rev_key(r.kind), mark)).or_insert(i as u32);
++                revs.entry((rev_key(r.kind), mark)).or_insert(i);
+             }
+         }
+         Builder { doc, revs }
+@@ -500,8 +500,7 @@ impl<'a> Builder<'a> {
+         if let Some(i) = self.revs.get(&key) {
+             return *i;
+         }
+-        let i = u32::try_from(self.doc.revisions.len()).unwrap_or(u32::MAX);
+-        self.doc.revisions.push(Revision::new(kind, m.author.clone(), m.date.clone()));
++        let i = self.doc.revisions.push(Revision::new(kind, m.author.clone(), m.date.clone()));
+         self.revs.insert(key, i);
+         i
+     }
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index 615b5acf..6f2aafff 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -3234,7 +3234,7 @@ mod tests {
+     fn doc_with(paras: Vec<wordcraft_doc::Paragraph>, revisions: Vec<wordcraft_doc::Revision>) -> Document {
+         let mut doc = Document::new();
+         doc.body = paras.into_iter().map(wordcraft_doc::para_block).collect();
+-        doc.revisions = revisions;
++        doc.revisions = revisions.into();
+         doc
+     }
+ 
+-- 
+2.47.0
+

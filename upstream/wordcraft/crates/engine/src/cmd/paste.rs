@@ -476,11 +476,10 @@ fn adopt(s: &mut Session, src: Document) -> Fragment {
     }
     // Tracked changes the source carries (RTF revisions) point at its own revisions: add them
     // after ours and renumber.
-    let rev_base = u32::try_from(s.doc.revisions.len()).unwrap_or(u32::MAX);
-    let src_revs = src.revisions.len();
-    s.doc.revisions.extend(src.revisions.iter().cloned());
+    // office overlay (wordcraft/0172): each gets a new id of ours (revision ids are stable, not positions).
+    let rev_map: BTreeMap<u32, u32> = src.revisions.ids().map(|(id, r)| (id, s.doc.revisions.push(r.clone()))).collect();
     let rev = |i: &mut Option<u32>| {
-        *i = i.filter(|v| (*v as usize) < src_revs).and_then(|v| rev_base.checked_add(v));
+        *i = i.and_then(|v| rev_map.get(&v).copied());
     };
     let mut blocks: Vec<Block> = src.body.iter().map(|b| (**b).clone()).collect();
     // Pasted pictures fit our text width, like Insert › Pictures (layout keeps their size).

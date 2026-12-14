@@ -3234,7 +3234,7 @@ mod tests {
     fn doc_with(paras: Vec<wordcraft_doc::Paragraph>, revisions: Vec<wordcraft_doc::Revision>) -> Document {
         let mut doc = Document::new();
         doc.body = paras.into_iter().map(wordcraft_doc::para_block).collect();
-        doc.revisions = revisions;
+        doc.revisions = revisions.into();
         doc
     }
 

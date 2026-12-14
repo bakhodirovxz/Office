@@ -485,10 +485,10 @@ fn rev_key(kind: RevisionKind) -> u8 {
 impl<'a> Builder<'a> {
     fn new(doc: &'a mut Document) -> Builder<'a> {
         let mut revs = std::collections::HashMap::new();
-        for (i, r) in doc.revisions.iter().enumerate() {
+        for (i, r) in doc.revisions.ids() {
             if r.move_name.is_none() {
                 let mark = RevMark { author: r.author.clone(), date: r.date.clone(), id: None };
-                revs.entry((rev_key(r.kind), mark)).or_insert(i as u32);
+                revs.entry((rev_key(r.kind), mark)).or_insert(i);
             }
         }
         Builder { doc, revs }
@@ -500,8 +500,7 @@ impl<'a> Builder<'a> {
         if let Some(i) = self.revs.get(&key) {
             return *i;
         }
-        let i = u32::try_from(self.doc.revisions.len()).unwrap_or(u32::MAX);
-        self.doc.revisions.push(Revision::new(kind, m.author.clone(), m.date.clone()));
+        let i = self.doc.revisions.push(Revision::new(kind, m.author.clone(), m.date.clone()));
         self.revs.insert(key, i);
         i
     }

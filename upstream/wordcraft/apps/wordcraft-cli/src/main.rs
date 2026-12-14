@@ -389,6 +389,12 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Result<(), Failure> {
     let open = |text: &str, password: Option<&str>| open(file.as_deref().unwrap_or(Path::new(text)), password);
     let cmd = args.first().map(String::as_str).unwrap_or("");
     let rest: Vec<String> = args.iter().skip(1).cloned().collect();
+    // office overlay (wordcraft/0173): the document server's headless apply of a co-editing room's log (docs-coedit).
+    #[cfg(feature = "office-ext")]
+    if cmd == "coedit-apply" {
+        let line = docs_coedit::cli::main(&rest).map_err(Failure::from)?;
+        return write_stdout(|o| writeln!(o, "{line}"));
+    }
     // Before options are checked or files and folders opened.
     if wants_help(cmd, &rest) {
         return write_stdout(|o| write!(o, "{USAGE}"));

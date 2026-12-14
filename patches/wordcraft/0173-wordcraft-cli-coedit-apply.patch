@@ -1,0 +1,29 @@
+From: office <office@localhost>
+Date: Mon, 14 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft-cli: coedit-apply subcommand (office overlay)
+
+office overlay, Phase 9 WP2 (docs/phase9/PLAN.md 6.4, docs/phase9/steps.md section 5): `docs-cli coedit-apply <base>
+<steps.jsonl> -o <out>`, the document server's headless apply of a co-editing room's log when no editor can hand it the
+file. The code is our docs-coedit crate, linked into the CLI only (domain.toml `[cli] extensions`), never into the web app;
+the dispatch is `#[cfg(feature = "office-ext")]` like the other overlay hooks (0120), so the upstream workspace compiles it out.
+---
+diff --git a/apps/wordcraft-cli/src/main.rs b/apps/wordcraft-cli/src/main.rs
+index 53220143..bbbba058 100644
+--- a/apps/wordcraft-cli/src/main.rs
++++ b/apps/wordcraft-cli/src/main.rs
+@@ -389,6 +389,12 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Result<(), Failure> {
+     let open = |text: &str, password: Option<&str>| open(file.as_deref().unwrap_or(Path::new(text)), password);
+     let cmd = args.first().map(String::as_str).unwrap_or("");
+     let rest: Vec<String> = args.iter().skip(1).cloned().collect();
++    // office overlay (wordcraft/0173): the document server's headless apply of a co-editing room's log (docs-coedit).
++    #[cfg(feature = "office-ext")]
++    if cmd == "coedit-apply" {
++        let line = docs_coedit::cli::main(&rest).map_err(Failure::from)?;
++        return write_stdout(|o| writeln!(o, "{line}"));
++    }
+     // Before options are checked or files and folders opened.
+     if wants_help(cmd, &rest) {
+         return write_stdout(|o| write!(o, "{USAGE}"));
+-- 
+2.47.0
+
