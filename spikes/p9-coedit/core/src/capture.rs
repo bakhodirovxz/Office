@@ -442,14 +442,27 @@ fn table(cx: &mut Cx, s: StoryRef, tp: &P, ot: &Table, nt: &Table, target: &Arc<
     // Columns: every paired row one cell longer (or shorter) at the same index.
     let mut col_op: Option<(bool, usize)> = None;
     let diffs: Vec<isize> = paired.iter().map(|(a, b)| nt.rows[*b].cells.len() as isize - ot.rows[*a].cells.len() as isize).collect();
+    // The column index must explain every paired row: the row without that cell is the other row exactly (neighbouring
+    // equal cells make the first difference ambiguous, and a wrong index would carry another cell's text).
+    let without = |cells: &[Cell], c: usize| -> Vec<Cell> { cells.iter().enumerate().filter(|(i, _)| *i != c).map(|(_, x)| x.clone()).collect() };
     if !paired.is_empty() && diffs.iter().all(|d| *d == 1) {
-        let (a, b) = paired[0];
-        let c = (0..ot.rows[a].cells.len()).find(|&i| ot.rows[a].cells[i] != nt.rows[b].cells[i]).unwrap_or(ot.rows[a].cells.len());
-        col_op = Some((true, c));
+        let n = nt.rows[paired[0].1].cells.len();
+        match (0..n).find(|&c| paired.iter().all(|(a, b)| without(&nt.rows[*b].cells, c) == ot.rows[*a].cells)) {
+            Some(c) => col_op = Some((true, c)),
+            None => {
+                coarse_table(cx);
+                return;
+            }
+        }
     } else if !paired.is_empty() && diffs.iter().all(|d| *d == -1) {
-        let (a, b) = paired[0];
-        let c = (0..nt.rows[b].cells.len()).find(|&i| ot.rows[a].cells[i] != nt.rows[b].cells[i]).unwrap_or(nt.rows[b].cells.len());
-        col_op = Some((false, c));
+        let n = ot.rows[paired[0].0].cells.len();
+        match (0..n).find(|&c| paired.iter().all(|(a, b)| without(&ot.rows[*a].cells, c) == nt.rows[*b].cells)) {
+            Some(c) => col_op = Some((false, c)),
+            None => {
+                coarse_table(cx);
+                return;
+            }
+        }
     } else if diffs.iter().any(|d| *d != 0) {
         coarse_table(cx);
         return;

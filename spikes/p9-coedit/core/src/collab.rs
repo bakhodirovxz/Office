@@ -247,7 +247,8 @@ impl Client {
                     self.stats.apply_failures += failed as u64;
                     let any_fail = failed > 0;
                     #[cfg(not(target_arch = "wasm32"))]
-                    if any_fail && let (Some(pre), Ok(dir)) = (&pre, std::env::var("P9_DUMP")) {
+                    let text_fail = crate::rebase::TEXT_FAIL.with(|f| f.replace(false));
+                    if (text_fail || (any_fail && !crate::debug("P9_DUMP_TEXT"))) && let (Some(pre), Ok(dir)) = (&pre, std::env::var("P9_DUMP")) {
                         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if n < 5 {

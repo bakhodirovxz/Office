@@ -260,8 +260,9 @@ fn map_split(x: &Step, xp: P, op: &P, so: usize, _o_first: bool) -> Vec<Step> {
     }
     // x addresses the split paragraph itself.
     match x {
-        Step::BlockDel { .. } => return vec![x.clone(), x.clone()],
-        Step::BlockSet { s, .. } => return vec![x.clone(), Step::BlockDel { s: *s, p: next() }],
+        // both halves go; the later one first, so the two deletes are each defined on the same state
+        Step::BlockDel { .. } => return vec![with_path(x, next()), x.clone()],
+        Step::BlockSet { s, .. } => return vec![Step::BlockDel { s: *s, p: next() }, x.clone()],
         _ if is_para_level(x) => return vec![x.clone()],
         _ => {}
     }
@@ -709,7 +710,13 @@ fn restore(x: &Step, rel: &Rel, q: &[Step]) -> Vec<Step> {
 /// rebased form. Each rebased step is applied to `d` at once (a join's `at` is the real length; a step that does not fit
 /// is counted). `tags` are the pending steps' groups; the engine invariant is restored at each group end, as the
 /// server-ordered replay does.
+thread_local! {
+    /// Debugging: a rebased text insertion failed to apply in the last rebase (native only).
+    pub static TEXT_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wordcraft_doc::Document) -> (Vec<(u64, Step)>, Vec<Dropped>, usize) {
+    let trace_k: Option<usize> = if crate::debug("P9_TRACE_K") { std::env::var("P9_TRACE_K").ok().and_then(|x| x.parse().ok()) } else { None };
     let invs: Vec<Option<Step>> = pending.iter().map(inverse).collect();
     let mut rebased: Vec<Vec<Step>> = Vec::with_capacity(pending.len());
     let mut dropped = Vec::new();
@@ -736,6 +743,8 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
     };
     for k in 0..pending.len() {
         let mut items: Vec<Item> = vec![(pending[k].clone(), None)];
+        let trk = trace_k == Some(k);
+        let mut last = String::new();
         for j in (0..k).rev() {
             let mut next = Vec::with_capacity(items.len());
             for (x, m) in items {
@@ -756,9 +765,24 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
                 }
             }
             items = next;
+            if trk {
+                let now = format!("{:?}", items.iter().map(|(s, m)| (serde_json::to_string(s).unwrap_or_default(), m.as_ref().map(|m| (m.j, format!("{:?}", m.rel), m.other_from, m.probe_from.clone())))).collect::<Vec<_>>());
+                if now != last {
+                    eprintln!("  inv {j} ({}): {}", serde_json::to_string(&invs[j]).unwrap_or_default().chars().take(90).collect::<String>(), now.chars().take(300).collect::<String>());
+                    last = now;
+                }
+            }
+        }
+        let tr = trk;
+        let show = |items: &Vec<Item>| items.iter().map(|(s, m)| format!("{}{}", serde_json::to_string(s).unwrap_or_default().chars().take(100).collect::<String>(), m.as_ref().map(|m| format!(" [mirror {} {:?} probe {:?} other {:?} from {:?}]", m.j, m.rel, m.probe.as_ref().and_then(|p| p.loc().map(|x| x.1.clone())), m.other_from, m.probe_from)).unwrap_or_default())).collect::<Vec<_>>().join(" ; ");
+        if tr {
+            eprintln!("TRACE #{k} after inverses: {}", show(&items));
         }
         for r in remote {
             items = through(items, r, true, Src::Remote);
+            if tr {
+                eprintln!("  remote {}: {}", serde_json::to_string(r).unwrap_or_default().chars().take(90).collect::<String>(), show(&items));
+            }
         }
         for (j, q) in rebased.iter().enumerate() {
             let mut next = Vec::with_capacity(items.len());
@@ -775,6 +799,9 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
                 }
             }
             items = next;
+            if tr {
+                eprintln!("  rebased {j} {}: {}", serde_json::to_string(q).unwrap_or_default().chars().take(90).collect::<String>(), show(&items));
+            }
         }
         let mut out: Vec<Step> = items.into_iter().filter(|(_, m)| m.is_none()).map(|(x, _)| x).collect();
         let note: String = out.iter().filter_map(|s| if let Step::Notice { text } = s { Some(text.as_str()) } else { None }).collect();
@@ -800,6 +827,9 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
                 Ok(()) => applied.push(st),
                 Err(e) => {
                     failures += 1;
+                    if !matches!(st, Step::Join { .. }) {
+                        TEXT_FAIL.with(|f| f.set(true));
+                    }
                     if crate::debug("P9_DEBUG_FAIL") {
                         eprintln!("REBASED STEP FAILS #{k}: {e}: {} (original {})", serde_json::to_string(&st).unwrap_or_default().chars().take(200).collect::<String>(), serde_json::to_string(&pending[k]).unwrap_or_default().chars().take(200).collect::<String>());
                     }

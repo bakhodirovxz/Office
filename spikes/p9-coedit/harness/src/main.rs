@@ -41,6 +41,27 @@ fn main() {
         Some("rt") => rt::main(&a[2..]),
         Some("case") => case(arg(&a, 2).expect("case file")),
         Some("rtcheck") => rt::check(&a[2..]),
+        Some("watch") => {
+            // replay a case's pending steps on its base and print a paragraph whenever it changes
+            let v: serde_json::Value = serde_json::from_slice(&std::fs::read(arg(&a, 2).unwrap()).unwrap()).unwrap();
+            let mut d: wordcraft_doc::Document = serde_json::from_value(v["base"].clone()).unwrap();
+            let path: Vec<u32> = arg(&a, 3).unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+            let groups: Vec<p9_core::collab::Group> = serde_json::from_value(v["pending"].clone()).unwrap();
+            let mut last = String::new();
+            let mut k = 0;
+            for g in groups {
+                for st in &g.steps {
+                    let _ = p9_core::apply(&mut d, st);
+                    let now = format!("{:?}", d.para(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path(path.clone())).map(|p| p.text.clone()));
+                    if now != last {
+                        println!("#{k} {} -> {now}", serde_json::to_string(st).unwrap().chars().take(150).collect::<String>());
+                        last = now;
+                    }
+                    k += 1;
+                }
+                d.ensure_nonempty();
+            }
+        }
         Some("dumpbase") => {
             let d = match arg(&a, 2).unwrap_or("text") {
                 "table" => fixtures::table_doc(),
