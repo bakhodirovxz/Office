@@ -5,7 +5,9 @@
 //! and the shapes the planner really emits, so `convert_file` can run end to end without a domain CLI:
 //!   convert IN OUT | run ... (--out/--save OUT, or a file.exportPdf path) | info FILE (fails when the file holds BADINFO)
 //!   text PDF (prints the file after its first line, with the `<<` and `>>` marks removed: the "text layer")
-//!   run --script S (the native pdf to docx: writes a docx of that text with every `<<...>>` span left out: the "lost column")
+//!   run --script S (the native pdf to docx: writes a docx of that text with every `<<...>>` span left out: the "lost column";
+//!     a PDF that holds TBL gets a `<w:tbl>` in it. With `text_paragraphs` steps it is the grid probe: a PDF that holds GRID
+//!     reports a 3-column, 3-row page of blocks, any other none)
 fn stub(path: &str, extra: &str) {
     let body = if path.ends_with(".pdf") {
         format!("%PDF-1.4\n1 0 obj<<>>endobj\n{extra}\ntrailer<<>>\n%%EOF\n")
@@ -104,6 +106,27 @@ fn main() {
                     .to_string()
             };
             let text = std::fs::read_to_string(arg_of("doc_open", "path")).unwrap_or_default();
+            if script
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["tool"] == "text_paragraphs")
+            {
+                let rows = if text.contains("GRID") { 3 } else { 0 };
+                let ps: Vec<_> = (0..rows)
+                    .flat_map(|r| (0..3).map(move |c| (r, c)))
+                    .map(|(r, c)| {
+                        let (x, y) = (72.0 + 100.0 * f64::from(c), 100.0 + 30.0 * f64::from(r));
+                        serde_json::json!({"rect": [x, y, x + 80.0, y + 14.0], "text": "cell"})
+                    })
+                    .collect();
+                println!("{}", serde_json::json!({"doc": 1}));
+                println!(
+                    "{}",
+                    serde_json::json!({"count": ps.len(), "page": 1, "paragraphs": ps})
+                );
+                return;
+            }
             let (mut kept, mut rest) = (String::new(), text.split_once('\n').map_or("", |x| x.1));
             while let Some((before, after)) = rest.split_once("<<") {
                 kept += before;
@@ -120,7 +143,11 @@ fn main() {
             .unwrap();
             std::io::Write::write_all(
                 &mut w,
-                format!("<w:document><w:body><w:p><w:r><w:t>{kept}</w:t></w:r></w:p></w:body></w:document>").as_bytes(),
+                format!(
+                    "<w:document><w:body>{}<w:p><w:r><w:t>{kept}</w:t></w:r></w:p></w:body></w:document>",
+                    if text.contains("TBL") { "<w:tbl><w:tr/></w:tbl>" } else { "" }
+                )
+                .as_bytes(),
             )
             .unwrap();
             w.finish().unwrap();
