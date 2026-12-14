@@ -2549,6 +2549,8 @@ installer stays the path for replacing a running ONLYOFFICE container.
 ## Phase 9 (branch `phase-9` from `phase-7` 364028fd, worktree `E:/office-wt/phase-9`): plan, 2026-12-12
 - Phase 7 gate passed 2026-12-12 (owner "Go"); the owner accepted: Phase 9 plan first, the CRDT-vs-OT spike only after the owner's go,
   Phase 8 continuous with the loss-rate trend reported with the plan. **No spike or product code yet.**
+- **Owner "Go" 2026-12-14 on the plan, every recommendation (P9-O1..O11, `PLAN.md` §16.4):** spike WP0-WP1 started (`spikes/p9-coedit`,
+  Docs only, throwaway); the implementation needs a second go after the spike report.
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.

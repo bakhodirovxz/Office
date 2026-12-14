@@ -1,6 +1,11 @@
 # Phase 9 (Real-time co-editing): execution plan
 
 > **Owner decisions and requirements in force**
+> - **Owner "Go" 2026-12-14 on this plan: every recommendation of §16.4 (P9-O1..O11).** The spike (WP0-WP1) starts now; the
+>   implementation (WP2 onward) needs a second go after the spike report (P9-O1). Docs only for the gate (O2), co-editing only through
+>   the document server (O3), strict runs as fast with a warning (O4), no co-editing on protected documents (O5), an unmergeable edit is
+>   dropped with a notice showing its text (O6), step log kept with no UI (O7), no `changesurl`/`history` (O8), offline edits in memory
+>   only (O9), capacity measured and documented on one node (O10), plain `ws://` allowed (O11).
 > - **Phase 7 gate passed 2026-12-12** (owner "Go"). The owner accepted the next-phase proposal (`docs/phase7/gate-review.md` §9):
 >   **write this plan, then only the CRDT-vs-OT spike after the owner's go**; Phase 8 (fidelity) runs on continuously, and its loss-rate
 >   trend is reported with this plan (§17, `docs/phase9/fidelity-trend.md`). **No spike code and no product code before that go.**
