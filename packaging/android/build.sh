@@ -29,6 +29,7 @@ cp -r "$ROOT/web/shell/." "$A/shell/"; cp "$ROOT/assets/fonts/fallback/NotoSans-
 # build) and unpacked to assets/web/plugin-pkg/<id>/; MainActivity's Plugins store lists, verifies and serves them. No code change when a plugin is added.
 for pk in "$ROOT"/plugins/*/plugin.toml; do
   [ -f "$pk" ] || continue
+  [ "$(basename "$(dirname "$pk")")" = template ] && continue   # the SDK sample is not a product plugin (Phase 7 gate, owner 2026-12-12)
   line="$(cd "$ROOT" && cargo xt plugin pack "$(basename "$(dirname "$pk")")" | tail -n 1)"
   python3 -I - "$line" "$A/plugin-pkg" <<'PY'
 import re, sys, zipfile, pathlib
