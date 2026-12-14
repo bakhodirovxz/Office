@@ -394,17 +394,28 @@ pub struct Revision {
 /// can (`get(id as usize)`, `iter`, `len`); `push` returns the new id. Saved as a list when the ids are 0, 1, 2... (every
 /// document outside a room: files and recovery copies read as before), else as a map from id to record.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct Revisions(BTreeMap<u32, Revision>);
+pub struct Revisions(Vec<(u32, Revision)>);
 
+type Values<'a> = std::iter::Map<std::slice::Iter<'a, (u32, Revision)>, fn(&'a (u32, Revision)) -> &'a Revision>;
+type ValuesMut<'a> = std::iter::Map<std::slice::IterMut<'a, (u32, Revision)>, fn(&'a mut (u32, Revision)) -> &'a mut Revision>;
+
+// Kept sorted by id (a Vec, not a map: the Docs wasm carries no extra map code for it).
 impl Revisions {
     pub fn new() -> Self {
         Revisions::default()
     }
+    fn at(&self, id: usize) -> Option<usize> {
+        // ids are their positions in every document outside a co-editing room
+        match self.0.get(id) {
+            Some((k, _)) if *k as usize == id => Some(id),
+            _ => u32::try_from(id).ok().and_then(|id| self.0.binary_search_by_key(&id, |(k, _)| *k).ok()),
+        }
+    }
     pub fn get(&self, id: usize) -> Option<&Revision> {
-        u32::try_from(id).ok().and_then(|id| self.0.get(&id))
+        self.at(id).map(|i| &self.0[i].1)
     }
     pub fn get_mut(&mut self, id: usize) -> Option<&mut Revision> {
-        u32::try_from(id).ok().and_then(|id| self.0.get_mut(&id))
+        self.at(id).map(|i| &mut self.0[i].1)
     }
     pub fn len(&self) -> usize {
         self.0.len()
@@ -417,29 +428,41 @@ impl Revisions {
     }
     /// The record with the smallest id.
     pub fn first(&self) -> Option<&Revision> {
-        self.0.values().next()
+        self.0.first().map(|(_, r)| r)
     }
     /// The records in id order.
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Revision> {
-        self.0.values()
+    pub fn iter(&self) -> Values<'_> {
+        fn value(p: &(u32, Revision)) -> &Revision {
+            &p.1
+        }
+        self.0.iter().map(value)
     }
-    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Revision> {
-        self.0.values_mut()
+    pub fn iter_mut(&mut self) -> ValuesMut<'_> {
+        fn value(p: &mut (u32, Revision)) -> &mut Revision {
+            &mut p.1
+        }
+        self.0.iter_mut().map(value)
     }
     /// The records with their ids, in id order.
     pub fn ids(&self) -> impl DoubleEndedIterator<Item = (u32, &Revision)> {
         self.0.iter().map(|(k, v)| (*k, v))
     }
     pub fn insert(&mut self, id: u32, r: Revision) -> Option<Revision> {
-        self.0.insert(id, r)
+        match self.0.binary_search_by_key(&id, |(k, _)| *k) {
+            Ok(i) => Some(std::mem::replace(&mut self.0[i].1, r)),
+            Err(i) => {
+                self.0.insert(i, (id, r));
+                None
+            }
+        }
     }
     pub fn remove(&mut self, id: u32) -> Option<Revision> {
-        self.0.remove(&id)
+        self.0.binary_search_by_key(&id, |(k, _)| *k).ok().map(|i| self.0.remove(i).1)
     }
     /// Add a record under a new id ([`free_id`]: one past the largest, or the room member's own range) and return the id.
     pub fn push(&mut self, r: Revision) -> u32 {
-        let id = free_id(self.0.keys().next_back().copied(), self.0.keys().copied(), 0).unwrap_or(u32::MAX);
-        self.0.insert(id, r);
+        let id = free_id(self.0.last().map(|(k, _)| *k), self.0.iter().map(|(k, _)| *k), 0).unwrap_or(u32::MAX);
+        self.insert(id, r);
         id
     }
 }
@@ -447,23 +470,24 @@ impl Revisions {
 impl std::ops::Index<usize> for Revisions {
     type Output = Revision;
     fn index(&self, id: usize) -> &Revision {
-        &self.0[&(id as u32)]
+        let i = self.at(id).unwrap_or(usize::MAX);
+        &self.0[i].1
     }
 }
 
 impl<'a> IntoIterator for &'a Revisions {
     type Item = &'a Revision;
-    type IntoIter = std::collections::btree_map::Values<'a, u32, Revision>;
+    type IntoIter = Values<'a>;
     fn into_iter(self) -> Self::IntoIter {
-        self.0.values()
+        self.iter()
     }
 }
 
 impl<'a> IntoIterator for &'a mut Revisions {
     type Item = &'a mut Revision;
-    type IntoIter = std::collections::btree_map::ValuesMut<'a, u32, Revision>;
+    type IntoIter = ValuesMut<'a>;
     fn into_iter(self) -> Self::IntoIter {
-        self.0.values_mut()
+        self.iter_mut()
     }
 }
 
@@ -482,7 +506,11 @@ impl FromIterator<Revision> for Revisions {
 
 impl Serialize for Revisions {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        if self.0.keys().enumerate().all(|(i, k)| *k as usize == i) { s.collect_seq(self.0.values()) } else { s.collect_map(self.0.iter()) }
+        if self.0.iter().enumerate().all(|(i, (k, _))| *k as usize == i) {
+            s.collect_seq(self.iter())
+        } else {
+            s.collect_map(self.0.iter().map(|(k, v)| (k, v)))
+        }
     }
 }
 
@@ -502,12 +530,12 @@ impl<'de> Deserialize<'de> for Revisions {
                 Ok(Revisions::from(v))
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> std::result::Result<Revisions, A::Error> {
-                let mut m = BTreeMap::new();
+                let mut out = Revisions::new();
                 while let Some((k, r)) = a.next_entry::<String, Revision>()? {
                     let id = k.parse::<u32>().map_err(|_| serde::de::Error::custom(format!("revision id {k}")))?;
-                    m.insert(id, r);
+                    out.insert(id, r);
                 }
-                Ok(Revisions(m))
+                Ok(out)
             }
         }
         d.deserialize_any(V)
