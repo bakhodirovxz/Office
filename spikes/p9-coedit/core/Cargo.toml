@@ -1,0 +1,13 @@
+# S0 capture + candidate B (server-ordered steps with rebase): steps, capture by diffing the model, apply, rebase.
+[package]
+name = "p9-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+wordcraft-doc = { path = "../../../upstream/wordcraft/crates/doc" }
+seq-diff = { path = "../../../crates/seq-diff" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

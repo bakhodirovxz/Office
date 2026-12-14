@@ -1,0 +1,14 @@
+# Candidate A: the Docs model mirrored into a yrs (Yjs) document, both directions.
+[package]
+name = "p9-crdt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+p9-core = { path = "../core" }
+wordcraft-doc = { path = "../../../upstream/wordcraft/crates/doc" }
+yrs = "=0.28.2"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

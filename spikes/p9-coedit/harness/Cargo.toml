@@ -1,0 +1,25 @@
+# The spike harness: the engine as the editor (real commands), the S0 property test, the network simulation for A and B,
+# the conflict suite C1-C14, the metrics, and the real-time client for the socket server.
+[package]
+name = "p9-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+p9-core = { path = "../core" }
+p9-crdt = { path = "../crdt" }
+wordcraft-doc = { path = "../../../upstream/wordcraft/crates/doc" }
+wordcraft-docx = { path = "../../../upstream/wordcraft/crates/docx" }
+wordcraft-engine = { path = "../../../upstream/wordcraft/crates/engine" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+rayon = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+postcard = { version = "1", features = ["use-std"] }
+flate2 = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio-tungstenite = "0.26"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+yrs = "=0.28.2"

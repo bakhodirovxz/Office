@@ -1,0 +1,29 @@
+# Phase 9 spike WP1 (throwaway, not product code): CRDT (yrs) vs server-ordered steps with rebase for Docs co-editing.
+# See README.md and docs/phase9/PLAN.md section 4. Own workspace, excluded from the root workspace (`spikes`).
+# Cargo.lock started as a copy of domains/docs/Cargo.lock so the engine graph has the product's versions.
+[workspace]
+members = ["core", "crdt", "harness"]
+default-members = ["core", "crdt", "harness"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# Same release settings as the Docs domain (domains/docs/Cargo.toml), so timings and sizes compare.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = 0
+
+[profile.dev]
+opt-level = 1
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[patch.crates-io]
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "c3487320b2d1de657b860b3c8abb44e1f2b32bd8" }
