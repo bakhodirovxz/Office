@@ -213,7 +213,7 @@ index 032292fe..477ac0dc 100644
      let (height, left, control_h) = title_geometry(app.integrated_titlebar);
      egui::Panel::top("title_bar").exact_size(height).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
 @@ -171,8 +175,11 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
-     if !TABS.contains(&app.ui.tab.as_str()) && !ctx_tabs.contains(&app.ui.tab.as_str()) {
+     if !TABS.contains(&app.ui.tab.as_str()) && !ctx_tabs.contains(&app.ui.tab.as_str()) && plugins_tab != Some(app.ui.tab.as_str()) {
          app.ui.tab = "Home".into();
      }
 -    let h = 28.0 + if app.ui.ribbon_collapsed { 4.0 } else { RIBBON_H + 20.0 };
