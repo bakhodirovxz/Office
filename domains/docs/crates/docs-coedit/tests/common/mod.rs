@@ -166,14 +166,55 @@ pub fn parts_doc() -> Document {
     select(&mut s, 4, 0, 0);
     run(&mut s, "para.numbering", json!({}));
     select(&mut s, 6, 5, 5);
-    let _ = s.run("insert.footnote", &json!({}));
+    let _ = s.run("references.footnote", &json!({}));
     s.sel = Selection::caret(Pos::body(0, 0));
     let _ = s.run("insert.createHeader", &json!({}));
     finish(s.doc)
 }
 
+/// A 1 x 1 PNG (synthetic).
+pub const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/// Inline objects of every kind the Insert tab makes without a file: a picture, a shape, a chart, SmartArt, WordArt, a text
+/// box, a canvas, an equation (the object commands have something to select).
+pub fn objects_doc() -> Document {
+    let mut s = Session::new(text_doc());
+    let ins: [(&str, serde_json::Value); 8] = [
+        ("insert.picture", json!({ "data": PNG, "width": 40 })),
+        ("insert.shape", json!({"kind": "ellipse", "width": 60, "height": 40})),
+        ("insert.chart", json!({})),
+        ("insert.smartArt", json!({})),
+        ("insert.wordArt", json!({})),
+        ("insert.textBox", json!({})),
+        ("insert.canvas", json!({})),
+        ("insert.equation", json!({})),
+    ];
+    for (k, (id, v)) in ins.iter().enumerate() {
+        s.sel = Selection::caret(Pos::body(k % 8, 3));
+        let _ = s.run(id, v);
+        s.math = None;
+    }
+    finish(s.doc)
+}
+
 pub fn small() -> Vec<(&'static str, Document)> {
-    vec![("text", text_doc()), ("table", table_doc()), ("comments", comments_doc()), ("tracked", tracked_doc()), ("parts", parts_doc())]
+    vec![
+        ("text", text_doc()),
+        ("table", table_doc()),
+        ("comments", comments_doc()),
+        ("tracked", tracked_doc()),
+        ("parts", parts_doc()),
+        ("objects", objects_doc()),
+    ]
+}
+
+/// Every inline object in the body: (paragraph path, offset).
+pub fn objects(d: &Document) -> Vec<(Path, usize)> {
+    d.para_paths(StoryRef::Body)
+        .into_iter()
+        .filter_map(|p| d.para(StoryRef::Body, &p).map(|x| (p, x.object_offsets())))
+        .flat_map(|(p, offs)| offs.into_iter().map(move |o| (p.clone(), o)))
+        .collect()
 }
 
 // ---------------------------------------------------------------- text accounting

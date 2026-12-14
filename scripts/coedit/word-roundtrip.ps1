@@ -10,22 +10,29 @@ New-Item -ItemType Directory -Force $Dir | Out-Null
 Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $Dir 'room.docx'), (Join-Path $Dir 'word.docx')
 cargo test --manifest-path "$root/domains/docs/Cargo.toml" -p docs-coedit --test word -- --ignored --exact make --nocapture
 if ($LASTEXITCODE -ne 0) { throw 'make failed' }
+# our own Word instance only (its PID is the one process that was not there before; nothing else is touched)
+$before = @(Get-Process WINWORD -ErrorAction SilentlyContinue | ForEach-Object Id)
 $word = New-Object -ComObject Word.Application
+Start-Sleep 2
+$mine = @(Get-Process WINWORD -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object Id)
 $word.Visible = $false
 $word.DisplayAlerts = 0
 try {
-    $in = (Resolve-Path (Join-Path $Dir 'room.docx')).Path
-    $doc = $word.Documents.Open($in, $false, $true)
+    [string]$in = (Resolve-Path (Join-Path $Dir 'room.docx')).Path
+    $doc = $word.Documents.Open($in, $false, $false)
     "Word opened room.docx: {0} comments, {1} revisions, {2} footnotes, {3} lists" -f $doc.Comments.Count, $doc.Revisions.Count, $doc.Footnotes.Count, $doc.Lists.Count
-    $out = Join-Path (Resolve-Path $Dir).Path 'word.docx'
-    $doc.SaveAs2($out, 16)   # wdFormatXMLDocument
-    $doc.Close($false)
+    [string]$out = Join-Path (Resolve-Path $Dir).Path 'word.docx'
+    $ff = 16   # wdFormatXMLDocument
+    $doc.SaveAs2([ref]$out, [ref]$ff)
+    $doc.Close([ref]0)
     $doc = $word.Documents.Open($out, $false, $true)
     "Word reopened word.docx: {0} comments, {1} revisions, {2} footnotes, {3} lists" -f $doc.Comments.Count, $doc.Revisions.Count, $doc.Footnotes.Count, $doc.Lists.Count
-    $doc.Close($false)
+    $doc.Close([ref]0)
 } finally {
-    $word.Quit()
-    [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word)
+    try { $word.Quit() } catch {}
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) } catch {}
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers(); Start-Sleep 2
+    if ($mine.Count -eq 1) { Get-Process -Id $mine[0] -ErrorAction SilentlyContinue | Stop-Process -Force }
 }
 cargo test --manifest-path "$root/domains/docs/Cargo.toml" -p docs-coedit --test word -- --ignored --exact check --nocapture
 if ($LASTEXITCODE -ne 0) { throw 'check failed' }

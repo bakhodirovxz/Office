@@ -28,7 +28,7 @@ fn make() {
         s.sel = Selection { anchor: Pos::body(p, 0), focus: Pos::body(p, 6) };
         s.run("review.newComment", &json!({"text": format!("Izoh {}", c + 1)})).expect("comment");
         s.sel = Selection::caret(Pos::body(p, 8));
-        s.run("insert.footnote", &json!({})).expect("footnote");
+        s.run("references.footnote", &json!({})).expect("footnote");
         s.run("text.insert", &json!({"text": format!("Izoh osti {}", c + 1)})).expect("note text");
         s.run("review.trackChanges", &json!({"value": true})).expect("track");
         s.sel = Selection::caret(Pos::body(p, 3));

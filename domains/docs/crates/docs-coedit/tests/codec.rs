@@ -71,3 +71,22 @@ fn the_headless_apply_reproduces_the_editor() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = Session::new(base);
 }
+
+/// None unexpressed: between any two of the fixtures (every field differs: body, tables, parts, comments, revisions, lists,
+/// styles, media), the capture turns one into the other exactly; so does its coarse form alone, which has a step for every
+/// field of the model (`capture::doc_eq` names them all, so a new upstream field fails to build there).
+#[test]
+fn any_document_becomes_any_other_exactly() {
+    let docs = common::small();
+    for (na, a) in &docs {
+        for (nb, b) in &docs {
+            let (c, exact) = docs_coedit::capture_checked(a, b);
+            assert!(exact, "{na} -> {nb}");
+            let coarse = docs_coedit::capture::capture_mode(a, b, true);
+            let mut d = a.clone();
+            docs_coedit::apply_all(&mut d, &coarse.steps).expect("coarse applies");
+            assert!(docs_coedit::capture::doc_eq(&d, b), "{na} -> {nb} coarse: {}", common::first_diff(b, &d));
+            assert_eq!(docs_coedit::decode(&docs_coedit::encode(&c.steps)).ok(), (!c.steps.is_empty()).then(|| c.steps.clone()));
+        }
+    }
+}

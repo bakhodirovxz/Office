@@ -1,7 +1,7 @@
 //! Capture/apply property test over every mutating command id in the registry (PLAN WP2 done-check): each id runs at random
 //! selections on five synthetic documents; whenever it changed the model, the capture applied to the before-model must give
 //! the after-model exactly (fine steps, or the coarse block fallback), never a miss. Prints the coverage table.
-//!   COEDIT_S0_PASSES (default 3)
+//!   COEDIT_S0_PASSES (default 5)
 mod common;
 
 use std::collections::BTreeMap;
@@ -78,7 +78,7 @@ enum Class {
 
 #[test]
 fn every_mutating_command_round_trips_through_capture() {
-    let passes: usize = std::env::var("COEDIT_S0_PASSES").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+    let passes: usize = std::env::var("COEDIT_S0_PASSES").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
     let reg = wordcraft_engine::cmd::registry();
     let ids: Vec<(&'static str, &'static str)> = reg.all().iter().filter(|s| s.mutates && !skipped(s.id)).map(|s| (s.id, s.params)).collect();
     let skipped_n = reg.all().iter().filter(|s| s.mutates && skipped(s.id)).count();
@@ -96,6 +96,41 @@ fn every_mutating_command_round_trips_through_capture() {
                 }
                 let ps = s.doc.para_paths(StoryRef::Body);
                 let cells: Vec<_> = ps.iter().filter(|p| p.0.len() >= 4).cloned().collect();
+                // object commands get an object selected, when the document has one
+                let objs = common::objects(&s.doc);
+                let object_cmd = ["arrange.", "picture.", "shape.", "chart.", "smartArt.", "canvas.", "draw.", "object.", "wordArt."]
+                    .iter()
+                    .any(|f| id.starts_with(f));
+                if object_cmd && !objs.is_empty() && rng.chance(0.8) {
+                    let (p, o) = objs[rng.below(objs.len())].clone();
+                    s.sel = Selection { anchor: Pos::new(StoryRef::Body, p.clone(), o), focus: Pos::new(StoryRef::Body, p, o + 3) };
+                    let before = s.doc.clone();
+                    trials += 1;
+                    if s.run(id, &params(desc)).is_ok() {
+                        s.ui_requests.clear();
+                        let (cap, exact) = capture_checked(&before, &s.doc);
+                        if !cap.steps.is_empty() {
+                            changed += 1;
+                            let c = if !exact {
+                                misses.push(format!("{fname} pass {pass} {id} (object)"));
+                                Class::Miss
+                            } else if cap.coarse > 0 {
+                                coarse += 1;
+                                Class::Coarse
+                            } else {
+                                fine += 1;
+                                Class::Fine
+                            };
+                            if let Some(e) = class.get_mut(id)
+                                && c > *e
+                            {
+                                *e = c;
+                            }
+                            assert_eq!(docs_coedit::decode(&docs_coedit::encode(&cap.steps)).expect("decode"), cap.steps, "{id}: codec");
+                        }
+                    }
+                    continue;
+                }
                 let p = if id.starts_with("table.") && !cells.is_empty() && !id.starts_with("table.insert") {
                     cells[rng.below(cells.len())].clone()
                 } else {
