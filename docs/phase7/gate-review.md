@@ -262,3 +262,18 @@ continuously from Phase 3 (a loss-rate trend at every other gate). Proposal:
 3. **Carry-overs:** the Phase 6 WP14 phone measurements (no phone yet), the signing keys (plugins, APK, MSI) for Phase 10, and the Low
    findings of section 2.
 
+
+## 10. Close-out (owner "Go", 2026-12-12)
+
+The owner answered **"Go" with every recommendation of section 8** (2026-12-12, together with the add-in 0.2.2 release and the Phase 6
+recommendations). Phase 7 is closed; the current phase is **Phase 9** (plan `docs/phase9/PLAN.md` on `phase-9`).
+
+- **Signing key (8.2):** the owner makes the first-party Ed25519 key offline (`cargo xt plugin keygen` on removable media) and sends only
+  the public key for `brand.toml [plugins] publisher_keys`. Not received yet; until then our own plugins need an admin's key on a server.
+- **Speed (8.3a, 8.3):** the ~35 ms Latin-to-Cyrillic plugin gap and the slowness on Sheets with more than ~15,000 text cells are accepted
+  for v1.
+- **SDK sample plugin (8.4):** to be left out of the APK, a Phase 7 follow-up on `phase-7`.
+- **L1-L17 (8.5):** Phase 7 follow-ups on `phase-7`, merged forward.
+- **After the gate:** phase-6 (`p6-gatefix`: p521 pdfcraft/0928-0929, catalog rows, deckcraft/0191, gridcraft/0196 tests) merged into
+  phase-7 as `8a06d66a` + `9f8bbb10`; full CI on that head green except one shell spec that timed out on the slow disk in the full run
+  and passed 35 of 35 rerun alone; 280 patches = 280 REGISTER rows.
