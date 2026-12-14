@@ -9,15 +9,16 @@ grid (an `Order::Middle` area under the tab row, the grid does not move) and it 
 runs), on Esc, on a press outside it and the tab row (not on a menu it opened), on the same tab again, or when the window is no longer short.
 Below 220 points (the soft keyboard up in landscape) the title bar, the sheet tabs, the status bar and the simple toolbar row step aside as
 well, so the cell being typed in has rows around it. Taller windows are unchanged. The tabs now carry their name as an accessible Button
-(they were painted text with no AccessKit node).
+(they were painted text with no AccessKit node). The sheet_tabs tests use a 240-point window (they had 120, now below the tiny limit that hides the tabs).
 ---
  crates/ui-egui/src/lib.rs            |   1 +
  crates/ui-egui/src/office_overlay.rs |  60 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
  crates/ui-egui/src/office_toolbar.rs |   4 ++++
  crates/ui-egui/src/ribbon.rs         |  83 ++++++++++++++++++++++++++++++++++++++++++++++++----------------------------
  crates/ui-egui/src/tabs.rs           |   6 ++++++
+ crates/ui-egui/tests/sheet_tabs.rs   |   6 +++---
  crates/ui-egui/tests/short_window.rs | 104 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
- 6 files changed, 228 insertions(+), 30 deletions(-)
+ 7 files changed, 231 insertions(+), 33 deletions(-)
 
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
 index 1555ec7d..936f61fd 100644
@@ -374,3 +375,29 @@ index 00000000..270860a7
 +    assert!(count(&full, "Insert") > 0, "the full ribbon keeps its tab row");
 +    assert!(grid_height(&full) >= 80.0, "{}", grid_height(&full));
 +}
+diff --git a/crates/ui-egui/tests/sheet_tabs.rs b/crates/ui-egui/tests/sheet_tabs.rs
+index 7b43cd12..2715fcc6 100644
+--- a/crates/ui-egui/tests/sheet_tabs.rs
++++ b/crates/ui-egui/tests/sheet_tabs.rs
+@@ -15,7 +15,7 @@ fn harness(width: f32, active: usize) -> Harness {
+     }
+     s.execute("sheet.activate", json!({"sheet":active})).unwrap();
+     let mut fonts_ready = false;
+-    let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(vec2(width, 120.0)).build_ui_state(
++    let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(vec2(width, 240.0)).build_ui_state(
+         move |ui, app: &mut SheetApp| {
+             if !fonts_ready {
+                 ui.ctx().set_fonts(gridcraft_ui_egui::theme::font_definitions());
+@@ -131,10 +131,10 @@ fn hidden_sheets_long_names_and_window_resize_keep_active_tab_visible() {
+     h.run_steps(20);
+     assert_visible(&h, name);
+     // Narrow, but still wide enough for the long tab next to the arrows and the All Sheets button.
+-    h.set_size(vec2(560.0, 120.0));
++    h.set_size(vec2(560.0, 240.0));
+     h.run_steps(20);
+     assert_visible(&h, name);
+-    h.set_size(vec2(1000.0, 120.0));
++    h.set_size(vec2(1000.0, 240.0));
+     h.run_steps(20);
+     assert_visible(&h, name);
+     assert_eq!(h.state().session.doc().unwrap().wb.active_sheet, 29);

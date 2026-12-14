@@ -331,7 +331,6 @@ fn a_tall_window_keeps_its_ribbon() {
 /// browser) and the simple toolbar step aside.
 #[test]
 fn a_tiny_window_keeps_its_height_for_the_slide() {
-    use egui_kittest::kittest::Queryable;
     let short = editor(915.0, 412.0, true);
     assert!(count(&short, "Comments") > 0 && count(&short, "Bold") > 0, "a short window keeps its title bar and toolbar");
     let tiny = editor(915.0, 200.0, true);
