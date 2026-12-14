@@ -76,9 +76,12 @@ server's replay `doc_eq`-equal, and the editor's and the server's saved `documen
 
 | Run | Sessions | Diverged | Lost silently | Traced chars typed | Edits / groups / steps | Dropped (with text) | Notices | Rebased steps that did not apply | Capture misses | Wall |
 |---|---|---|---|---|---|---|---|---|---|---|
-| **seed 2026, release, final code (CI `coedit 10000`), models and `document.xml` compared** | **10,000** | **0** | **0** | 2,942,303 | 6.0 M / 5.57 M / 7.65 M | 238,942 (85,672) | 7,040 | 504: join 489, text format 7, text insertion 6 (5 with text, told), split 1, text delete 1 | 0 | 4,413 s (8 threads, CPU shared) |
+| **seed 2026, release, code at `00162ac3` (revisions then in a sorted `Vec`; the final map form behaves the same), models and `document.xml` compared** | **10,000** | **0** | **0** | 2,942,303 | 6.0 M / 5.57 M / 7.65 M | 238,942 (85,672) | 7,040 | 504: join 489, text format 7, text insertion 6 (5 with text, told), split 1, text delete 1 | 0 | 4,413 s (8 threads, CPU shared) |
 | seed 7, debug, 600 sessions | 600 | 0 | 0 | 176,520 | 360 k / 333 k / 457 k | 14,858 (5,359) | 444 | 39: join 30, text delete 4, text format 3, object 1, text insertion 1 (told) | 0 | 194 s |
 | seed 11, debug, 600 sessions | 600 | 0 | 0 | 175,732 | 360 k / 333 k / 458 k | 15,494 (5,906) | 464 | 25: join 25 | 0 | 171 s |
+
+The CI job `coedit` (S0, C1-C14, codec, 200 sessions with `document.xml`) passed on the final code (`ci.sh coedit`, 2026-12-15:
+200 sessions, 0 diverged, 0 lost, 7 joins that no longer apply).
 
 Joins that no longer apply are two paragraphs that are no longer neighbours (a block was inserted between them or one was
 deleted): nothing is lost (spike F26 classification). Before the fixes of F32 the same seed lost text silently in about 0.9 % of
