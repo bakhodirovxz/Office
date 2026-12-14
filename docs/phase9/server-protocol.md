@@ -1,0 +1,95 @@
+# Phase 9: the document server's live channel (WP4, WP5)
+
+What the web client (WP6) talks to. Code: `services/docserver/src/coedit/` (`room.rs` the sequencer and log, `live.rs` the routes,
+`mod.rs` the callbacks and closing, `headless.rs` the engine subprocess). Plan: `PLAN.md` 6.1-6.5, 10. Tests:
+`services/docserver/tests/coedit.rs` and the unit tests in `room.rs`.
+
+The server never looks inside a step: `steps` is the engine layer's payload (`steps.md`, stream A), any JSON value, stored and relayed
+byte for byte. The server only orders, stamps, stores and relays.
+
+## Opening
+
+1. `POST /ds/session` as today. The answer has `"coedit": true` when the server co-edits this file type (Docs only for now, setting
+   `coedit_types`) and the switch is on.
+2. `GET /ds/session/{sid}/document` as today. Two additions: the header **`X-Coedit-Seq`** is the log position the returned bytes
+   already contain. When the key has a live room the bytes are the room's snapshot and the header says which seq it holds (so a second
+   user never gets a private copy from the host, and a reload starts from the newest saved state). Without a room the header is `0`
+   for the provider's own bytes (`versions == 1`) and absent otherwise.
+3. Connect, send `hello` with that seq, apply `welcome.records` (everything after it), then go live.
+
+## Transport
+
+**WebSocket** `GET /ds/session/{sid}/live` (`ws://` on plain http, `wss://` behind TLS; same origin, so the browser's `Origin` check
+passes). The session token is **not** in the URL: the first text frame is
+`{"t":"hello","token":"<session token>","seq":N}` (10 s allowed). Text frames, one JSON object each, at most
+`coedit_max_step_kb` + 4 KiB. The token lasts 15 min: send `{"t":"renew","token":"<renewed token>"}` before it ends or the server sends
+`{"t":"expired"}` and closes. A second connection of the same session replaces the first (`{"t":"replaced"}`).
+
+**Long poll** (use it after two failed upgrades; same messages, bearer header on every request):
+- `POST /ds/session/{sid}/steps` with one client message as the body. `hello` answers `{"ok":true,"client":N,"edit":bool}`; anything
+  else `{"ok":true}`; a refusal is `409 {"ok":false,"reason":...}`.
+- `GET /ds/session/{sid}/steps?since=C` returns `{"msgs":[...],"next":C2,"closed":bool}`: the server messages after cursor `C`
+  (start with 0, then pass the `next` you got; what is before the cursor is dropped). Held up to 25 s when empty. A client that has
+  not asked for 45 s is treated as disconnected.
+
+## Client to server
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `hello` | `token` (WebSocket only), `seq` | join with the document at log position `seq` |
+| `steps` | `base`, `cseq`, `steps` | one user action's steps, based on log position `base`; `cseq` counts the sender's groups from 1 |
+| `presence` | `data` | caret and selection, any JSON; at most about 20 a second (the rest are dropped), relayed, never logged |
+| `renew` | `token` | a fresh session token |
+| `bye` | | leave (the session stays open; the close request ends it) |
+
+`steps` is taken only when `base` equals the head (the sequencer rule). If not, the server answers `reject` with the head; the
+records you lack have been or are being sent: apply them, rebase your unsent groups, send again. A resend of an already taken `cseq` is
+answered with its `ack` (no duplicate in the log). Send groups one at a time and wait for their `ack` or `reject`.
+
+## Server to client
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `welcome` | `protocol`, `room`, `client`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `client` is your slot (stable per session, never reused in a room: the high bits of the ids you allocate); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
+| `remote` | `records` | other users' records, in order |
+| `ack` | `seq`, `cseq` | your group is `seq` in the log (after the sync to disk) |
+| `reject` | `head`, `cseq` | stale base, see above |
+| `refused` | `reason`, `cseq`? | not taken: `read_only`, `protected`, `not_joined`, `rate`, `too_large`, `log_full`, `room_closed`, `storage`, or a step policy's reason; at join: `unsupported`, `not_loaded`, `room_full`, `bad_seq`, `unauthorized` |
+| `joined`, `left` | `peer` / `client` | a user came or went |
+| `presence` | `client`, `data` | someone's caret |
+| `keeper` | `client` | this client uploads the room's recovery copy (below) |
+| `snapshot` | `seq` | the room's snapshot moved to `seq` |
+| `error` | `reason` | a bad message: the server closes the socket (audited) |
+| `closed` | | the room ended (the last editor left): reopen the document |
+
+A record: `{seq, client, cseq, base, user, name, ts, steps}`. `user` and `name` are stamped from the session, `ts` is server time in
+milliseconds; the client's own values for them are never read. Your own records appear in `welcome.records` after a reconnect: match
+them by `(client, cseq)` and treat them as acknowledged.
+
+## Saves (WP5)
+
+All tagged with the seq the sent bytes contain, as `?seq=N`:
+- **Autosave** `POST /ds/session/{sid}/autosave?seq=N`: only the **keeper** sends it (about every 30 s while there is activity). A seq
+  past the room's snapshot becomes the new snapshot (`"snapshot": true` in the answer, `snapshot` message to everyone).
+- **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: taken only when `N` equals the head, else **409 `catch_up`**: apply the
+  tail and send again. Callback status 6 with `users` = you and `actions` `[{type:2}]`.
+- **Close** `POST /ds/session/{sid}/close?seq=N` with the final copy as the body (as today): used as the room's final file when `N` is
+  the head. Not the last editor: the server answers `{"status":null,"callback":"ok"|null}` (the status 1 for the disconnect, when it was
+  sent) and does nothing else. The last editor: after `coedit_grace_s` the server makes the file (this copy, else the snapshot with the log applied by
+  `docs-cli coedit-apply`, else the newest saved copy), sends status 2 or 4 and ends the room; the answer is `callback: "deferred"`.
+- A page killed without a close: the idle close does the same after `close_idle_minutes`.
+
+## Limits and refusals (config keys, `packaging/docserver/README.md`)
+
+`coedit_max_users` per room, `coedit_max_step_kb` per message, `coedit_max_msgs_per_s` per member, `coedit_max_log_mb` per room (the log
+is not compacted in v1: at the limit steps are refused until the document is saved and reopened), `coedit_fsync_ms` and 64 records per
+sync. A view session receives records and presence and sends none. A comment or review session is refused steps until the engine layer
+supplies its `StepPolicy` (`coedit::room::StepPolicy`, `Coedit::set_policy`): the server cannot read step kinds. The protection rule
+(PLAN 10.3) is by the document: `w:documentProtection` with enforcement on makes the first editor the only one who may type.
+
+## Open ends for stream A / WP6
+
+- `docs-cli coedit-apply <base> <steps.jsonl> -o <out>` (one `steps` payload per line, log order) is the command the server runs; if
+  steps.md fixes another shape, change `headless.rs` only.
+- Server stamping of comment and revision `author` and `date` (PLAN 10.2) needs a `StepPolicy` that can read the payload.
+- The keeper's autosave timer, the seq bookkeeping, rebase and the presence throttle (10 Hz) are the client's.

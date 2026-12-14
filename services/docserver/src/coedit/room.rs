@@ -1377,4 +1377,44 @@ mod tests {
         assert_eq!(room.head(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    /// `cargo test -p docserver --lib coedit_measure -- --ignored --nocapture`: ack latency and throughput of one room on this disk (PLAN 16.4 O10).
+    #[test]
+    #[ignore]
+    fn coedit_measure_ack_latency_and_throughput() {
+        for fsync_ms in [1u64, 50] {
+            let d = dir(&format!("measure{fsync_ms}"));
+            let room = make(&d, Limits { max_users: 10, max_msgs_per_s: 1_000_000, max_log_bytes: 1 << 30, fsync_ms, ..lim() });
+            let mut peers: Vec<Peer> = ["a", "b", "c"].iter().map(|s| Peer::join(&room, s, true, 0).unwrap()).collect();
+            for p in &mut peers {
+                p.wait("welcome");
+            }
+            let step = raw(&format!("{{\"t\":\"{}\"}}", "x".repeat(80)));
+            let mut lat = vec![];
+            let t0 = Instant::now();
+            for i in 0..300u64 {
+                let who = ["a", "b", "c"][(i % 3) as usize];
+                let t = Instant::now();
+                // the user types on the head they hold: one group at a time, as the client does
+                room.submit(who, i, i / 3 + 1, step.clone(), 1000 + i).unwrap();
+                peers[(i % 3) as usize].wait("ack");
+                lat.push(t.elapsed().as_secs_f64() * 1000.0);
+                for (j, p) in peers.iter_mut().enumerate() {
+                    if j != (i % 3) as usize {
+                        p.wait("remote");
+                    }
+                }
+            }
+            let total = t0.elapsed().as_secs_f64();
+            lat.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            println!(
+                "fsync_ms {fsync_ms}: 300 groups in {total:.2} s ({:.0}/s), ack latency p50 {:.1} ms p95 {:.1} ms max {:.1} ms",
+                300.0 / total,
+                lat[150],
+                lat[285],
+                lat[299]
+            );
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
 }

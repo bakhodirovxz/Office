@@ -242,7 +242,7 @@ impl Docserver {
         r.is_member(&rec.sid).then_some(r)
     }
 
-    /// Joins the room (creating it for the first session) and sends status 1 for an editor.
+    /// Joins the room (creating it for the first session); the caller announces it (`coedit_announce`).
     pub(crate) fn coedit_join(
         &self,
         rec: &SessionRecord,
@@ -280,15 +280,14 @@ impl Docserver {
             r.dirty_sent |= j.edit; // the join announced it: the editor's first-dirty call has nothing left to say
         });
         self.audit("coedit.join", json!({"session": crate::audit::sid_ref(&rec.sid), "room": room.id, "edit": j.edit, "client": j.slot}));
-        if j.edit {
-            self.callback_room(
-                rec,
-                1,
-                &j.users,
-                vec![json!({"type": 1, "userid": rec.user_id})],
-            );
-        }
         Ok((room, j))
+    }
+
+    /// Status 1 for a join (an editor only). A separate step: the host may answer slowly, and the editor must not wait for it.
+    pub(crate) fn coedit_announce(&self, rec: &SessionRecord, j: &Joined) {
+        if j.edit {
+            self.callback_room(rec, 1, &j.users, vec![json!({"type": 1, "userid": rec.user_id})]);
+        }
     }
 
     /// The connection of `sid` ended. Status 1 tells the provider who is left, when somebody is.

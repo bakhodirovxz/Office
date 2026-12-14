@@ -146,7 +146,12 @@ async fn ws_conn(ds: Arc<Docserver>, cl: Client, sid: String, mut sock: WebSocke
         exp,
     );
     let room = match blk(move || d.coedit_join(&r2, seq, o2, false, e2)).await {
-        Ok(Ok((room, _))) => room,
+        Ok(Ok((room, j))) => {
+            // the host's answer is not waited for: the welcome is already queued
+            let (d, r2) = (ds.clone(), rec.clone());
+            tokio::spawn(blk(move || d.coedit_announce(&r2, &j)));
+            room
+        }
         Ok(Err(why)) => return say(&mut sock, "refused", why).await,
         Err(_) => return,
     };
@@ -232,7 +237,9 @@ pub(crate) async fn poll_post(
             .await
         {
             Ok(Ok((_, j))) => {
-                axum::Json(json!({"ok": true, "client": j.slot, "edit": j.edit})).into_response()
+                let (d, r2, edit, slot) = (ds.clone(), rec.clone(), j.edit, j.slot);
+                tokio::spawn(blk(move || d.coedit_announce(&r2, &j)));
+                axum::Json(json!({"ok": true, "client": slot, "edit": edit})).into_response()
             }
             Ok(Err(why)) => refused(why),
             Err(e) => e.into_response(),
