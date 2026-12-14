@@ -2551,6 +2551,19 @@ installer stays the path for replacing a running ONLYOFFICE container.
   Phase 8 continuous with the loss-rate trend reported with the plan. **No spike or product code yet.**
 - **Owner "Go" 2026-12-14 on the plan, every recommendation (P9-O1..O11, `PLAN.md` §16.4):** spike WP0-WP1 started (`spikes/p9-coedit`,
   Docs only, throwaway); the implementation needs a second go after the spike report.
+- **WP0 done 2026-12-14:** `docs/phase5/gate-security.md` no longer says co-editors of one key see live edits (F15; re-checked in WP12).
+  `phase-7` had not moved (already merged at 364028fd).
+- **WP1 spike done 2026-12-14, report `docs/phase9/spike-report.md`: the decision rule (PLAN 4.5) chooses B, server-ordered steps
+  with rebase.** A (yrs 0.28.2) is out on M7 (Docs wasm delta 346.7 KiB > 256 KiB) and M9 (`cargo deny` red: `smallstr`
+  unmaintained, RUSTSEC-2026-0215, via yrs). MEASURED (synthetic fixtures only; this PC, CPU shared with other runs):
+  M1 10,000 simulated sessions (3 editors x 200 edits, one offline 5 minutes) B 0 of 10,000 diverged, A 0 of 10,000; 3 real-time
+  10-minute WebSocket runs each, done twice (before and after two B defects the 10,000-session classification found and that are
+  fixed, report F26): all converged (models and `document.xml`). M2 conflict suite B 13/14, A 5/14 (C13 fails for both: revisions
+  are addressed by index, the stable ids of PLAN 5.4 are required; A loses 15-51 % of an offline typist's characters silently, C14). M4 on the 108-page file in Chromium: B capture p95
+  0.26 ms, remote keystroke p95 0.11-0.25 ms; A 0.48 / 1.29 ms (thresholds 5 / 10 ms). M5 B +2.8 % of the model, A +200 %.
+  M7 B +221.2 KiB brotli (projection was 40-80 KB: the step codec's serde code; a budget raise is needed). M8 0 carried lines for
+  both in the spike. S0 capture: 1,575 of 1,575 changing command runs reproduced exactly (159 of 207 command ids exercised).
+  Estimate Docs scope 55.5 -> 56.5 stream-days (41.5-85). Owner: implementation go for B (P9-O12), the Docs budget raise (P9-O13).
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.

@@ -1,6 +1,8 @@
 # Phase 9 (Real-time co-editing): execution plan
 
 > **Owner decisions and requirements in force**
+> - **Spike done 2026-12-14 (`docs/phase9/spike-report.md`): the decision rule (§4.5) chooses B**, server-ordered steps with rebase;
+>   A (yrs) is out on M7 and M9. The implementation go (WP2 onward) is asked there (P9-O12, P9-O13).
 > - **Owner "Go" 2026-12-14 on this plan: every recommendation of §16.4 (P9-O1..O11).** The spike (WP0-WP1) starts now; the
 >   implementation (WP2 onward) needs a second go after the spike report (P9-O1). Docs only for the gate (O2), co-editing only through
 >   the document server (O3), strict runs as fast with a warning (O4), no co-editing on protected documents (O5), an unmergeable edit is
