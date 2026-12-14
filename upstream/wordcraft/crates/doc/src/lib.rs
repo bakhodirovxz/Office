@@ -24,6 +24,7 @@ pub mod eq;
 pub mod fields;
 pub mod freeform;
 pub mod graphic;
+pub mod ids;
 pub mod legacy_form;
 pub mod line_dash;
 pub mod link;
@@ -77,6 +78,11 @@ pub type Result<T> = std::result::Result<T, DocError>;
 /// largest id in use, so ids keep growing; once that would pass `u32::MAX` (a file can use any id),
 /// the lowest one `used` (every id in use) doesn't hold. `None` when every id from `min` up is taken.
 pub fn free_id(largest: Option<u32>, used: impl Iterator<Item = u32>, min: u32) -> Option<u32> {
+    // office overlay (wordcraft/0170): in a co-editing room, from the member's own range.
+    let space = ids::space();
+    if space != 0 {
+        return ids::free_in(space, used, min);
+    }
     let Some(largest) = largest else { return Some(min) };
     if let Some(next) = largest.checked_add(1) {
         return Some(next.max(min));
@@ -1335,11 +1341,13 @@ impl Document {
             return k.clone();
         }
         let n = self.media.len() + 1;
-        let mut key = format!("image{n}.{ext}");
+        // office overlay (wordcraft/0170): a co-editing room member's names never meet another member's.
+        let pre = ids::key_prefix();
+        let mut key = format!("{pre}image{n}.{ext}");
         let mut i = n;
         while self.media.contains_key(&key) {
             i += 1;
-            key = format!("image{i}.{ext}");
+            key = format!("{pre}image{i}.{ext}");
         }
         self.media.insert(key.clone(), Arc::new(bytes));
         key
