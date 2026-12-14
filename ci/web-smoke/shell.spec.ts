@@ -307,6 +307,40 @@ test('Docs round trip: open a file from the shell, save it, find it in Recent, r
   expect(w.problems).toEqual([]);
 });
 
+// phase 6 follow-ups (2026-12-10): Home keeps a way back to an editor holding unsaved work (narrow.md section 6 item 4), and the question that
+// opening another file over it asks names that document (F12).
+test('Docs: unsaved work shows as a "Continue editing" card on Home, and opening another file asks about it by name', async ({ page }) => {
+  test.skip(!have('docs'), 'docs-web is not built');
+  await page.addInitScript(() => {
+    (window as any).__msgs = [];
+    addEventListener('message', (e) => (window as any).__msgs.push(e.data?.type + (e.data?.type === 'wordcraft:dirty' ? ':' + e.data.dirty : '')));
+  });
+  await page.goto(base + '/');
+  await page.setInputFiles('#file', DOCX);
+  const name = path.basename(DOCX);
+  await editorUp(page, '/docs/');
+  await expect.poll(() => page.evaluate(() => (window as any).__msgs), { timeout: 60_000 }).toContain('wordcraft:opened');
+  await page.frameLocator('iframe[src^="/docs/"]').locator('canvas').click({ position: { x: 300, y: 300 } });
+  await page.keyboard.type('unsaved');
+  await expect.poll(async () => ((await page.evaluate(() => (window as any).__msgs)) as string[]).filter((m) => m.startsWith('wordcraft:dirty')).at(-1), { timeout: 60_000 }).toBe('wordcraft:dirty:true');
+  await page.click('#back');
+  const card = page.locator('#cards li.resume');
+  await expect(card).toHaveCount(1);
+  await expect(card.locator('.name')).toHaveText(`${name} (${txt('en', 'home.unsaved')})`);
+  // the card goes back to the same editor, no question
+  let asked = '';
+  page.on('dialog', (d) => { asked = d.message(); void d.dismiss(); });
+  await card.locator('button').click();
+  await expect(page.locator('#editor')).toBeVisible();
+  await expect(page.locator('#ed-title')).toHaveText(name);
+  expect(asked).toBe('');
+  await page.click('#back');
+  // New over the unsaved work: the question names the document
+  await page.locator('#cards li:not(.resume)').first().locator('button').click();
+  await expect.poll(() => asked).toContain(name);
+  await expect(page.locator('#cards li.resume')).toHaveCount(1);
+});
+
 test('Slides round trip: open a pptx from the shell, edit it, save it, find it in Recent, reopen it', async ({ page }) => {
   test.skip(!have('slides'), 'slides-web is not built');
   const w = watch(page);

@@ -14,6 +14,9 @@ pub fn slide_of(cur: usize, n: usize) -> String {
 }
 
 pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
+    if crate::office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     // A narrow window (a phone in the desktop UI, deckcraft/0190): a touch-sized bar that drops the language,
     // the slider and the text buttons, as Word does, so nothing overlaps.
@@ -150,10 +153,15 @@ pub fn notes_pane(app: &mut SlideApp, ui: &mut Ui) {
         }
     }
     let notes = app.session.active().and_then(|st| st.current_slide()).map(|s| s.notes.clone()).unwrap_or_default();
+    // deckcraft/0191 (F13): a short window (a phone in landscape) gives the notes a quarter of its height at most, none with the keyboard up.
+    let room = if crate::office_overlay::short(ui.ctx()) { (ui.ctx().content_rect().height() / 4.0).max(36.0) } else { 400.0 };
+    if crate::office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     egui::Panel::bottom("notes")
         .resizable(true)
-        .default_size(app.ui.notes_height)
-        .size_range(36.0..=400.0)
+        .default_size(app.ui.notes_height.min(room))
+        .size_range(36.0..=room)
         .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(8, 6)))
         .show(ui, |ui| {
             app.ui.notes_height = ui.available_height() + 12.0;

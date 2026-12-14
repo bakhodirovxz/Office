@@ -611,6 +611,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         }
         return;
     }
+    // gridcraft/0196 (F13): a phone in landscape with the soft keyboard up keeps its few rows for the grid; the row is back with the keyboard down.
+    if office_overlay::tiny(ui.ctx()) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     let st = app.session.active().and_then(|d| Some(d.wb.styles.get(d.wb.active()?.style_id(d.selection.active)).clone())).unwrap_or_default();
     egui::Panel::top("ribbon")

@@ -1,6 +1,14 @@
 # Office suite on the Craft engines — agent working rules
 
-**Current phase: Phase 7 (Plugins)** (branch `phase-7`, worktree `E:/office-wt/phase-7`, plan docs/phase7/PLAN.md; started early 2026-11-03).
+**Current phase: Phase 9 (Real-time co-editing)**, from the Phase 7 gate (owner "Go" 2026-12-12). Plan docs/phase9/PLAN.md on branch
+`phase-9` (from `phase-7`). **Owner "Go" 2026-12-14 on the plan, every recommendation P9-O1..O11 (PLAN §16.4):** spike done
+(B, server-ordered steps with rebase, chosen by the rule). **Implementation go 2026-12-14 (P9-O12), WP2-WP12, Docs only; P9-O13:
+the co-edit code is a separate lazily loaded module, the Docs wasm budget is not raised.** Docs only for the gate,
+co-editing only through the document server (local mode and the APK stay single-user), no co-editing on protected documents,
+plain `ws://` allowed. Phase 8 (fidelity) runs continuously.
+**Phase 7 gate passed 2026-12-12** (owner "Go", all recommendations of docs/phase7/gate-review.md: first-party signing key to be
+made by the owner and kept offline, the ~35 ms translit gap and large-Sheets slowness accepted for v1, the SDK sample plugin out
+of the APK, the 17 Low findings after the gate). Phase 7 fixes and follow-ups still go on `phase-7` and are merged forward.
 **Phase 6 gate passed 2026-12-09** (owner "Go"; close-out docs/phase6/gate-review.md §9; Docs scope, WP14 still open until the phone).
 Phase 6 fixes and follow-ups still go on `phase-6` and are merged forward, never the other way.
 **Phase 5 gate passed 2026-11-27** (owner "Go"; close-out docs/phase5/gate-review.md §10). Phase 5 fixes, if any, still go on
