@@ -328,8 +328,15 @@ fn map_join(x: &Step, xp: P, op: &P, at: usize) -> Vec<Step> {
         return vec![x.clone()]; // inside a table at i or before: unaffected (a paragraph has no children)
     }
     if j == i {
-        // The same join twice is one join.
-        return if matches!(x, Step::Join { .. }) { vec![] } else { vec![x.clone()] };
+        return match x {
+            // The same join twice is one join.
+            Step::Join { .. } => vec![],
+            // Deleting the paragraph another user joined the next one into deletes only what was this paragraph: the text
+            // joined to it was never in the deleted range (a whole-block delete here lost it silently, 10,000-session fuzz).
+            Step::BlockDel { s, p } if at > 0 => vec![Step::TextDel { s: *s, p: p.clone(), from: 0, to: at }],
+            Step::BlockDel { .. } => vec![],
+            _ => vec![x.clone()],
+        };
     }
     if j != i + 1 {
         return vec![x.clone()];
@@ -496,6 +503,8 @@ enum Rel {
     JoinOfSplit,
     /// a join that pulls an inserted paragraph into the one before it
     JoinInto,
+    /// a whole-paragraph delete of the tail an earlier pending split made
+    SplitHalf(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -544,6 +553,15 @@ fn created(x: &Step, p: &Step) -> (Vec<(Step, Rel, Option<Step>)>, Vec<Step>) {
     let one = |rel: Rel, probe: Option<Step>| (vec![(x.clone(), rel, probe)], Vec::new());
     match p {
         Step::Split { .. } if xp == pp && matches!(x, Step::Join { .. }) => one(Rel::JoinOfSplit, None),
+        Step::Split { .. }
+            if matches!(x, Step::BlockDel { .. })
+                && xp.len() == pp.len()
+                && xp[..xp.len() - 1] == pp[..pp.len() - 1]
+                && xp[xp.len() - 1] == pp[pp.len() - 1] + 1 =>
+        {
+            // only the tail: no one else has seen it, so nothing of theirs can be in it (the head is mapped like any paragraph)
+            one(Rel::SplitHalf(1), None)
+        }
         Step::BlockIns { .. }
             if matches!(x, Step::Join { .. })
                 && xp.len() == pp.len()
@@ -721,6 +739,14 @@ fn restore(x: &Step, rel: &Rel, q: &[Step], orig: &Step) -> Vec<Step> {
                 return vec![];
             };
             vec![set_point(&with_path(x, p.clone()), *off)]
+        }
+        Rel::SplitHalf(h) => {
+            let Some(Step::Split { p, .. }) = q.iter().find(|s| matches!(s, Step::Split { .. })) else { return vec![] };
+            let mut np = p.clone();
+            if let Some(l) = np.last_mut() {
+                *l += h;
+            }
+            vec![with_path(x, np)]
         }
         Rel::JoinInto => {
             let Some(Step::BlockIns { p, .. }) = q.iter().find(|s| matches!(s, Step::BlockIns { .. })) else {

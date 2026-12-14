@@ -668,6 +668,10 @@ pub fn simulate(base: &Document, cfg: &Cfg, check_xml: bool) -> (Res, Vec<Docume
                 let before = chars(&sess[c].doc);
                 let kind = eds[c].act(&mut sess[c]);
                 *res.kinds.entry(kind).or_default() += 1;
+                if std::env::var("COEDIT_TRACE_ACTS").is_ok() {
+                    let st = room::room(&mut sess[c]).map(|r| r.client.pending_state().last().copied()).unwrap_or_default();
+                    eprintln!("t={now} client {c} {kind} up={} last pending {st:?}", up[c]);
+                }
                 let after = chars(&sess[c].doc);
                 typed.extend(after.difference(&before));
                 seen_deleted.extend(before.difference(&after));
@@ -786,6 +790,27 @@ pub fn simulate(base: &Document, cfg: &Cfg, check_xml: bool) -> (Res, Vec<Docume
     let told_set: BTreeSet<char> = told_text.chars().filter(|c| tracked(*c)).collect();
     res.typed = typed.len() as u64;
     res.lost_silently = typed.iter().filter(|c| !present.contains(c) && !seen_deleted.contains(c) && !told_set.contains(c)).copied().collect();
+    if std::env::var("COEDIT_TRACE").is_ok()
+        && let Some(lost) = res.lost_silently.first()
+    {
+        // which logged group removed the first lost character, and what it was
+        let mut d = base.clone();
+        let mut had = false;
+        for (k, e) in hub.seq.log.iter().enumerate() {
+            let steps = docs_coedit::decode(&e.payload).expect("payload");
+            docs_coedit::apply_group(&mut d, &steps);
+            let has = chars(&d).contains(lost);
+            if had && !has {
+                eprintln!("{lost:?} removed by log entry {} (client {}, cseq {}): {}", k + 1, e.client, e.cseq, String::from_utf8_lossy(&e.payload).chars().take(1500).collect::<String>());
+                let prev = &hub.seq.log[k.saturating_sub(3)..k];
+                for p in prev {
+                    eprintln!("   before: client {} {}", p.client, String::from_utf8_lossy(&p.payload).chars().take(400).collect::<String>());
+                }
+                break;
+            }
+            had = has;
+        }
+    }
     res.detail = detail;
     (res, docs)
 }
