@@ -403,12 +403,18 @@ impl Revisions {
     pub fn new() -> Self {
         Revisions::default()
     }
+    #[inline]
     fn at(&self, id: usize) -> Option<usize> {
-        // ids are their positions in every document outside a co-editing room
+        // ids are their positions in every document outside a co-editing room: only a room's ids need the search
         match self.0.get(id) {
             Some((k, _)) if *k as usize == id => Some(id),
-            _ => u32::try_from(id).ok().and_then(|id| self.0.binary_search_by_key(&id, |(k, _)| *k).ok()),
+            _ => self.find(id),
         }
+    }
+    #[cold]
+    #[inline(never)]
+    fn find(&self, id: usize) -> Option<usize> {
+        u32::try_from(id).ok().and_then(|id| self.0.binary_search_by_key(&id, |(k, _)| *k).ok())
     }
     pub fn get(&self, id: usize) -> Option<&Revision> {
         self.at(id).map(|i| &self.0[i].1)
