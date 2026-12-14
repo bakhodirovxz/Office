@@ -147,6 +147,18 @@ pub struct Received {
     pub via: Via,
 }
 
+/// Every callback that passed the token checks, whatever its status: what the document server told the host, in order (Phase 9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Callback {
+    pub kind: Kind,
+    pub id: u64,
+    pub status: u64,
+    pub key: String,
+    pub users: Vec<String>,
+    /// `actions` as `(type, userid)`
+    pub actions: Vec<(u64, String)>,
+}
+
 /// A callback that was refused or whose download failed, with the reason (never a URL query or a token).
 #[derive(Clone, Debug)]
 pub struct Rejected {
@@ -167,6 +179,7 @@ struct Inner {
     recs: HashMap<(Kind, u64), Rec>,
     objects: HashMap<String, Vec<u8>>,
     received: Vec<Received>,
+    callbacks: Vec<Callback>,
     rejected: Vec<Rejected>,
     cb_secret_override: Option<String>,
 }
@@ -286,6 +299,10 @@ impl FakeHrm {
     }
     pub fn received(&self) -> Vec<Received> {
         self.shared.inner().received.clone()
+    }
+    /// Every verified callback in the order it came (status 1, 2, 4, 6 alike).
+    pub fn callbacks(&self) -> Vec<Callback> {
+        self.shared.inner().callbacks.clone()
     }
     pub fn rejected(&self) -> Vec<Rejected> {
         self.shared.inner().rejected.clone()
@@ -540,6 +557,38 @@ async fn save_callback(
 
     // only 2 and 6 act; everything else is {"error":0} [S:284-285]
     let status = body.get("status").and_then(Value::as_u64).unwrap_or(0);
+    let strs = |k: &str| -> Vec<String> {
+        body.get(k)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    st.inner().callbacks.push(Callback {
+        kind,
+        id: pk,
+        status,
+        key: skey.clone(),
+        users: strs("users"),
+        actions: body
+            .get("actions")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| {
+                        Some((
+                            x.get("type")?.as_u64()?,
+                            x.get("userid")?.as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    });
     if status != 2 && status != 6 {
         return Json(json!({"error": 0})).into_response();
     }

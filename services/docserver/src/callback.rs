@@ -83,6 +83,18 @@ impl Docserver {
 
     /// One callback to the provider of `rec`. `ver` is the version the file URL points at (status 2 and 6).
     pub fn send_callback(&self, rec: &SessionRecord, status: u8, ver: Option<&VersionRec>) -> Cb {
+        self.send_callback_ex(rec, status, ver, None)
+    }
+
+    /// `send_callback` with the users and `actions` of a co-editing room (PLAN phase 9, 6.5): `users` are the editors connected, `actions`
+    /// what caused the callback (`type` 1 connected, 0 disconnected, 2 forcesave).
+    pub fn send_callback_ex(
+        &self,
+        rec: &SessionRecord,
+        status: u8,
+        ver: Option<&VersionRec>,
+        room: Option<(&[String], Vec<Value>)>,
+    ) -> Cb {
         let Some(p) = self.provider(&rec.provider) else {
             return Cb::Failed;
         };
@@ -103,6 +115,10 @@ impl Docserver {
         };
         let t = now();
         let mut body = json!({"key": rec.key, "status": status, "users": [rec.user_id]});
+        if let Some((users, actions)) = room {
+            body["users"] = json!(users);
+            body["actions"] = json!(actions);
+        }
         if let Some(v) = ver {
             let Some(base) = &self.internal_url else {
                 eprintln!(
@@ -152,7 +168,19 @@ impl Docserver {
 
     /// Status 6 for the version just saved. Acknowledged on `{"error":0}`.
     pub fn callback_saved(&self, rec: &SessionRecord, v: &VersionRec) -> Cb {
-        let r = self.send_callback(rec, 6, Some(v));
+        // in a room the requester is the one user, and the action says it was a save (PLAN phase 9, 6.5)
+        let room = rec.room.as_ref().map(|_| {
+            (
+                [rec.user_id.clone()],
+                vec![json!({"type": 2, "userid": rec.user_id})],
+            )
+        });
+        let r = self.send_callback_ex(
+            rec,
+            6,
+            Some(v),
+            room.as_ref().map(|(u, a)| (&u[..], a.clone())),
+        );
         if r == Cb::Ok {
             self.mark_acked(&rec.sid, v.n);
         }
@@ -282,13 +310,18 @@ impl Docserver {
 
     /// Closes every edit session idle for `close_idle_s` (`close_if_idle`: its recovery copy becomes the last version) and sends its
     /// callback, as a close from the page would. Returns how many it closed.
-    pub fn close_idle(&self, at: u64) -> usize {
+    pub fn close_idle(self: &Arc<Self>, at: u64) -> usize {
         let Ok(dir) = std::fs::read_dir(self.data_dir.join("sessions")) else {
             return 0;
         };
         let mut n = 0;
         for e in dir.flatten() {
             let sid = e.file_name().to_string_lossy().into_owned();
+            // a session of a co-editing room: the room decides who reports (Phase 9)
+            if self.coedit_idle(&sid, at) {
+                n += 1;
+                continue;
+            }
             let Some(c) = self.close_if_idle(&sid, at) else {
                 continue;
             };
@@ -311,6 +344,7 @@ impl Docserver {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(15));
                 ds.close_idle(now());
+                ds.coedit_reap(now());
                 ds.retry_due(now());
             }
         });

@@ -2566,6 +2566,18 @@ installer stays the path for replacing a running ONLYOFFICE container.
   Estimate Docs scope 55.5 -> 56.5 stream-days (41.5-85). Owner: implementation go for B (P9-O12), the Docs budget raise (P9-O13).
 - **Owner "Go" 2026-12-14 on the implementation with B (P9-O12); P9-O13 = (a), a separate lazily loaded co-edit module, the Docs
   wasm budget unchanged (+~2 d in WP6): estimate 58.5 stream-days likely.** WP2-WP12 started.
+- **WP4 + WP5 (document server) done on branch `p9-server`, 2026-12-14** (`services/docserver/src/coedit/`, protocol in
+  `docs/phase9/server-protocol.md`): rooms keyed by (provider, `document.key`), WebSocket live channel with a long-poll fallback,
+  a sequencer (a group is taken only on the current head, the client rebases), an append-only step log (length-prefixed records,
+  fsync batched 50 ms or 64, an ack only after the sync, sealed per record under `encrypt_at_rest`, a torn tail cut at restart),
+  presence relay, per-room limits, protected documents (first editor types, later ones view), server-stamped user and time, keeper
+  election. Callbacks of a room: status 1 per connect and disconnect with `users` and `actions`, 2 after the last editor (+grace; the
+  final file is the last editor's whole copy, else the snapshot with the log applied by `docs-cli coedit-apply`, else the newest
+  saved copy), 6 with `actions` type 2 and a seq-tagged copy (409 `catch_up` when behind). Config `DOCSERVER_COEDIT=on|off` and limits
+  through the entrypoint. The production listener (`convert-api/src/tls.rs`) now serves connections `.with_upgrades()` (without it no
+  WebSocket could pass). **Not done:** the Docker rehearsal with two users (the Docker daemon was not running on this PC, and it needs
+  the WP6 web client for two browsers); comment and review step policies (need stream A's step kinds); `docs-cli coedit-apply` is
+  stream A's (a test double stands in).
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.

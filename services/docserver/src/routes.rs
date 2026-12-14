@@ -191,6 +191,7 @@ mod tests {
             min_free_mb: 0,
             max_versions: 500,
             allow_opaque_origin: false,
+            coedit: Default::default(),
             providers: vec![Provider {
                 name: "p".into(),
                 issuer: "i".into(),
