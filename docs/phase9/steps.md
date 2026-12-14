@@ -59,7 +59,7 @@ Every step is externally tagged: `{"<kind>": {fields}}`. Field names are camelCa
 | `revSet` | `id rev?` | a tracked-change revision record (kind, author, date); `null` = removed. Revision ids are stable (patch wordcraft/0172) |
 | `absSet` / `numSet` | `id at def?` / `id at num?` | one list definition (`numbering.abstracts` / `numbering.nums`) by id; `at` = its index for an insert |
 | `styleSet` | `id at style?` | one style by its id (`"Heading1"`); `at` = its index for an insert |
-| `docSet` | `key value` | a whole document-level field as JSON text: `lastSection`, `styles` (defaults changed), `settings`, `core`, `sources`, `customProps`, `footnoteSeparators`, `endnoteSeparators`, `glossary` |
+| `docSet` | `key value` | a whole document-level field as JSON text: `lastSection`, `styles` (defaults changed), `settings`, `core`, `sources`, `customProps`, `footnoteSeparators`, `endnoteSeparators`, `glossary`; the coarse fallback also sends `numbering` and `revisions` (as `[[id, record], ...]`) whole |
 | `mediaSet` | `pass key b64?` | media bytes by key, base64 (`pass: true` = the passthrough map); `null` = removed |
 | `notice` | `text` | no model effect: this group removes text another user typed concurrently; every editor that applies it shows the text (owner O6) |
 
@@ -109,8 +109,9 @@ reply. Past 1023 members the server refuses further editors of that room (view-o
 
 - The room's **base** is the document as `docs_coedit::base_from_bytes(name, bytes)` reads it (the engine's `io::open_bytes` with
   the default region). Every replica, the server's headless apply included, starts from the same bytes read by this function.
-- A **snapshot** for joiners or log compaction is the model's JSON (`docs_coedit::snapshot`, lossless: `Document` serde,
-  `PartialEq`-equal after a round trip), tagged with the seq it contains. **Never use a .docx as a co-editing base mid-session**: a
+- A **snapshot** for joiners or log compaction is `{"v":1,"doc":<the model's JSON>,"revIds":[...]}` (`docs_coedit::snapshot`,
+  lossless: `PartialEq`-equal after a round trip; the model saves tracked-change revisions as a list, their stable ids travel
+  in `revIds`), tagged with the seq it contains. **Never use a .docx as a co-editing base mid-session**: a
   .docx round trip normalises the model, and steps addressed to the editors' model could then land elsewhere on the joiner.
   .docx bytes are only an output (saves, forcesave, the callback `url`).
 - A snapshot is produced by a client (WP6: from its confirmed model) or by the headless apply (`--model-out`).

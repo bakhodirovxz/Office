@@ -31,14 +31,44 @@ pub use step::{Step, decode, encode};
 
 use wordcraft_doc::Document;
 
-/// A snapshot of the model for joiners and log compaction (`steps.md` section 4): its JSON, lossless.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapOut<'a> {
+    v: u32,
+    doc: &'a Document,
+    rev_ids: Vec<u32>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapIn {
+    v: u32,
+    doc: Document,
+    #[serde(default)]
+    rev_ids: Vec<u32>,
+}
+
+/// A snapshot of the model for joiners and log compaction (`steps.md` section 4), lossless: `{"v":1,"doc":<the model's
+/// JSON>,"revIds":[...]}` (the model saves its revisions as a list; their stable ids travel beside it).
 pub fn snapshot(d: &Document) -> Vec<u8> {
-    serde_json::to_vec(d).unwrap_or_default()
+    serde_json::to_vec(&SnapOut { v: step::VERSION, doc: d, rev_ids: d.revisions.ids().map(|(k, _)| k).collect() }).unwrap_or_default()
 }
 
 /// Read a [`snapshot`].
 pub fn from_snapshot(bytes: &[u8]) -> Result<Document, String> {
-    serde_json::from_slice(bytes).map_err(|e| format!("snapshot: {e}"))
+    let s: SnapIn = serde_json::from_slice(bytes).map_err(|e| format!("snapshot: {e}"))?;
+    if s.v != step::VERSION {
+        return Err(format!("snapshot: version {}", s.v));
+    }
+    let mut doc = s.doc;
+    if s.rev_ids.len() == doc.revisions.len() {
+        let revs: Vec<wordcraft_doc::Revision> = doc.revisions.iter().cloned().collect();
+        doc.revisions.clear();
+        for (id, r) in s.rev_ids.into_iter().zip(revs) {
+            doc.revisions.insert(id, r);
+        }
+    }
+    Ok(doc)
 }
 
 /// The room's base from the original file's bytes (`steps.md` section 4): the engine's reader with the default region, the

@@ -33,7 +33,8 @@ pub fn doc_field(d: &Document, key: &str) -> String {
         "lastSection" => serde_json::to_string(&d.last_section),
         "styles" => serde_json::to_string(&d.styles),
         "numbering" => serde_json::to_string(&d.numbering),
-        "revisions" => serde_json::to_string(&d.revisions),
+        // with their stable ids: [[id, record], ...] (the model's own form is the list alone)
+        "revisions" => serde_json::to_string(&d.revisions.ids().collect::<Vec<_>>()),
         "settings" => serde_json::to_string(&d.settings),
         "core" => serde_json::to_string(&d.core),
         "sources" => serde_json::to_string(&d.sources),
@@ -69,7 +70,13 @@ fn set_doc_field(d: &mut Document, key: &str, v: &str) -> R<()> {
         "lastSection" => d.last_section = de(v)?,
         "styles" => d.styles = de(v)?,
         "numbering" => d.numbering = de(v)?,
-        "revisions" => d.revisions = de(v)?,
+        "revisions" => {
+            let v: Vec<(u32, wordcraft_doc::Revision)> = de(v)?;
+            d.revisions.clear();
+            for (id, r) in v {
+                d.revisions.insert(id, r);
+            }
+        }
         "settings" => d.settings = de(v)?,
         "core" => d.core = de(v)?,
         "sources" => d.sources = de(v)?,

@@ -90,3 +90,20 @@ fn any_document_becomes_any_other_exactly() {
         }
     }
 }
+
+/// A room's revisions keep their stable ids through a snapshot and through a whole-field `docSet` (the model's own JSON saves
+/// them as a list).
+#[test]
+fn snapshots_and_doc_sets_keep_revision_ids() {
+    let mut d = common::text_doc();
+    let a = wordcraft_doc::ids::with_space(3, || d.revisions.push(wordcraft_doc::Revision::new(wordcraft_doc::RevisionKind::Insert, "Ana", "")));
+    let b = wordcraft_doc::ids::with_space(5, || d.revisions.push(wordcraft_doc::Revision::new(wordcraft_doc::RevisionKind::Delete, "Ben", "")));
+    let back = docs_coedit::from_snapshot(&docs_coedit::snapshot(&d)).expect("snapshot");
+    assert!(docs_coedit::capture::doc_eq(&back, &d));
+    assert_eq!(back.revisions.get(b as usize).map(|r| r.author.as_str()), Some("Ben"));
+    let mut e = common::text_doc();
+    let set = Step::DocSet { key: "revisions".into(), value: docs_coedit::apply::doc_field(&d, "revisions") };
+    docs_coedit::apply(&mut e, &set).expect("docSet");
+    assert_eq!(e.revisions.get(a as usize).map(|r| r.author.as_str()), Some("Ana"));
+    assert_eq!(e.revisions, d.revisions);
+}
