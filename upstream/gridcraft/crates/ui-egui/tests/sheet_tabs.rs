@@ -15,7 +15,7 @@ fn harness(width: f32, active: usize) -> Harness {
     }
     s.execute("sheet.activate", json!({"sheet":active})).unwrap();
     let mut fonts_ready = false;
-    let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(vec2(width, 120.0)).build_ui_state(
+    let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(vec2(width, 240.0)).build_ui_state(
         move |ui, app: &mut SheetApp| {
             if !fonts_ready {
                 ui.ctx().set_fonts(gridcraft_ui_egui::theme::font_definitions());
@@ -131,10 +131,10 @@ fn hidden_sheets_long_names_and_window_resize_keep_active_tab_visible() {
     h.run_steps(20);
     assert_visible(&h, name);
     // Narrow, but still wide enough for the long tab next to the arrows and the All Sheets button.
-    h.set_size(vec2(560.0, 120.0));
+    h.set_size(vec2(560.0, 240.0));
     h.run_steps(20);
     assert_visible(&h, name);
-    h.set_size(vec2(1000.0, 120.0));
+    h.set_size(vec2(1000.0, 240.0));
     h.run_steps(20);
     assert_visible(&h, name);
     assert_eq!(h.state().session.doc().unwrap().wb.active_sheet, 29);
