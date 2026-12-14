@@ -117,7 +117,7 @@ fn main() {
                     .flat_map(|r| (0..3).map(move |c| (r, c)))
                     .map(|(r, c)| {
                         let (x, y) = (72.0 + 100.0 * f64::from(c), 100.0 + 30.0 * f64::from(r));
-                        serde_json::json!({"rect": [x, y, x + 80.0, y + 14.0], "text": "cell"})
+                        serde_json::json!({"rect": [x, y, x + 80.0, y + 14.0], "size": 12.0, "text": "cell"})
                     })
                     .collect();
                 println!("{}", serde_json::json!({"doc": 1}));

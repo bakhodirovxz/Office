@@ -317,13 +317,16 @@ fn letters_missing(pdf: usize, docx: usize) -> Option<usize> {
 }
 
 /// The native export wrote the Word-made table of `p2d_widths` as paragraphs and kept every letter, so the letter count said
-/// nothing. A page of the PDF that is laid out as a grid (at least `GRID_ROWS` rows with `GRID_COLS` columns side by side, each
-/// column a left edge shared by `GRID_ROWS` blocks) must come back with a `w:tbl`: the grids of the first `GRID_PAGES` pages are
-/// counted against the docx's tables.
+/// nothing; a positioned page (text over a stamp) has no tables at all. A page of the PDF that is laid out as a grid (at least
+/// `GRID_ROWS` rows with `GRID_COLS` columns side by side, each column a left edge shared by `GRID_ROWS` cell-sized blocks, the
+/// engine's own rule for a table) must come back with a `w:tbl`: the grids of the first `GRID_PAGES` pages are counted against
+/// the docx's tables.
 const GRID_PAGES: u32 = 20;
 const GRID_ROWS: usize = 3;
-const GRID_COLS: usize = 3;
+const GRID_COLS: usize = 2;
 const GRID_EDGE_TOL: f64 = 4.0;
+/// A block taller than this many times its font size is body text, not a cell.
+const CELL_LINES: f64 = 5.0;
 
 /// Pages (each a list of block boxes `[x0, top, x1, bottom]`, y down) laid out as a grid.
 fn grid_pages(pages: &[Vec<[f64; 4]>]) -> usize {
@@ -375,7 +378,7 @@ fn grid_pages(pages: &[Vec<[f64; 4]>]) -> usize {
         .count()
 }
 
-/// The block boxes per page out of the stream of JSON objects `pdf-cli run` prints for `text_paragraphs` steps.
+/// The cell-sized block boxes per page out of the stream of JSON objects `pdf-cli run` prints for `text_paragraphs` steps.
 fn paragraph_boxes(out: &[u8]) -> Vec<Vec<[f64; 4]>> {
     serde_json::Deserializer::from_slice(out)
         .into_iter::<serde_json::Value>()
@@ -387,7 +390,9 @@ fn paragraph_boxes(out: &[u8]) -> Vec<Vec<[f64; 4]>> {
                     .filter_map(|p| {
                         let r = p.get("rect")?.as_array()?;
                         let n = |i: usize| r.get(i).and_then(serde_json::Value::as_f64);
-                        Some([n(0)?, n(1)?, n(2)?, n(3)?])
+                        let b = [n(0)?, n(1)?, n(2)?, n(3)?];
+                        let size = p.get("size").and_then(serde_json::Value::as_f64)?;
+                        (b[3] - b[1] <= CELL_LINES * size).then_some(b)
                     })
                     .collect(),
             )
@@ -1631,7 +1636,7 @@ mod tests {
     ];
 
     #[test]
-    fn a_wrapped_five_column_table_is_a_grid_and_prose_is_not() {
+    fn a_wrapped_table_and_a_numbered_list_are_grids_and_prose_is_not() {
         assert_eq!(grid_pages(&[WIDTHS.to_vec()]), 1);
         // paragraphs, a heading and an indented list: one or two left edges, one block to a line
         let prose: Vec<[f64; 4]> = (0..30)
@@ -1645,28 +1650,31 @@ mod tests {
                 ]
             })
             .collect();
-        assert_eq!(grid_pages(&[prose, vec![], WIDTHS.to_vec()]), 1);
-        // two columns of running text side by side are not three columns
-        let two: Vec<[f64; 4]> = (0..8)
-            .flat_map(|i| {
-                let top = 60.0 + 30.0 * f64::from(i);
-                [
-                    [72.0, top, 280.0, top + 24.0],
-                    [310.0, top, 520.0, top + 24.0],
-                ]
-            })
-            .collect();
-        assert_eq!(grid_pages(&[two]), 0);
+        assert_eq!(grid_pages(&[prose.clone(), vec![], WIDTHS.to_vec()]), 1);
+        // a numbered list in two columns (number, text): the engine makes it a table from three rows, and so does the probe
+        let list = |n: u32| -> Vec<[f64; 4]> {
+            (0..n)
+                .flat_map(|i| {
+                    let top = 94.0 + 14.0 * f64::from(i);
+                    [
+                        [91.0, top, 100.0, top + 13.0],
+                        [121.0, top, 220.0, top + 13.0],
+                    ]
+                })
+                .collect()
+        };
+        assert_eq!(grid_pages(&[list(11), list(2)]), 1);
+        assert_eq!(grid_pages(&[prose]), 0);
     }
 
     #[test]
     fn the_paragraph_boxes_come_out_of_the_cli_stream() {
         let out = br#"{"doc": 1, "pages": 2}
-{"count": 2, "page": 1, "paragraphs": [{"rect": [1.0, 2.0, 3.0, 4.0], "text": "a"}, {"text": "no rect"}]}
+{"count": 3, "page": 1, "paragraphs": [{"rect": [1.0, 2.0, 3.0, 14.0], "size": 12.0, "text": "a"}, {"text": "no rect"}, {"rect": [1.0, 20.0, 3.0, 220.0], "size": 12.0, "text": "a column of body text"}]}
 {"count": 0, "page": 2, "paragraphs": []}"#;
         assert_eq!(
             paragraph_boxes(out),
-            vec![vec![[1.0, 2.0, 3.0, 4.0]], vec![]]
+            vec![vec![[1.0, 2.0, 3.0, 14.0]], vec![]]
         );
         assert!(paragraph_boxes(b"not json").is_empty());
     }
