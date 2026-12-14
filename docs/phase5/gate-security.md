@@ -161,8 +161,10 @@ Paths under `services/` unless they start with `packaging/`. The original findin
     `refreshHistory`). A host written for it expects a viewer to see none unless the host offers it. The DocsAPI has no signed field
     for that offer (the history events are functions in the host page, not in the token), and a field of our own would need integrator
     code changes, against the drop-in rule (owner, 2026-11-07); so the signal is the operator's provider setting. Edit sessions keep
-    the history: co-editors of one key already see each other's live edits, and a DocsAPI host changes the key after each status 2, so
-    a key's versions are that editing period's. Left: an edit user of a stable key that is never rotated sees versions saved by
+    the history: a DocsAPI host changes the key after each status 2, so a key's versions are that editing period's. (Corrected
+    2026-12-14, Phase 9 WP0: this note used to add "co-editors of one key already see each other's live edits"; they do not: each
+    open of a key is its own session with its own copy (`docs/phase9/PLAN.md` F10). The argument holds only once co-editing rooms
+    exist, and is re-checked in Phase 9 WP12.) Left: an edit user of a stable key that is never rotated sees versions saved by
     earlier editors of the same key.
   - Tests: `docserver/tests/history.rs:613` `a_view_session_sees_no_history_unless_the_provider_allows_it` (view session: list,
     download and compare 403, three audit lines, `history: false` in the session answer; the edit session of the same key 200; after a
