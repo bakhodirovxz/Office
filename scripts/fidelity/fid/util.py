@@ -1,8 +1,8 @@
 """Shared helpers: process runner, rasteriser (pdf-cli, 96 dpi like Phase 0), text and pixel metrics."""
-import collections, difflib, re, subprocess, time, unicodedata
+import collections, difflib, os, re, subprocess, time, unicodedata
 from pathlib import Path
 
-TOOLS = Path("E:/office-target/p1")
+TOOLS = Path(os.environ.get("OFFICE_TARGET", "E:/office-target/p1"))   # scripts/env.sh exports it; the p1 default predates per-branch targets
 CLI = {"docs": TOOLS / "docs/release/docs-cli.exe", "sheets": TOOLS / "sheets/release/sheets-cli.exe",
        "slides": TOOLS / "slides/release/slides-cli.exe", "pdf": TOOLS / "pdf/release/pdf-cli.exe"}
 DPI = 96
