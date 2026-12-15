@@ -251,3 +251,19 @@ interim re-send (300 ms / 1.5 s / 5 s) was removed again (section 8.2).
 | `queue`, `i18n` | ok (`a4f11005`) |
 | `notices` | ok earlier; no dependency added since (one web-sys feature) |
 | `coedit` job, `sizes` job, a full spec run of `a4f11005` | **not run**: E: fell to 46-55 GB from other agents' builds (my output 1.3 GB), below the 70 GB rule, so no wasm or native rebuild was started |
+
+### 8.2 Round 3: the server-side caret fix, verified (2026-12-16, `run-r3.sh` on `47874f28`, E: at 155-247 GB free)
+
+The server now keeps the newest caret of a 50 ms window and relays it when the window ends (`7df0eb03`); the editor's interim re-send
+was removed, since the server fix alone made the caret check pass in all four spec runs below.
+
+| Check | Result |
+|---|---|
+| docserver, fake-hrm, suite-serve | build, clippy `-D warnings`, tests all ok; docserver lib 40 passed (with `the_last_caret_of_a_burst_reaches_the_others`), `coedit.rs` 20 of 20 |
+| Default Docs wasm vs `phase-9` | **byte-identical again**: SHA-256 `90d48e1804b566ac72906874290fab2bf474146f76cd54503f7d1649b3a9719d` (wasm), `7a7efb36713fc7a990c7c39e7f649ee6770bf698ff894d63515d6dc783c78b13` (JS); 9,979,728 B brotli of budget 10,002,720 |
+| Co-edit build | **10,292,076 B brotli** (+312,348 over the default) of the `[docs-coedit]` budget 10,346,784, headroom 54,708; JS 21,200 of 24,576 |
+| `coedit` job | ok: docs-coedit lib, codec, suite, s0, review, **docs-coedit-web 13 of 13** (release); fuzz 200 sessions: 0 diverged, 0 lost silently, 7 joins not applied, 0 capture misses |
+| `sizes` | Docs and docs+co ok, shell 69,525 of 81,920, plugins ok; exit 2 only for the sheets/slides/pdf dists not built in this target |
+| `queue`, `i18n`, `notices` | ok |
+| Specs, full file, 4 runs (300 s cut in each) | **8 of 8 in every run**: without the engine tool 8/8 (9.8 min) and 8/8 (9.0 min); with `DOCS_CLI` 8/8 (9.4 min) and 8/8 (8.6 min). C14 live: 114 / 110 / 110 / 122 offline groups, 31 / 30 / 30 / 33 of the words typed offline, **0 missing** in each. The caret check (Alice holds Bob's caret at Bob's own focus, after typing and in the new table cell) passed in all four. Keystroke to the other tab's model p50 442-1,234 ms, p95 1,012-2,454 ms (upper bound through the test seam; the machine was shared with other builds) |
+| Screenshots | `docs/phase9/evidence/wp6/` from the first run without the engine tool (Bob's caret with its name tag in the table cell he typed in) |

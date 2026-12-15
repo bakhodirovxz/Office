@@ -2625,7 +2625,11 @@ installer stays the path for replacing a running ONLYOFFICE container.
   unsent groups and the server keeps its copy; H2 stale kept autosaves; M1-M2 the room's final file and every save by seq, the server's own
   file first when `coedit_cli` exists; M6 saves behind the head taken; M3-M5, M7, M8 and the Lows; W-O2 idle close 15 min with co-editing on.
   Default Docs wasm still byte-identical to `phase-9` (SHA-256 `90d48e18...`). Specs 7 of 8 with and without the engine tool; the new
-  caret-position check found the server dropping the last caret of a burst (editor now resends it, not yet re-verified: E: under 70 GB).
+  caret-position check found the server dropping the last caret of a burst.
+- **p9-web round 3 verified 2026-12-16 (`wp6-wp7.md` §8.2):** the docserver keeps the newest caret of its 50 ms window and relays it at the
+  window's end (the editor's re-send removed). Full spec file 4 runs (2 without, 2 with `DOCS_CLI`, 300 s cut each): **8 of 8 every run**,
+  C14 0 words missing. Default Docs wasm byte-identical to `phase-9` (SHA-256 `90d48e18...`, 9,979,728 B); co-edit build 10,292,076 B of
+  10,346,784. `coedit` job (docs-coedit-web 13/13, fuzz 200: 0 diverged, 0 lost), docserver tests, `queue`, `i18n`, `notices` ok.
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.
