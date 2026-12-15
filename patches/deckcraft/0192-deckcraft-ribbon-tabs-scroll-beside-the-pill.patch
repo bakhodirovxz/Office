@@ -11,8 +11,8 @@ In a tiny window (0191: no title bar) the pill now rides the tab row instead of 
 ---
  crates/ui-egui/src/office_toolbar.rs       |   15 +++-
  crates/ui-egui/src/office_toolbar_tests.rs |   27 ++++++
- crates/ui-egui/src/ribbon.rs               |  118 ++++++++++++++++------------
- 3 files changed, 107 insertions(+), 53 deletions(-)
+ crates/ui-egui/src/ribbon.rs               |  119 ++++++++++++++++------------
+ 3 files changed, 108 insertions(+), 53 deletions(-)
 
 diff --git a/crates/ui-egui/src/office_toolbar.rs b/crates/ui-egui/src/office_toolbar.rs
 index f0de354..7c17507 100644
@@ -81,7 +81,7 @@ diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
 index d2ba3da..b95def9 100644
 --- a/crates/ui-egui/src/ribbon.rs
 +++ b/crates/ui-egui/src/ribbon.rs
-@@ -185,58 +185,72 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+@@ -185,58 +185,73 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
          let rect = ui.max_rect();
          // Tabs. File comes first and opens the File tab's full-window view (Backstage), as in
          // PowerPoint.
@@ -160,7 +160,8 @@ index d2ba3da..b95def9 100644
 +                        }
 +                        x += w + 2.0;
 +                    }
-+                    let all: Vec<(&str, bool)> = TABS.iter().chain(plugins_tab.iter()).map(|s| (*s, false)).chain(ctx_tabs.iter().map(|s| (*s, true))).collect();
++                    let all: Vec<(&str, bool)> =
++                        TABS.iter().chain(plugins_tab.iter()).map(|s| (*s, false)).chain(ctx_tabs.iter().map(|s| (*s, true))).collect();
 +                    for (name, contextual) in all {
 +                        let font = theme::font(13.0);
 +                        let shown = crate::i18n::t(name);
