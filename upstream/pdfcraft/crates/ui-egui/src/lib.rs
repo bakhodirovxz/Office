@@ -632,6 +632,8 @@ pub struct PdfCraftApp {
     pub host_save: Option<HostSaveFn>,
     /// Reports unsaved work to the embedding page (web, see [`HostDirtyFn`]).
     pub host_dirty: Option<HostDirtyFn>,
+    /// Inside the Hoshiya shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
+    pub host_home: Option<Box<dyn Fn()>>,
     /// A pending "save changes?" question (closing a dirty tab or quitting).
     pub close_request: Option<CloseRequest>,
     /// A save waiting behind [`Dialog::OverwriteChanged`] (the web build has no files to check).
@@ -980,6 +982,7 @@ impl PdfCraftApp {
             os_events: None,
             host_save: None,
             host_dirty: None,
+            host_home: None,
             close_request: None,
             #[cfg(not(target_arch = "wasm32"))]
             pending_overwrite: None,

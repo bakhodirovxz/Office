@@ -75,6 +75,9 @@ pub fn start() {
                     }
                     SheetApp::setup_context_for_language(&cc.egui_ctx, false, app.ui.language);
                     if let Some(bridge) = &app_bridge {
+                        if query_param("back").as_deref() == Some("1") {
+                            app.host_home = Some(bridge.home_fn());
+                        }
                         if let Some(author) = query_param("author") {
                             crate::host::Bridge::set_author(&mut app, &author);
                         }

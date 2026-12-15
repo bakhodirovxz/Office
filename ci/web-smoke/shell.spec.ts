@@ -25,6 +25,9 @@ const PRODUCT = /^\[product\][^[]*?\nname = "([^"]+)"/m.exec(brandText)![1];
 const appName = (id: string, lang = 'en') =>
   new RegExp(`\\[apps\\.${id}\\][\\s\\S]*?names = \\{[^}]*?"?${lang}"? = "([^"]+)"`).exec(brandText)![1];
 const txt = (lang: string, key: string) => I18N[lang][key];
+// The shell's header (Home, file name, status) is visually hidden over every editor (owner 2026-12-15): the editor's own title bar is the only bar and its Home
+// posts <prefix>:back. The header stays in the accessibility tree and shows while it has focus, so these tests reach Home the way a keyboard user does.
+const goHome = async (page: Page) => { await page.locator('#back').focus(); await page.click('#back'); };
 const EDITORS = ['docs', 'sheets', 'slides', 'pdf'];
 const have = (d: string) => fs.existsSync(path.join(DIST, `${d}-web`, 'index.html'));
 
@@ -119,7 +122,7 @@ for (const [i, e] of EDITORS.entries()) {
     await frame.waitForLoadState('domcontentloaded');
     expect(await frame.evaluate(() => [navigator.language, navigator.languages[0]])).toEqual(['uz-Latn', 'uz-Latn']);
     // changing the language drops the idle frame, so the next open starts in the new one
-    await page.click('#back');
+    await goHome(page);
     await page.selectOption('#lang', 'ru');
     await expect(page.locator('iframe')).toHaveCount(0);
     await page.locator('#cards li').nth(i).getByRole('button').click();
@@ -135,7 +138,7 @@ test('the editor frame follows the shell theme', async ({ page }) => {
   await page.selectOption('#theme', 'dark');
   await page.locator('#cards li').nth(i).getByRole('button').click();
   await expect(page.locator('iframe')).toHaveAttribute('src', /[?&]theme=dark(&|$)/);
-  await page.click('#back');
+  await goHome(page);
   await page.selectOption('#theme', 'light');
   await expect(page.locator('iframe')).toHaveCount(0);
   await page.locator('#cards li').nth(i).getByRole('button').click();
@@ -177,7 +180,7 @@ test('opening Docs fetches only the Docs bundle, under its own CSP', async ({ pa
   expect(w.urls.filter((u) => /^\/(sheets|slides|pdf)\//.test(u))).toEqual([]);
   expect(w.problems).toEqual([]);
   // back to the home screen keeps the editor; a second New restarts it from the HTTP cache, still only the Docs wasm
-  await page.click('#back');
+  await goHome(page);
   await expect(page.locator('#home')).toBeVisible();
   await expect(page.locator('#cards li').first().getByRole('button')).toBeFocused();
   await page.locator('#cards li').first().getByRole('button').click();
@@ -252,7 +255,7 @@ test('Docs on a phone: an editor panic lifts the Opening cover with its message,
   await expect(page.locator('#error')).toContainText(txt('en', 'err.open').replace('{name}', name).split('{error}')[0]);
   await expect(page.locator('#error')).toContainText('test panic');
   await page.evaluate(() => localStorage.removeItem('wordcraft.testPanic'));
-  await page.click('#back');
+  await goHome(page);
   // another file: the same one again does not fire the input's change event
   const next = path.join(path.dirname(DOCX), '04-tables.docx');
   await page.setInputFiles('#file', next);
@@ -266,6 +269,22 @@ test('Docs on a phone: an editor panic lifts the Opening cover with its message,
   await expect(page.locator('#error')).toHaveText(txt('en', 'err.crash').replace('{error}', 'panicked at x.rs:1:1'));
   await ctx.close();
 });
+
+// The editors' own Home control posts <prefix>:back (gridcraft/0198, deckcraft/0194, pdfcraft/0137, wordcraft/0143); the iframe is asked for it with &back=1.
+for (const [i, e] of EDITORS.entries()) {
+  test(`${e}: the frame is opened with back=1 and <prefix>:back returns to the home screen`, async ({ page }) => {
+    test.skip(!have(e), `${e}-web is not built`);
+    await page.goto(base + '/');
+    // the PDF card asks for a file, the others start a blank document
+    if (e === 'pdf') await page.setInputFiles('#file', path.join(ROOT, 'scripts/mobile/fixtures/survey.pdf'));
+    else await page.locator('#cards li').nth(i).getByRole('button').click();
+    await expect(page.locator('iframe')).toHaveAttribute('src', /[?&]back=1(&|$)/);
+    await editorUp(page, `/${e}/`);
+    const frame = await frameAt(page, `/${e}/`);
+    await frame.evaluate((p) => parent.postMessage({ type: p + ':back' }, location.origin), { docs: 'wordcraft', sheets: 'gridcraft', slides: 'deckcraft', pdf: 'pdfcraft' }[e]);
+    await expect(page.locator('#home')).toBeVisible();
+  });
+}
 
 test('Docs round trip: open a file from the shell, save it, find it in Recent, reopen it', async ({ page }) => {
   test.skip(!have('docs'), 'docs-web is not built');
@@ -290,7 +309,15 @@ test('Docs round trip: open a file from the shell, save it, find it in Recent, r
   expect(dl.suggestedFilename()).toBe(name);
   expect(fs.readFileSync((await dl.path())!).subarray(0, 2).toString()).toBe('PK');
   await expect(page.locator('#ed-status')).toHaveText(txt('en', 'ed.saved').replace('{name}', name));
+  // owner 2026-12-15: no shell row over the editor; "Saved" is a toast, and Tab brings the row back while it has the focus
+  await expect(page.locator('#editor')).toHaveClass(/bare/);
+  expect((await page.locator('#editor > .bar').boundingBox())!.height).toBeLessThanOrEqual(2);
+  await expect(page.locator('#toast')).toHaveText(txt('en', 'ed.saved').replace('{name}', name));
+  await page.locator('#back').focus();
+  expect((await page.locator('#back').boundingBox())!.width).toBeGreaterThan(20);
+  expect((await page.locator('#editor > .bar').boundingBox())!.y).toBe(0);
   await page.click('#back');
+  await expect(page.locator('#home')).toBeVisible();
   await expect(page.locator('#recent li')).toHaveCount(1);
   await expect(page.locator('#recent li .open')).toHaveText(name);
   // search narrows the list
@@ -323,7 +350,7 @@ test('Docs: unsaved work shows as a "Continue editing" card on Home, and opening
   await page.frameLocator('iframe[src^="/docs/"]').locator('canvas').click({ position: { x: 300, y: 300 } });
   await page.keyboard.type('unsaved');
   await expect.poll(async () => ((await page.evaluate(() => (window as any).__msgs)) as string[]).filter((m) => m.startsWith('wordcraft:dirty')).at(-1), { timeout: 60_000 }).toBe('wordcraft:dirty:true');
-  await page.click('#back');
+  await goHome(page);
   const card = page.locator('#cards li.resume');
   await expect(card).toHaveCount(1);
   await expect(card.locator('.name')).toHaveText(`${name} (${txt('en', 'home.unsaved')})`);
@@ -334,7 +361,7 @@ test('Docs: unsaved work shows as a "Continue editing" card on Home, and opening
   await expect(page.locator('#editor')).toBeVisible();
   await expect(page.locator('#ed-title')).toHaveText(name);
   expect(asked).toBe('');
-  await page.click('#back');
+  await goHome(page);
   // New over the unsaved work: the question names the document
   await page.locator('#cards li:not(.resume)').first().locator('button').click();
   await expect.poll(() => asked).toContain(name);
@@ -366,7 +393,7 @@ test('Slides round trip: open a pptx from the shell, edit it, save it, find it i
   expect(fs.readFileSync((await dl.path())!).subarray(0, 2).toString()).toBe('PK');
   await expect(page.locator('#ed-status')).toHaveText(txt('en', 'ed.saved').replace('{name}', name));
   await expect.poll(async () => (await msgs()).filter((m) => m.startsWith('deckcraft:dirty')).at(-1), { timeout: 60_000 }).toBe('deckcraft:dirty:false');
-  await page.click('#back');
+  await goHome(page);
   await expect(page.locator('#recent li')).toHaveCount(1);
   await expect(page.locator('#recent li .open')).toHaveText(name);
   // reopen from Recent: the editor is already loaded, so no second wasm

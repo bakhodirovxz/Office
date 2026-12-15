@@ -1,0 +1,8 @@
+docs 1280x800: frame at y=62 1280x738, shell row 62 px high, focus on IFRAME
+docs 915x412: frame at y=41 915x371, shell row 41 px high, focus on IFRAME
+sheets 1280x800: frame at y=62 1280x738, shell row 62 px high, focus on IFRAME
+sheets 915x412: frame at y=41 915x371, shell row 41 px high, focus on IFRAME
+slides 1280x800: frame at y=62 1280x738, shell row 62 px high, focus on IFRAME
+slides 915x412: frame at y=41 915x371, shell row 41 px high, focus on IFRAME
+pdf 1280x800: frame at y=62 1280x738, shell row 62 px high, focus on IFRAME
+pdf 915x412: frame at y=41 915x371, shell row 41 px high, focus on IFRAME
