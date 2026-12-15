@@ -544,6 +544,7 @@ fn every_code_has_catalog_text() {
             "pdf_damaged",
             "xdfu_cannot_check",
             "pdf_text_missing",
+            "pdf_table_missing",
             "pdf_docx_fallback",
             "csv_one_sheet",
             "csv_locale_mismatch",

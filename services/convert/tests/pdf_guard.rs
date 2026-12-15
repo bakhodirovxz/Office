@@ -17,9 +17,14 @@ fn docx_with(text: &str) -> Vec<u8> {
         zip::write::SimpleFileOptions::default(),
     )
     .unwrap();
+    let table = if text.contains("TBL") {
+        "<w:tbl><w:tr/></w:tbl>"
+    } else {
+        ""
+    };
     write!(
         w,
-        "<w:document><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:document>"
+        "<w:document>{table}<w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:document>"
     )
     .unwrap();
     w.finish().unwrap();
@@ -188,5 +193,66 @@ fn an_unreachable_sidecar_keeps_the_native_file_and_warns() {
     assert!(
         !docx_text(&r).contains("Rahimov"),
         "the native docx was put back"
+    );
+}
+
+// A table of the PDF written as paragraphs keeps every letter: only the table count can tell. The fake pdf-cli reports a grid for
+// a PDF that holds GRID, and writes a `<w:tbl>` for one that holds TBL.
+#[test]
+fn a_grid_written_as_paragraphs_warns_with_the_counts() {
+    let s = Sandbox::new("grid");
+    let r = s.run(&format!("{BODY}GRID"), None);
+    assert_eq!((r.code, r.status), (0, "warn"), "{}", r.message);
+    let codes: Vec<_> = r
+        .warnings
+        .iter()
+        .map(|w| (w.code.as_str(), w.count))
+        .collect();
+    assert_eq!(codes, [("pdf_table_missing", 1)], "{:?}", r.warnings);
+    assert!(
+        r.warnings[0].text.contains("1 of 1"),
+        "{}",
+        r.warnings[0].text
+    );
+}
+
+#[test]
+fn a_grid_that_came_back_as_a_table_is_kept_quietly() {
+    let s = Sandbox::new("gridtbl");
+    let r = s.run(&format!("{BODY}GRID TBL"), Some("http://127.0.0.1:9"));
+    assert_eq!((r.code, r.status), (0, "ok"), "{:?}", r.warnings);
+}
+
+#[test]
+fn a_dropped_table_is_redone_by_the_sidecar_when_it_answers() {
+    let s = Sandbox::new("gridfallback");
+    let url = sidecar(&format!("{BODY}GRID TBL"));
+    let r = s.run(&format!("{BODY}GRID"), Some(&url));
+    let codes: Vec<_> = r.warnings.iter().map(|w| w.code.as_str()).collect();
+    assert_eq!(codes, ["pdf_docx_fallback"], "{:?}", r.warnings);
+    assert!(
+        docx_text(&r).contains("<w:tbl>"),
+        "the sidecar's docx is the result"
+    );
+}
+
+#[test]
+fn a_dropped_table_with_an_unreachable_sidecar_keeps_the_native_file_and_warns() {
+    let s = Sandbox::new("griddown");
+    let r = s.run(&format!("{BODY}GRID"), Some("http://127.0.0.1:9"));
+    let codes: Vec<_> = r.warnings.iter().map(|w| w.code.as_str()).collect();
+    assert_eq!(codes, ["pdf_table_missing"], "{:?}", r.warnings);
+}
+
+#[test]
+fn letters_and_a_table_lost_together_are_both_reported() {
+    let s = Sandbox::new("both");
+    let r = s.run(&format!("{BODY}{COLUMN} {BODY}GRID"), None);
+    let codes: Vec<_> = r.warnings.iter().map(|w| w.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["pdf_text_missing", "pdf_table_missing"],
+        "{:?}",
+        r.warnings
     );
 }
