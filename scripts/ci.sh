@@ -380,6 +380,13 @@ job_test_ours() {
     # pdfcraft's main.rs tests egui_wgpu_* and winit_carries_* read vendor/ and Cargo.lock relative to CARGO_MANIFEST_DIR/../.. (the upstream
     # workspace layout); in the domain wrapper those paths do not exist. They run, and pass, in the upstream suite (ci.sh test pdfcraft).
     [ "$d" = pdf ] && filt='not (binary_id(=pdf-desktop::bin/pdf) & (test(=tests::egui_wgpu_carries_the_surface_size_fit) | test(=tests::egui_wgpu_returns_a_surface_it_cannot_configure_as_an_error) | test(=tests::winit_carries_the_windows_11_monitor_scale_fix)))' || filt="all()"
+    if [ "$d" = docs ]; then
+      # docs-cli links docs-coedit, which turns on wordcraft's `coedit` feature for the whole workspace build; the shipped docs-web and
+      # docs-desktop are built without it (review N9): test the rest without docs-cli/docs-coedit, then those two with the feature
+      bstep "domain-tests-$d" env CARGO_TARGET_DIR="$(target_dir_domain "$d")" cargo nextest run --workspace --exclude docs-cli --exclude docs-coedit --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 --manifest-path "domains/$d/Cargo.toml" -E "$filt" || rc=1
+      bstep "domain-tests-$d-coedit" env CARGO_TARGET_DIR="$(target_dir_domain "$d")" cargo nextest run -p docs-cli -p docs-coedit --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 --manifest-path "domains/$d/Cargo.toml" -E "$filt" || rc=1
+      continue
+    fi
     bstep "domain-tests-$d" env CARGO_TARGET_DIR="$(target_dir_domain "$d")" cargo nextest run --workspace --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 --manifest-path "domains/$d/Cargo.toml" -E "$filt" || rc=1
   done
   return $rc
