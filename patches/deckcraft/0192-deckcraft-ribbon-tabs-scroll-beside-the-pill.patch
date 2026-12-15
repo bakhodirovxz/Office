@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Tue, 15 Dec 2026 12:00:00 +0500
+Subject: [PATCH] ui-egui: in the full ribbon the tabs scroll in the room left of the "Simple ribbon" pill instead of running under it
+
+Phase 6 follow-up (owner approved 2026-12-12). The pill floats over the right end of the tab row; with a contextual tab or two (Shape Format, Table
+Design, Layout) the last tabs ran under it below about 1100 points (915x412 showed "Simple ribbon" over "Table Layout"). The tabs, which are laid out at
+absolute x, now sit in a horizontal scroll area without a bar whose width is the row less the pill (`office_toolbar::pill_room`): a touch drag or the
+wheel moves it. A window wide enough for all the tabs lays them out as before.
+In a tiny window (0191: no title bar) the pill now rides the tab row instead of floating under it over the slide thumbnails.
+---
+ crates/ui-egui/src/office_toolbar.rs       |   15 +++-
+ crates/ui-egui/src/office_toolbar_tests.rs |   27 ++++++
+ crates/ui-egui/src/ribbon.rs               |  118 ++++++++++++++++------------
+ 3 files changed, 107 insertions(+), 53 deletions(-)
+
+diff --git a/crates/ui-egui/src/office_toolbar.rs b/crates/ui-egui/src/office_toolbar.rs
+index f0de354..7c17507 100644
+--- a/crates/ui-egui/src/office_toolbar.rs
++++ b/crates/ui-egui/src/office_toolbar.rs
+@@ -486,9 +486,22 @@ fn plugin_popup(app: &mut SlideApp, ui: &mut Ui, menu: Vec<(String, Vec<(String,
+     }
+ }
+ 
++/// deckcraft/0192: the width the full ribbon's tab row leaves free at its right end for the pill (its width, the 10 point margin and a gap).
++pub fn pill_room(ui: &Ui) -> f32 {
++    let text = ui.fonts_mut(|f| f.layout_no_wrap(crate::i18n::t("Simple ribbon").to_string(), theme::font(12.0), Color32::WHITE).size().x);
++    6.0 + ICON + text + 4.0 + 6.0 + 10.0 + 6.0
++}
++
+ /// The "Simple ribbon" pill, floated at the right end of the tab row while the upstream ribbon shows.
+ fn full_mode_pill(app: &SlideApp, ctx: &Context) {
+-    let title_h = if app.integrated_titlebar { ribbon::MAC_TITLE_BAR } else { ribbon::TITLE_H };
++    // deckcraft/0192: no title bar in a tiny window (0191), so the pill rides the tab row there.
++    let title_h = if office_overlay::tiny(ctx) {
++        0.0
++    } else if app.integrated_titlebar {
++        ribbon::MAC_TITLE_BAR
++    } else {
++        ribbon::TITLE_H
++    };
+     egui::Area::new(egui::Id::new("office_toolbar_pill")).order(egui::Order::Foreground).anchor(Align2::RIGHT_TOP, vec2(-10.0, title_h + 1.0)).show(
+         ctx,
+         |ui| {
+diff --git a/crates/ui-egui/src/office_toolbar_tests.rs b/crates/ui-egui/src/office_toolbar_tests.rs
+index c2f338a..626e274 100644
+--- a/crates/ui-egui/src/office_toolbar_tests.rs
++++ b/crates/ui-egui/src/office_toolbar_tests.rs
+@@ -164,3 +164,30 @@ fn hook_refuses_print() {
+     deckcraft_engine::office_hook::set_hook(None);
+     assert!(!printed);
+ }
++
++/// deckcraft/0192: the tabs, a contextual one included, scroll in the room left of the pill and never run under it.
++#[test]
++fn the_tabs_never_run_under_the_pill() {
++    for (w, hgt) in [(600.0, 700.0), (800.0, 360.0), (915.0, 412.0), (915.0, 200.0), (1024.0, 700.0), (1280.0, 800.0)] {
++        let mut h = window(false, egui::vec2(w, hgt), "en");
++        let id =
++            h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Salom"})).unwrap()["id"]
++                .as_u64()
++                .unwrap();
++        h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
++        h.run_steps(4);
++        png(&mut h, &format!("slides-l{w}x{hgt}-editor.png"));
++        let pill = h.get_by_label("Simple ribbon").rect();
++        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(pill.min.x - 40.0, pill.center().y)));
++        h.input_mut().events.push(egui::Event::MouseWheel {
++            unit: egui::MouseWheelUnit::Point,
++            delta: egui::vec2(-3000.0, 0.0),
++            phase: egui::TouchPhase::Move,
++            modifiers: Default::default(),
++        });
++        h.run_steps(4);
++        png(&mut h, &format!("slides-l{w}x{hgt}-tabs-scrolled.png"));
++        let last = h.get_by_label("Shape Format").rect();
++        assert!(last.max.x <= pill.min.x, "{w}: 'Shape Format' ends at {} under the pill that starts at {}", last.max.x, pill.min.x);
++    }
++}
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index d2ba3da..b95def9 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -185,58 +185,72 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
+         let rect = ui.max_rect();
+         // Tabs. File comes first and opens the File tab's full-window view (Backstage), as in
+         // PowerPoint.
+-        let mut x = rect.min.x + 12.0;
+-        let y = rect.min.y + 2.0;
+-        {
+-            let file = crate::i18n::t("File");
+-            let w = ui.fonts_mut(|f| f.layout_no_wrap(file.to_string(), theme::font(13.0), t.text).size().x) + 18.0;
+-            let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
+-            let resp = ui.interact(r, ui.id().with("tab_file"), Sense::click());
+-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "File"));
+-            if resp.hovered() {
+-                ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
+-            }
+-            ui.painter().text(r.center(), Align2::CENTER_CENTER, file, theme::font(13.0), t.text);
+-            if resp.on_hover_text(crate::i18n::t("File (Alt+F)")).clicked() {
+-                app.open_backstage(crate::backstage::Page::Home);
+-            }
+-            x += w + 2.0;
+-        }
+-        let all: Vec<(&str, bool)> = TABS.iter().chain(plugins_tab.iter()).map(|s| (*s, false)).chain(ctx_tabs.iter().map(|s| (*s, true))).collect();
+-        for (name, contextual) in all {
+-            let font = theme::font(13.0);
+-            let shown = crate::i18n::t(name);
+-            let w = ui.fonts_mut(|f| f.layout_no_wrap(shown.to_string(), font.clone(), t.text).size().x) + 18.0;
+-            let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
+-            let resp = ui.interact(r, ui.id().with(("tab", name)), Sense::click());
+-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+-            let active = app.ui.tab == name;
+-            if resp.hovered() && !active {
+-                ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
+-            }
+-            let col = if contextual { t.contextual } else { t.text };
+-            let f = if active { theme::bold(13.0) } else { font };
+-            ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, f, col);
+-            if active {
+-                let uw = (w - 20.0).max(16.0);
+-                ui.painter().rect_filled(Rect::from_center_size(pos2(r.center().x, r.max.y - 1.0), vec2(uw, 3.0)), CornerRadius::same(1), t.accent);
+-            }
+-            if resp.clicked() && short {
+-                crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
+-                app.ui.tab = name.to_string();
+-            } else if resp.clicked() {
+-                if active {
+-                    app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
+-                } else {
+-                    app.ui.tab = name.to_string();
+-                    app.ui.ribbon_collapsed = false;
+-                }
+-            }
+-            if resp.double_clicked() {
+-                app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
+-            }
+-            x += w + 2.0;
+-        }
++        // deckcraft/0192: the tabs scroll in the room left of the "Simple ribbon" pill instead of running under it.
++        let strip = Rect::from_min_max(rect.min, pos2(rect.max.x - crate::office_toolbar::pill_room(ui), rect.min.y + 28.0));
++        ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| {
++            egui::ScrollArea::horizontal().id_salt("ribbon_tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(
++                ui,
++                |ui| {
++                    let mut x = ui.max_rect().min.x + 12.0;
++                    let y = ui.max_rect().min.y + 2.0;
++                    {
++                        let file = crate::i18n::t("File");
++                        let w = ui.fonts_mut(|f| f.layout_no_wrap(file.to_string(), theme::font(13.0), t.text).size().x) + 18.0;
++                        let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
++                        let resp = ui.interact(r, ui.id().with("tab_file"), Sense::click());
++                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "File"));
++                        if resp.hovered() {
++                            ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
++                        }
++                        ui.painter().text(r.center(), Align2::CENTER_CENTER, file, theme::font(13.0), t.text);
++                        if resp.on_hover_text(crate::i18n::t("File (Alt+F)")).clicked() {
++                            app.open_backstage(crate::backstage::Page::Home);
++                        }
++                        x += w + 2.0;
++                    }
++                    let all: Vec<(&str, bool)> = TABS.iter().chain(plugins_tab.iter()).map(|s| (*s, false)).chain(ctx_tabs.iter().map(|s| (*s, true))).collect();
++                    for (name, contextual) in all {
++                        let font = theme::font(13.0);
++                        let shown = crate::i18n::t(name);
++                        let w = ui.fonts_mut(|f| f.layout_no_wrap(shown.to_string(), font.clone(), t.text).size().x) + 18.0;
++                        let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
++                        let resp = ui.interact(r, ui.id().with(("tab", name)), Sense::click());
++                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
++                        let active = app.ui.tab == name;
++                        if resp.hovered() && !active {
++                            ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
++                        }
++                        let col = if contextual { t.contextual } else { t.text };
++                        let f = if active { theme::bold(13.0) } else { font };
++                        ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, f, col);
++                        if active {
++                            let uw = (w - 20.0).max(16.0);
++                            ui.painter().rect_filled(
++                                Rect::from_center_size(pos2(r.center().x, r.max.y - 1.0), vec2(uw, 3.0)),
++                                CornerRadius::same(1),
++                                t.accent,
++                            );
++                        }
++                        if resp.clicked() && short {
++                            crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
++                            app.ui.tab = name.to_string();
++                        } else if resp.clicked() {
++                            if active {
++                                app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
++                            } else {
++                                app.ui.tab = name.to_string();
++                                app.ui.ribbon_collapsed = false;
++                            }
++                        }
++                        if resp.double_clicked() {
++                            app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
++                        }
++                        x += w + 2.0;
++                    }
++                    ui.allocate_rect(Rect::from_min_max(pos2(ui.max_rect().min.x, y), pos2(x, y + 24.0)), Sense::hover());
++                },
++            );
++        });
+         if app.ui.ribbon_collapsed || short {
+             return;
+         }

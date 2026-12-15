@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Tue, 15 Dec 2026 12:00:00 +0500
+Subject: [PATCH] ui-egui: in the full ribbon the tabs scroll in the room left of the "Simple ribbon" pill instead of running under it
+
+Phase 6 follow-up (owner approved 2026-12-12). The pill is an Area floated over the right end of the tab row; a window narrower than the tabs plus the
+contextual "Table Design" (or "Chart Design", the page-header tab) ran the last tabs under it (800x360, 600 wide). The tab row now has the width
+left of the pill (`office_toolbar::pill_room`, 0 without a pill) and sits in a horizontal scroll area without a bar: a touch drag or the wheel
+moves it. A window wide enough for all the tabs lays them out as before.
+---
+ crates/ui-egui/src/office_toolbar.rs   |    8 ++
+ crates/ui-egui/src/ribbon.rs           |  120 +++++++++++++++++---------------
+ crates/ui-egui/tests/tab_strip_pill.rs |   91 ++++++++++++++++++++++++
+ 3 files changed, 162 insertions(+), 57 deletions(-)
+
+diff --git a/crates/ui-egui/src/office_toolbar.rs b/crates/ui-egui/src/office_toolbar.rs
+index 42f8b1f..a6d759e 100644
+--- a/crates/ui-egui/src/office_toolbar.rs
++++ b/crates/ui-egui/src/office_toolbar.rs
+@@ -659,6 +659,14 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+         });
+ }
+ 
++/// gridcraft/0197: the width the full ribbon's tab row leaves free at its right end for the pill (from the panel's inner right edge), 0 without one.
++pub fn pill_room(app: &SheetApp, ui: &Ui) -> f32 {
++    if !offered() {
++        return 0.0;
++    }
++    tool_w(Some(text_w(ui, app.ui.language.tr("Simple ribbon"))), false) + 10.0
++}
++
+ /// Full mode: a small "Simple ribbon" pill at the right end of the tab row. An `Area`, so `ribbon.rs` is untouched.
+ fn simple_pill(app: &mut SheetApp, ui: &mut Ui, top: f32) {
+     let label = app.ui.language.tr("Simple ribbon").to_string();
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index b440475..e02ab2c 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -183,65 +183,71 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+         .frame(egui::Frame::NONE.fill(t.window).inner_margin(egui::Margin { left: 10, right: 10, top: 0, bottom: 6 }))
+         .show(ui, |ui| {
+             // Tabs row.
+-            let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 32.0));
++            // gridcraft/0197: the tabs scroll in the room left of the "Simple ribbon" pill instead of running under it.
++            let tabs_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width() - crate::office_toolbar::pill_room(app, ui), 32.0));
+             ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
+-                ui.horizontal(|ui| {
+-                    ui.spacing_mut().item_spacing.x = 2.0;
+-                    ui.add_space(8.0);
+-                    if app.chrome.file_tab {
+-                        file_menu(app, ui);
+-                    }
+-                    let mut tabs: Vec<&str> = TABS.to_vec();
+-                    // office overlay (gridcraft/0187): the plugins' tab, only while a plugin is loaded
+-                    if !crate::office_overlay::plugin_menu().is_empty() {
+-                        tabs.push("Plugins");
+-                    }
+-                    let ctx_tabs = contextual_tabs(app);
+-                    tabs.extend(ctx_tabs.iter());
+-                    for tab in tabs {
+-                        let active = app.ui.ribbon_tab == tab;
+-                        let contextual = ctx_tabs.contains(&tab);
+-                        let font = theme::ui_font(13.5);
+-                        let label = app.ui.language.tr(tab);
+-                        let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
+-                        let (r, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 30.0), Sense::click());
+-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+-                        if resp.hovered() && !active {
+-                            ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 5.0, t.hover);
+-                        }
+-                        let color = if contextual {
+-                            t.accent
+-                        } else if active {
+-                            t.text
+-                        } else {
+-                            t.text_dim
+-                        };
+-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, if active { theme::ui_bold(13.5) } else { font }, color);
+-                        if active {
+-                            let ul = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(20.0, 40.0), 3.0));
+-                            ui.painter().rect_filled(ul, 1.5, t.accent);
+-                        }
+-                        if resp.clicked() && short {
+-                            crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
+-                            app.ui.ribbon_tab = tab.to_string();
+-                        } else if resp.clicked() {
+-                            if active && !collapsed {
+-                                app.ui.ribbon_collapsed = true;
+-                            } else {
+-                                app.ui.ribbon_tab = tab.to_string();
+-                                app.ui.ribbon_collapsed = false;
++                egui::ScrollArea::horizontal()
++                    .id_salt("ribbon_tabs")
++                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
++                    .show(ui, |ui| {
++                        ui.horizontal(|ui| {
++                            ui.spacing_mut().item_spacing.x = 2.0;
++                            ui.add_space(8.0);
++                            if app.chrome.file_tab {
++                                file_menu(app, ui);
+                             }
+-                        }
+-                        if resp.double_clicked() {
+-                            app.ui.ribbon_collapsed = !collapsed;
+-                        }
+-                        if app.keytips.prefix() == Some("")
+-                            && let Some(sequence) = keytip_table::tab_sequence(tab)
+-                        {
+-                            keytip(app, ui, sequence, pos2(r.center().x, r.bottom() - 1.0));
+-                        }
+-                    }
+-                });
++                            let mut tabs: Vec<&str> = TABS.to_vec();
++                            // office overlay (gridcraft/0187): the plugins' tab, only while a plugin is loaded
++                            if !crate::office_overlay::plugin_menu().is_empty() {
++                                tabs.push("Plugins");
++                            }
++                            let ctx_tabs = contextual_tabs(app);
++                            tabs.extend(ctx_tabs.iter());
++                            for tab in tabs {
++                                let active = app.ui.ribbon_tab == tab;
++                                let contextual = ctx_tabs.contains(&tab);
++                                let font = theme::ui_font(13.5);
++                                let label = app.ui.language.tr(tab);
++                                let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), t.text).size().x;
++                                let (r, resp) = ui.allocate_exact_size(vec2(tw + 22.0, 30.0), Sense::click());
++                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
++                                if resp.hovered() && !active {
++                                    ui.painter().rect_filled(r.shrink2(vec2(2.0, 4.0)), 5.0, t.hover);
++                                }
++                                let color = if contextual {
++                                    t.accent
++                                } else if active {
++                                    t.text
++                                } else {
++                                    t.text_dim
++                                };
++                                ui.painter().text(r.center(), Align2::CENTER_CENTER, label, if active { theme::ui_bold(13.5) } else { font }, color);
++                                if active {
++                                    let ul = Rect::from_center_size(pos2(r.center().x, r.bottom() - 3.0), vec2(tw.clamp(20.0, 40.0), 3.0));
++                                    ui.painter().rect_filled(ul, 1.5, t.accent);
++                                }
++                                if resp.clicked() && short {
++                                    crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
++                                    app.ui.ribbon_tab = tab.to_string();
++                                } else if resp.clicked() {
++                                    if active && !collapsed {
++                                        app.ui.ribbon_collapsed = true;
++                                    } else {
++                                        app.ui.ribbon_tab = tab.to_string();
++                                        app.ui.ribbon_collapsed = false;
++                                    }
++                                }
++                                if resp.double_clicked() {
++                                    app.ui.ribbon_collapsed = !collapsed;
++                                }
++                                if app.keytips.prefix() == Some("")
++                                    && let Some(sequence) = keytip_table::tab_sequence(tab)
++                                {
++                                    keytip(app, ui, sequence, pos2(r.center().x, r.bottom() - 1.0));
++                                }
++                            }
++                        });
++                    });
+             });
+             if collapsed || short {
+                 return;
+diff --git a/crates/ui-egui/tests/tab_strip_pill.rs b/crates/ui-egui/tests/tab_strip_pill.rs
+new file mode 100644
+index 0000000..c896ee7
+--- /dev/null
++++ b/crates/ui-egui/tests/tab_strip_pill.rs
+@@ -0,0 +1,91 @@
++// Added by the office overlay patch queue. MIT OR Apache-2.0.
++//! gridcraft/0197: in the full ribbon the "Simple ribbon" pill floats over the right end of the tab row. The tab strip gives it its space:
++//! the tabs, a contextual "Table Design" included, scroll in the room left of it and never run under it. The toolbar mode is
++//! process-wide, so the tests take a lock.
++
++use std::sync::{Mutex, MutexGuard};
++
++use egui::os::OperatingSystem;
++use egui_kittest::kittest::Queryable as _;
++use gridcraft_engine::Session;
++use gridcraft_ui_egui::{SheetApp, office_toolbar};
++
++type Harness = egui_kittest::Harness<'static, SheetApp>;
++
++static LOCK: Mutex<()> = Mutex::new(());
++
++fn lock() -> MutexGuard<'static, ()> {
++    LOCK.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// The full ribbon with the cursor in a table, which adds the contextual "Table Design" tab.
++fn editor(w: f32, h: f32) -> Harness {
++    office_toolbar::set_simple(false);
++    let mut s = Session::new();
++    s.new_workbook();
++    let mut h = egui_kittest::Harness::builder().with_os(OperatingSystem::Nix).with_size(egui::vec2(w, h)).build_ui_state(
++        |ui, app: &mut SheetApp| {
++            app.logic(ui.ctx());
++            app.ui(ui);
++        },
++        SheetApp::new(s, Default::default()),
++    );
++    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "x"})).expect("cell");
++    h.state_mut().run("home.formatAsTable", serde_json::json!({"range": "A1:B3"})).expect("table");
++    h.run_steps(5);
++    h
++}
++
++fn rect_of(h: &Harness, label: &str) -> egui::Rect {
++    h.query_all_by_role_and_label(egui::accesskit::Role::Button, label).next().unwrap_or_else(|| panic!("no button {label}")).rect()
++}
++
++/// `OFFICE_TOOLBAR_PNG_DIR` set: also writes the frame as `<name>.png` there (the follow-up evidence).
++fn shot(h: &mut Harness, name: &str) {
++    if let (Ok(dir), Ok(img)) = (std::env::var("OFFICE_TOOLBAR_PNG_DIR"), h.render()) {
++        let _ = std::fs::create_dir_all(&dir);
++        let _ = img.save(std::path::Path::new(&dir).join(format!("{name}.png")));
++    }
++}
++
++#[test]
++fn the_tabs_never_run_under_the_simple_ribbon_pill() {
++    let _g = lock();
++    for (w, hgt) in [(600.0, 700.0), (800.0, 360.0), (915.0, 412.0), (915.0, 200.0), (1024.0, 700.0), (1280.0, 800.0)] {
++        let mut h = editor(w, hgt);
++        shot(&mut h, &format!("sheets-l{w}x{hgt}-editor"));
++        let pill = rect_of(&h, "Simple ribbon");
++        assert!(pill.max.x <= w, "{w}x{hgt}: the pill is inside the window");
++        // Drag the strip as far as it goes (a touch drag or the wheel): the last tab then ends before the pill.
++        let at = egui::pos2(pill.min.x - 40.0, pill.center().y);
++        h.input_mut().events.push(egui::Event::PointerMoved(at));
++        h.input_mut().events.push(egui::Event::MouseWheel {
++            unit: egui::MouseWheelUnit::Point,
++            delta: egui::vec2(-3000.0, 0.0),
++            phase: egui::TouchPhase::Move,
++            modifiers: Default::default(),
++        });
++        h.run_steps(4);
++        shot(&mut h, &format!("sheets-l{w}x{hgt}-tabs-scrolled"));
++        let last = rect_of(&h, "Table Design");
++        assert!(last.max.x <= pill.min.x, "{w}x{hgt}: 'Table Design' ends at {} under the pill that starts at {}", last.max.x, pill.min.x);
++    }
++}
++
++/// A wide window needs no scrolling: the tabs are where they were.
++#[test]
++fn a_wide_window_does_not_scroll_its_tabs() {
++    let _g = lock();
++    let mut h = editor(1280.0, 800.0);
++    let home = rect_of(&h, "Home");
++    let pill = rect_of(&h, "Simple ribbon");
++    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(pill.min.x - 40.0, pill.center().y)));
++    h.input_mut().events.push(egui::Event::MouseWheel {
++        unit: egui::MouseWheelUnit::Point,
++        delta: egui::vec2(-3000.0, 0.0),
++        phase: egui::TouchPhase::Move,
++        modifiers: Default::default(),
++    });
++    h.run_steps(3);
++    assert_eq!(rect_of(&h, "Home"), home);
++}
