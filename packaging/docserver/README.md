@@ -125,7 +125,7 @@ ONLYOFFICE's names first (same meaning), then ours (`DOCSERVER_*`). The containe
 | `DOCSERVER_PROVIDER` | `docsapi` | The name in the audit log. |
 | `DOCSERVER_MAX_DOCUMENT_MB` | `100` | Largest document it downloads. |
 | `DOCSERVER_KEEP_CLOSED_HOURS`, `DOCSERVER_KEEP_ABANDONED_DAYS` | `168`, `7` | Retention of closed and abandoned sessions in `/data`. |
-| `DOCSERVER_CLOSE_IDLE_MINUTES` | `5` | A page that went away is closed (and saved) after this many idle minutes. |
+| `DOCSERVER_CLOSE_IDLE_MINUTES` | `5`, `15` with co-editing on | A page that went away is closed (and saved) after this many idle minutes. With co-editing a member that lost its network for longer than this comes back to a closed session (its unsent edits are shown to it, not merged), hence 15 (owner W-O2); a live connection's messages count as activity. |
 | `DOCSERVER_COEDIT` | `auto` | `auto`: on when the engine tool (`DOCSERVER_COEDIT_CLI`, `/app/diff/docs-cli` in the image) is present, else off. `on`: editors that open the same `document.key` edit it together (ONLYOFFICE's contract: the same key is one editing session; Docs files only, see [Co-editing](#co-editing)); without the tool a crashed last editor's recent edits are lost (a warning at start). `off`: every open is a private copy, the last save wins. |
 | `DOCSERVER_COEDIT_MAX_USERS` | `20` | Most people connected to one document. A further one is refused ("the document is full"). |
 | `DOCSERVER_COEDIT_MAX_STEP_KB`, `DOCSERVER_COEDIT_MAX_MSGS_PER_S` | `256`, `50` | The largest group of edit steps one message may carry, and how many messages one person may send per second; over either, the message is refused. |

@@ -34,7 +34,8 @@ mkdir -p "$CTX/diff"; cp "$T/linux-docs/release/docs-diff" "$T/linux-sheets/rele
 
 cp "$T/linux/release/hoshiya-serve" "$T/linux/release/fake-hrm" "$CTX/"
 rm -rf "$CTX/dist" && mkdir -p "$CTX/dist" && cp -r "$DOCS_DIST" "$CTX/dist/docs-web" && cp -r "$SHELL_DIST" "$CTX/dist/shell"
-for x in sheets-web slides-web pdf-web; do [ -f "$DIST_ROOT/$x/index.html" ] && cp -r "$DIST_ROOT/$x" "$CTX/dist/$x" || echo "build.sh: no $x in $DIST_ROOT (not in the image)"; done
+# docs-web-coedit: the co-edit build of Docs (PLAN phase 9, P9-O13), loaded by the wrapper only for a co-editing room
+for x in docs-web-coedit sheets-web slides-web pdf-web; do [ -f "$DIST_ROOT/$x/index.html" ] && cp -r "$DIST_ROOT/$x" "$CTX/dist/$x" || echo "build.sh: no $x in $DIST_ROOT (not in the image)"; done
 cp "$HERE/entrypoint.sh" "$CTX/entrypoint.sh"
 cp "$REPO/brand/brand.toml" "$CTX/brand.toml"
 cp "$REPO/domains/docs/crates/docs-translit/tests/fixtures/word/01-split-runs.docx" "$CTX/sample.docx"

@@ -145,6 +145,11 @@ impl Client {
         self.pending.len()
     }
 
+    /// The text the pending groups carry (what this user would lose if they were never sent: shown before a resync, O6).
+    pub fn pending_text(&self) -> String {
+        self.pending.iter().flat_map(|p| p.steps.iter().map(Step::told)).collect()
+    }
+
     /// Diagnostics: each pending group's client seq and the base it was last sent with.
     pub fn pending_state(&self) -> Vec<(u64, Option<u64>)> {
         self.pending.iter().map(|p| (p.cseq, p.sent)).collect()
@@ -205,6 +210,11 @@ impl Client {
     /// The server's `welcome` named `last` as this session's last group in the log (`steps.md` 3): new groups continue after
     /// it. A client made fresh for a reload of the same session (a resync) must call it before its first group, or its groups
     /// would reuse cseqs the server already holds and be dropped as resends.
+    /// The cseq of this client's newest group (0 = none yet): its own groups up to it are in the editor's model.
+    pub fn last_cseq(&self) -> u64 {
+        self.next_cseq - 1
+    }
+
     pub fn welcomed(&mut self, last: u64) {
         self.last_logged = self.last_logged.max(last);
         self.next_cseq = self.next_cseq.max(last + 1);

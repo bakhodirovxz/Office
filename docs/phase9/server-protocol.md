@@ -56,7 +56,7 @@ payload no replica can read (`bad_steps`) and a passthrough `mediaSet` (`passthr
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `welcome` | `protocol`, `room`, `client`, `last`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `last` is this session's last group in the log (`cseq`, 0 = none): a new client continues at `last + 1` with `prev = last`; `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
+| `welcome` | `protocol`, `room`, `client`, `last`, `max_step`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `last` is this session's last group in the log (`cseq`, 0 = none): a new client continues at `last + 1` with `prev = last`; `max_step` is the most bytes one group's `steps` may have (`coedit_max_step_kb`; WP6: the editor refuses a larger group itself, since a message past the frame limit closes the socket instead of being answered); `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
 | `remote` | `records` | other users' records, in order |
 | `ack` | `seq`, `cseq` | your group is `seq` in the log (after the sync to disk) |
 | `reject` | `head`, `cseq` | stale base, see above |
@@ -86,8 +86,17 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
   (`original.bin`), never a model snapshot.
 - **Autosave** `POST /ds/session/{sid}/autosave?seq=N`: the recovery copy (a .docx), as outside a room; it no longer moves the room's
   snapshot (`"snapshot": false`).
-- **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: taken only when `N` equals the head, else **409 `catch_up`**: apply the
-  tail and send again. Callback status 6 with `users` = you and `actions` `[{type:2}]`.
+  The session's recovery copy keeps the seq it names (`autosave.seq`).
+- **The room's final file** (the last editor gone, review M1/M2): the snapshot when it holds the whole log; else, with the engine
+  tool, the snapshot with the log applied (preferred to any client's copy); else the newest by seq of the closing editor's copy, the
+  room's newest save, the closing session's recovery copy and the snapshot when it is a file (`coedit.final_stale` audited when behind).
+- **A close of an editor that is not the last** with a copy (H1): the copy is kept as that session's recovery copy (a version of its
+  own history at the quiet close) and audited (`coedit.close_copy`), never dropped.
+- **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: `N` above the head is **409 `catch_up`**. With the engine tool (`coedit_cli`)
+  the stored file is the server's own (the snapshot with the log applied, at the head), never the client's bytes; without it the
+  client's copy is stored, and since the p9-web review (M6) a copy a little behind the head is taken too (a busy room no longer
+  refuses every save). The room remembers the newest save (`room.json` `saved`: seq, session, version) as a candidate for its final
+  file. Callback status 6 with `users` = you and `actions` `[{type:2}]`.
 - **Close** `POST /ds/session/{sid}/close?seq=N` with the final copy as the body (as today): used as the room's final file when `N` is
   the head. Not the last editor: the server answers `{"status":null,"callback":"ok"|null}` (the status 1 for the disconnect, when it was
   sent) and does nothing else. The last editor: after `coedit_grace_s` the server makes the file (this copy, else the snapshot with the log applied by
@@ -100,6 +109,11 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
 sync. A view session receives records and presence and sends none. A comment or review session is refused steps (`read_only`) until WP8 extends
 `DocsPolicy` (`coedit::DocsPolicy`, which already reads the step kinds) with the comment and review rules. The protection rule
 (PLAN 10.3) is by the document: `w:documentProtection` with enforcement on makes the first editor the only one who may type.
+
+## The web client (WP6/WP7)
+
+`services/docserver/static/coedit.js` (`/ds/coedit.js`, loaded by `editor.js` only for a co-editing session) and the co-edit build of
+Docs (`/docs-coedit/`, `docs-coedit-web`): `docs/phase9/wp6-wp7.md`.
 
 ## Open ends for stream A / WP6
 

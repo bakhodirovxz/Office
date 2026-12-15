@@ -1,0 +1,30 @@
+# Phase 9 WP6/WP7: the editor end of Docs co-editing in the browser (docs/phase9/wp6-wp7.md section 1): the `wordcraft:coedit*`
+# messages of the docserver wrapper, the `docs_coedit::room` calls, presence and the remote carets.
+# Owner P9-O13 = (a): linked only by the co-edit build of the Docs web app (`docs-web --features coedit`, domain.toml [web] features),
+# never by the default docs-web, docs-desktop or docs-cli.
+[package]
+name = "docs-coedit-web"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+description = "Docs co-editing in the web editor: the wrapper bridge, room calls, presence and remote carets"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+docs-coedit = { path = "../docs-coedit" }
+wordcraft-doc = { path = "../../../../upstream/wordcraft/crates/doc", features = ["coedit"] }
+wordcraft-engine = { path = "../../../../upstream/wordcraft/crates/engine", features = ["coedit"] }
+wordcraft-ui-egui = { path = "../../../../upstream/wordcraft/crates/ui-egui" }
+egui = "0.36"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Window", "Location", "MessageEvent", "UrlSearchParams", "Storage"] }

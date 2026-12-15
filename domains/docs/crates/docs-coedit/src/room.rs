@@ -1,7 +1,7 @@
 //! The engine seam (patch wordcraft/0170, `Session::coedit`): a [`Room`] installed in a `Session` is told about every change a
 //! command makes (it captures the steps and queues them), answers Undo and Redo with selective undo of the user's own
 //! groups, and the bridge feeds it the server's entries through [`receive`]. Outside a room the session is untouched.
-use wordcraft_doc::Document;
+use wordcraft_doc::{Document, Pos};
 use wordcraft_engine::{Coedit, Session};
 
 use crate::capture::capture_checked;
@@ -105,12 +105,22 @@ fn with_room<T>(s: &mut Session, f: impl FnOnce(&mut Room, &mut Session) -> T) -
 /// Entries from the server (acks and remote groups, in seq order): the model is updated, the selection mapped, and the
 /// events to show returned (dropped text, notices, a resync request).
 pub fn receive(s: &mut Session, entries: &[Entry]) -> Vec<Event> {
+    receive_mapping(s, entries, &mut [])
+}
+
+/// [`receive`], also mapping `extra` positions through the remote steps (other users' carets, PLAN 7).
+pub fn receive_mapping(s: &mut Session, entries: &[Entry], extra: &mut [Pos]) -> Vec<Event> {
     with_room(s, |r, s| {
         r.changed(&mut s.doc, true);
-        let mut sel = [s.sel.anchor.clone(), s.sel.focus.clone()];
+        let mut sel: Vec<Pos> = [s.sel.anchor.clone(), s.sel.focus.clone()].into_iter().chain(extra.iter().cloned()).collect();
         let ev = r.client.on_entries_mapping(entries, &mut s.doc, &mut sel);
         r.last = s.doc.clone();
-        [s.sel.anchor, s.sel.focus] = sel;
+        let mut sel = sel.into_iter();
+        s.sel.anchor = sel.next().unwrap_or_default();
+        s.sel.focus = sel.next().unwrap_or_default();
+        for (x, p) in extra.iter_mut().zip(sel) {
+            *x = p;
+        }
         s.touch();
         s.clamp_selection();
         let mut all = std::mem::take(&mut r.events);
@@ -136,6 +146,25 @@ pub fn refused(s: &mut Session, cseq: u64, reason: &str) -> Vec<Event> {
 /// Sending may go on after an [`Event::Retry`] (call it about a second later).
 pub fn resume(s: &mut Session) {
     with_room(s, |r, _| r.client.resume());
+}
+
+/// A save stamps the copy it writes (`Session::stamp_save`: modified time, last author, revision, created when empty, the zoom shown):
+/// per-copy metadata, not an edit of the room. Put back to what the room holds, so a save sends no group: sent, it moved the room's
+/// head between the saved copy and its `?seq=`, and every save in a room was answered `catch_up` (docs/phase9/wp6-wp7.md, F-W2).
+pub fn unstamp(s: &mut Session) {
+    with_room(s, |r, s| {
+        let (a, b) = (&r.last.core, &mut s.doc.core);
+        // only a stamp (it always moves the revision): an edit of the other fields in File > Properties stays an edit of the room
+        if a.revision != b.revision {
+            b.modified = a.modified.clone();
+            b.revision = a.revision;
+            b.last_modified_by = a.last_modified_by.clone();
+            b.created = a.created.clone();
+        }
+        if s.doc.settings.zoom != r.last.settings.zoom {
+            s.doc.settings.zoom = r.last.settings.zoom;
+        }
+    });
 }
 
 /// The groups to send now.

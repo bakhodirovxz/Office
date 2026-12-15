@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# scripts/build.sh <domain|all|services> <desktop|web|cli|all> [--release] [--msvc]   (PLAN WP3, WP13)
+# scripts/build.sh <domain|all|services> <desktop|web|web-coedit|cli|all> [--release] [--msvc]   (PLAN WP3, WP13)
+# web-coedit (docs only, PLAN phase 9 P9-O13): the co-edit build of the web app (`--features coedit`) into $OFFICE_TARGET/dist/<d>-web-coedit;
+#   the docserver wrapper loads it only for a co-editing room. `web` does not build it.
 # --msvc: target x86_64-pc-windows-msvc into $OFFICE_TARGET/msvc/<d> (desktop and cli only; `services` builds convert, convert-api, hoshiya (suite-desktop) and hoshiya-serve;
 #   `all --msvc` also builds services). Needs VS Build Tools (docs/phase4/msvc.md).
 # One build at a time (build lock), RAM gate, log and wall time. Output on E: only.
@@ -11,7 +13,7 @@ set -uo pipefail
 . "$(dirname "$0")/env.sh"
 . "$OFFICE_ROOT/scripts/lib/lock.sh"
 cd "$OFFICE_ROOT"
-d=${1:?domain|all}; what=${2:?desktop|web|cli|all}; shift 2
+d=${1:?domain|all}; what=${2:?desktop|web|web-coedit|cli|all}; shift 2
 release=""; msvc=""; for a in "$@"; do [ "$a" = "--release" ] && release=1; [ "$a" = "--msvc" ] && msvc=1; done
 
 if [ "$d" = all ]; then
@@ -29,7 +31,8 @@ mkdir -p "$OFFICE_TARGET/logs" "$OFFICE_TARGET/dist"
 log="$OFFICE_TARGET/logs/build-$d-$what${release:+-release}${msvc:+-msvc}.log"
 export CARGO_TARGET_DIR="$OFFICE_TARGET/${msvc:+msvc/}$d"
 mt=""; [ -n "$msvc" ] && mt="--target x86_64-pc-windows-msvc"
-[ "$what" = web ] && [ -n "$msvc" ] && { echo "--msvc: no web target"; exit 2; }
+case "$what" in web|web-coedit) [ -n "$msvc" ] && { echo "--msvc: no web target"; exit 2; };; esac
+[ "$what" = web-coedit ] && [ "$d" != docs ] && { echo "web-coedit: docs only (PLAN phase 9 O2)"; exit 2; }
 export CARGO_BUILD_JOBS=4
 [ "${OFFICE_FONTS:-parity}" = all ] || { [ "$d" = slides ] || unset CRAFT_FONTS_DIR; }
 mf="domains/$d/Cargo.toml"
@@ -57,6 +60,9 @@ overlay_prepare() {
   local fav="$OFFICE_OVERLAY_DIR/favicon.ico"
   [ "$(cygpath -m "$PWD/$web" | cut -c1-2)" = "$(cygpath -m "$fav" | cut -c1-2)" ] && fav=$(realpath --relative-to="$(cygpath -u "$PWD/$web")" "$(cygpath -u "$fav")")
   sed -e "s|{{APP_NAME}}|$name|g" -e "s|{{FAVICON}}|$fav|g" "$web/index.html.in" > "$web/index.html"
+  # the co-edit build: the same page, the bin built with `--features coedit` (domain.toml [web] features)
+  [ "$what" = web-coedit ] && sed -e 's|data-bin="\([^"]*\)"|data-bin="\1" data-cargo-features="coedit"|' "$web/index.html" > "$web/index-coedit.html"
+  return 0
 }
 
 run() {
@@ -72,10 +78,11 @@ run() {
                   cargo build --locked -j 4 $mt ${release:+--release} --manifest-path "$mf" -p "$d-cli" $dp; fi ;;
     web)     # sccache cannot spawn rustc for web-sys (command line too long on Windows), so web builds run without it
              (unset RUSTC_WRAPPER; cd "domains/$d/apps/$d-web" && TRUNK_BUILD_DIST="$OFFICE_TARGET/dist/$d-web" trunk build ${release:+--release} --locked) ;;
+    web-coedit) (unset RUSTC_WRAPPER; cd "domains/$d/apps/$d-web" && TRUNK_BUILD_DIST="$OFFICE_TARGET/dist/$d-web-coedit" trunk build index-coedit.html ${release:+--release} --locked) ;;
     *) echo "unknown target $what"; return 2 ;;
   esac
   local rc=$?; local secs=$((SECONDS - t0))
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -Is)" "$d" "$what${release:+-release}${msvc:+-msvc}" "$rc" "$secs" "wrapper=$([ "$what" = web ] && echo none || echo "${RUSTC_WRAPPER:-none}")" >> "$OFFICE_TARGET/logs/times.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -Is)" "$d" "$what${release:+-release}${msvc:+-msvc}" "$rc" "$secs" "wrapper=$(case "$what" in web*) echo none;; *) echo "${RUSTC_WRAPPER:-none}";; esac)" >> "$OFFICE_TARGET/logs/times.tsv"
   echo "== $d $what done rc=$rc in ${secs}s"; return $rc
 }
 

@@ -32,3 +32,4 @@ ci/web-smoke/test-results/
 __pycache__/
 *.keystore
 *.jks
+/domains/*/apps/*-web/index-coedit.html

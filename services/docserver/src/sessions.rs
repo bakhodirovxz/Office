@@ -132,6 +132,9 @@ pub struct AutosaveRec {
     pub after: u64,
     pub sha256: String,
     pub at: u64,
+    /// in a co-editing room: the room's log position the copy holds (`?seq=`), so the room's final file can tell it from a newer one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
 }
 
 impl SessionRecord {
@@ -512,16 +515,28 @@ impl Docserver {
         ct_eq(sha256_hex(&b).as_bytes(), v.sha256.as_bytes()).then_some(b)
     }
 
-    pub fn put_autosave(&self, sid: &str, bytes: &[u8], now: u64) -> Result<(), SessErr> {
+    pub fn put_autosave(
+        &self,
+        sid: &str,
+        bytes: &[u8],
+        seq: Option<u64>,
+        now: u64,
+    ) -> Result<(), SessErr> {
         let _g = lock();
         let mut rec = self.open_session(sid)?;
         self.room(&rec, bytes.len(), false)?;
-        self.set_autosave(&mut rec, bytes, now)?;
+        self.set_autosave(&mut rec, bytes, seq, now)?;
         self.store(&rec)
     }
 
     /// `put_autosave` without the store: `autosave.bin` and its entry in `rec`. Call under the lock.
-    fn set_autosave(&self, rec: &mut SessionRecord, bytes: &[u8], now: u64) -> Result<(), SessErr> {
+    fn set_autosave(
+        &self,
+        rec: &mut SessionRecord,
+        bytes: &[u8],
+        seq: Option<u64>,
+        now: u64,
+    ) -> Result<(), SessErr> {
         self.write_stored(
             &self
                 .session_dir(&rec.sid)
@@ -533,6 +548,7 @@ impl Docserver {
             after: rec.versions.len() as u64,
             sha256: sha256_hex(bytes),
             at: now,
+            seq,
         });
         rec.last_activity = now;
         Ok(())
@@ -583,7 +599,7 @@ impl Docserver {
         let mut rec = self.load_session(sid).ok_or(SessErr::NotFound)?;
         let from = match last {
             Some(b) if rec.closed.is_none() && rec.perms.edit => {
-                self.set_autosave(&mut rec, b, now)?;
+                self.set_autosave(&mut rec, b, None, now)?;
                 "close"
             }
             _ => "autosave",

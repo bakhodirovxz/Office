@@ -477,15 +477,25 @@ impl Docserver {
             return Some(CloseOut::quiet());
         }
         if remaining > 0 {
+            // not the last editor: the room goes on and the final file is made later. A copy it sent is kept (the session's recovery
+            // copy, which the quiet close makes a version of its own history) and audited, never dropped: it may hold groups the page
+            // could not send before it went (review H1)
+            if let Some((b, seq)) = &copy {
+                let kept = self.put_autosave(sid, b, *seq, now).is_ok();
+                self.audit(
+                    "coedit.close_copy",
+                    json!({"session": crate::audit::sid_ref(sid), "room": room.id, "seq": seq, "head": room.head(), "kept": kept}),
+                );
+            }
             self.coedit_quiet_close(sid, now);
             self.coedit_announce_left(&rec, &left);
             return Some(CloseOut::quiet());
         }
         if defer && self.coedit.cfg.grace_s > 0 {
             let epoch = room.begin_closing(sid);
-            if let Some((b, _)) = &copy {
+            if let Some((b, seq)) = &copy {
                 // a restart in the grace must not lose it: the close then promotes this recovery copy
-                let _ = self.put_autosave(sid, b, now);
+                let _ = self.put_autosave(sid, b, *seq, now);
             }
             let (ds, room, sid) = (self.clone(), room.clone(), sid.to_string());
             let grace = self.coedit.cfg.grace_s;
@@ -516,10 +526,7 @@ impl Docserver {
             self.coedit_quiet_close(sid, now);
             return CloseOut::quiet();
         };
-        let (bytes, how) = match copy {
-            Some((b, Some(s))) if s == head => (Some(b), "client"),
-            c => self.coedit_final_bytes(sid, room, c, head, snap),
-        };
+        let (bytes, how) = self.coedit_final_bytes(sid, room, copy, head, snap);
         let r = self.close_with(sid, bytes.as_deref(), now);
         let mut status = r.as_ref().ok().map(|c| c.status);
         if head > snap && status == Some(4) {
@@ -551,8 +558,11 @@ impl Docserver {
         }
     }
 
-    /// The bytes the last close promotes: the room's snapshot when it holds the whole log, else the snapshot with the log applied by the
-    /// engine tool, else what the session's recovery copy holds, else the newest saved copy (said so in the audit log).
+    /// The bytes the last close promotes (review M1, M2): the room's snapshot when it holds the whole log; else, with the engine tool,
+    /// the snapshot with the log applied (the server's own file, preferred to any client's); else the newest of the candidates by the
+    /// seq they hold: the closing editor's copy, the newest save of any editor of the room, the closing session's recovery copy and the
+    /// snapshot when it is a file (said so in the audit log when it is behind the head). `(None, "recovery_copy")`: the close promotes
+    /// the recovery copy itself.
     fn coedit_final_bytes(
         &self,
         sid: &str,
@@ -573,40 +583,112 @@ impl Docserver {
         if snap == head && !model {
             return (base, "snapshot");
         }
-        if let (Some(h), Some(base)) = (self.coedit.headless(), &base) {
-            match h.apply(
-                &room.file_type(),
-                base,
-                model,
-                &room.steps_after(snap),
-                false,
-            ) {
-                Ok(b)
-                    if crate::ooxml::check(&b, &room.file_type(), self.max_document_mb << 20)
-                        .is_ok() =>
-                {
-                    return (Some(b), "headless");
-                }
-                Ok(_) => {
-                    eprintln!("docserver: coedit: the headless result is not a sound document")
-                }
-                Err(e) => eprintln!("docserver: coedit: headless apply failed: {e}"),
+        if let (Some(h), Some(b)) = (self.coedit.headless(), &base)
+            && let Some(f) = self.coedit_headless_file(room, &*h, b, model, snap)
+        {
+            return (Some(f), "headless");
+        }
+        // (seq, rank on a tie, bytes or None for the recovery copy, how)
+        let mut best: Option<(u64, u8, Option<Vec<u8>>, &'static str)> = None;
+        let mut offer = |c: (u64, u8, Option<Vec<u8>>, &'static str)| {
+            if best.as_ref().is_none_or(|b| (c.0, c.1) > (b.0, b.1)) {
+                best = Some(c);
+            }
+        };
+        if let Some((b, Some(s))) = copy
+            && s <= head
+        {
+            offer((
+                s,
+                3,
+                Some(b),
+                if s == head { "client" } else { "stale_copy" },
+            ));
+        }
+        if let Some((s, by, n)) = room.saved()
+            && s <= head
+            && let Some(b) = self.read_version(&by, n)
+        {
+            offer((s, 2, Some(b), "saved"));
+        }
+        if let Some(a) = self.load_session(sid).and_then(|r| r.autosave) {
+            // a copy from before this change has no seq: as old as the snapshot
+            offer((
+                a.seq.filter(|s| *s <= head).unwrap_or(snap),
+                1,
+                None,
+                "recovery_copy",
+            ));
+        }
+        if !model {
+            offer((snap, 0, base, "stale_snapshot"));
+        }
+        let Some((s, _, bytes, how)) = best else {
+            return (None, "stale_snapshot");
+        };
+        if s < head {
+            self.audit(
+                "coedit.final_stale",
+                json!({"room": room.id, "head": head, "snapshot": snap, "used": how, "seq": s}),
+            );
+        }
+        (bytes, how)
+    }
+
+    /// The room's file at its head from the snapshot and the log (the engine tool); None when it fails or is not a sound document.
+    fn coedit_headless_file(
+        &self,
+        room: &Room,
+        h: &dyn headless::HeadlessApply,
+        base: &[u8],
+        model: bool,
+        snap: u64,
+    ) -> Option<Vec<u8>> {
+        match h.apply(
+            &room.file_type(),
+            base,
+            model,
+            &room.steps_after(snap),
+            false,
+        ) {
+            Ok(b)
+                if crate::ooxml::check(&b, &room.file_type(), self.max_document_mb << 20)
+                    .is_ok() =>
+            {
+                Some(b)
+            }
+            Ok(_) => {
+                eprintln!("docserver: coedit: the headless result is not a sound document");
+                None
+            }
+            Err(e) => {
+                eprintln!("docserver: coedit: headless apply failed: {e}");
+                None
             }
         }
-        self.audit(
-            "coedit.final_stale",
-            json!({"room": room.id, "head": head, "snapshot": snap}),
-        );
-        match copy {
-            // a copy at the snapshot's seq is as new as it, and unlike a model snapshot it is a file (review N6)
-            Some((b, Some(s))) if s > snap || (model && s == snap) => (Some(b), "stale_copy"),
-            // the recovery copy the closing editor handed over (kept at the start of the grace) is newer than the snapshot
-            _ if self.load_session(sid).is_some_and(|r| r.autosave.is_some()) => {
-                (None, "recovery_copy")
-            }
-            _ if model => (None, "stale_snapshot"),
-            _ => (base, "stale_snapshot"),
+    }
+
+    /// The file a save in the room stores (review M2, M6): with the engine tool, the room's own file at its head (a client's copy is not
+    /// trusted for it, and a copy a little behind the head in a busy room is no longer refused); else the client's copy, which must not be
+    /// ahead of the head. Returns the bytes and the seq they hold.
+    pub(crate) fn coedit_save_bytes(
+        &self,
+        room: &Room,
+        body: Vec<u8>,
+        seq: u64,
+    ) -> Result<(Vec<u8>, u64), crate::sessions::SessErr> {
+        let head = room.head();
+        if seq > head {
+            return Err(crate::sessions::SessErr::Conflict(format!(
+                "catch up: the room is at seq {head}, the copy at {seq}"
+            )));
         }
+        if let (Some(h), Some((base, snap, model))) = (self.coedit.headless(), room.snapshot_at())
+            && let Some(f) = self.coedit_headless_file(room, &*h, &base, model, snap)
+        {
+            return Ok((f, head.max(snap)));
+        }
+        Ok((body, seq))
     }
 
     /// The idle close of a session that joined a room: true when it was handled here.

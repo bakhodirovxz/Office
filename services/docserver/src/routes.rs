@@ -14,6 +14,8 @@ use std::sync::Arc;
 const API_JS: &str = include_str!("../static/api.js");
 const EDITOR_HTML: &str = include_str!("../static/editor.html");
 const EDITOR_JS: &str = include_str!("../static/editor.js");
+/// The live channel of a co-editing room (PLAN phase 9, WP6/WP7): fetched by `editor.js` only for a co-editing session.
+const COEDIT_JS: &str = include_str!("../static/coedit.js");
 /// The one line of `editor.js` that `allow_opaque_origin` changes (D3b): the wrapper then accepts a `null` host origin.
 const OPAQUE_OFF: &str = "var OPAQUE = false;";
 
@@ -105,6 +107,15 @@ impl Docserver {
                     )
                 })
             })
+            .route(
+                "/ds/coedit.js",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                        COEDIT_JS,
+                    )
+                }),
+            )
             .merge(self.session_routes())
             .merge(self.plugin_routes())
             .merge(self.history_routes())

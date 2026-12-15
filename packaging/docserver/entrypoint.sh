@@ -144,7 +144,7 @@ internal_url = $(q "$DOCSERVER_INTERNAL_URL")
 max_document_mb = ${DOCSERVER_MAX_DOCUMENT_MB:-100}
 keep_closed_hours = ${DOCSERVER_KEEP_CLOSED_HOURS:-168}
 keep_abandoned_days = ${DOCSERVER_KEEP_ABANDONED_DAYS:-7}
-close_idle_minutes = ${DOCSERVER_CLOSE_IDLE_MINUTES:-5}
+close_idle_minutes = ${DOCSERVER_CLOSE_IDLE_MINUTES:-$([ "$COEDIT" = true ] && echo 15 || echo 5)}
 allow_opaque_origin = $OPAQUE
 coedit = $COEDIT
 coedit_max_users = ${DOCSERVER_COEDIT_MAX_USERS:-20}

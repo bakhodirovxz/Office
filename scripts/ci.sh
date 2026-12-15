@@ -382,9 +382,9 @@ job_test_ours() {
     [ "$d" = pdf ] && filt='not (binary_id(=pdf-desktop::bin/pdf) & (test(=tests::egui_wgpu_carries_the_surface_size_fit) | test(=tests::egui_wgpu_returns_a_surface_it_cannot_configure_as_an_error) | test(=tests::winit_carries_the_windows_11_monitor_scale_fix)))' || filt="all()"
     if [ "$d" = docs ]; then
       # docs-cli links docs-coedit, which turns on wordcraft's `coedit` feature for the whole workspace build; the shipped docs-web and
-      # docs-desktop are built without it (review N9): test the rest without docs-cli/docs-coedit, then those two with the feature
-      bstep "domain-tests-$d" env CARGO_TARGET_DIR="$(target_dir_domain "$d")" cargo nextest run --workspace --exclude docs-cli --exclude docs-coedit --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 --manifest-path "domains/$d/Cargo.toml" -E "$filt" || rc=1
-      bstep "domain-tests-$d-coedit" env CARGO_TARGET_DIR="$(target_dir_domain "$d")" cargo nextest run -p docs-cli -p docs-coedit --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 --manifest-path "domains/$d/Cargo.toml" -E "$filt" || rc=1
+      # docs-desktop are built without it (review N9): test the rest without docs-cli/docs-coedit(-web), then those three with the feature
+      bstep "domain-tests-$d" env CARGO_TARGET_DIR="$(target_dir_domain "$d")" cargo nextest run --workspace --exclude docs-cli --exclude docs-coedit --exclude docs-coedit-web --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 --manifest-path "domains/$d/Cargo.toml" -E "$filt" || rc=1
+      bstep "domain-tests-$d-coedit" env CARGO_TARGET_DIR="$(target_dir_domain "$d")" cargo nextest run -p docs-cli -p docs-coedit -p docs-coedit-web --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 --manifest-path "domains/$d/Cargo.toml" -E "$filt" || rc=1
       continue
     fi
     bstep "domain-tests-$d" env CARGO_TARGET_DIR="$(target_dir_domain "$d")" cargo nextest run --workspace --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 --manifest-path "domains/$d/Cargo.toml" -E "$filt" || rc=1
@@ -422,6 +422,8 @@ job_bind() {
 job_coedit() {
   local rc=0 m=domains/docs/Cargo.toml t n="${1:-${COEDIT_FUZZ_SESSIONS:-200}}"; t="$(target_dir_domain docs)"
   bstep coedit-tests env CARGO_TARGET_DIR="$t" cargo test --release --locked -j 6 --manifest-path "$m" -p docs-coedit --lib --test codec --test suite --test s0 --test review -- --nocapture || rc=1
+  # the web bridge (WP6/WP7): message codec and the room calls on a Session (two members through the reference sequencer)
+  bstep coedit-web-tests env CARGO_TARGET_DIR="$t" cargo test --release --locked -j 6 --manifest-path "$m" -p docs-coedit-web --lib || rc=1
   bstep "coedit-fuzz-$n" env CARGO_TARGET_DIR="$t" COEDIT_FUZZ_SESSIONS="$n" COEDIT_FUZZ_THREADS="${COEDIT_FUZZ_THREADS:-4}" COEDIT_FUZZ_XML=1 cargo test --release --locked -j 6 --manifest-path "$m" -p docs-coedit --test fuzz || rc=1
   return $rc
 }
@@ -432,6 +434,8 @@ job_build() {
   [ "$NO_BUILD" != 1 ] && [ ! -x scripts/build.sh ] && { note "scripts/build.sh missing (WP3)"; return 2; }
   for d in $(domains_arg "${1:-all}"); do
     for k in $kinds; do bstep "build-$d-$k" scripts/build.sh "$d" "$k" --release || rc=1; done
+    # the co-edit build of the Docs web app (PLAN phase 9, P9-O13): its own dist and sizes row
+    [ "$d" = docs ] && [[ " $kinds " == *" web "* ]] && { bstep "build-docs-web-coedit" scripts/build.sh docs web-coedit --release || rc=1; }
   done
   return $rc
 }
@@ -454,6 +458,20 @@ npm_sizes() {
     echo "npm: $np not built, skipped" | tee -a "$JOB_LOG"
   fi
   return $rc
+}
+# The co-edit build of the Docs web app (PLAN phase 9 WP6, owner P9-O13): its own absolute budget, `[docs-coedit]` (no base: the
+# default Docs budget is not raised). Skipped when not built (`ci.sh build docs web` builds it, or `scripts/build.sh docs web-coedit`).
+coedit_sizes() {
+  local B=web/budgets.toml dist="${CI_DIST_ROOT:-$OFFICE_TARGET/dist}/docs-web-coedit" f raw=0 gz=0 br=0 js=0 wmax jmax
+  wmax=$(toml_get "$B" docs-coedit wasm_br_max); jmax=$(toml_get "$B" docs-coedit js_br_max)
+  ls "$dist"/*.wasm >/dev/null 2>&1 || { echo "docs-coedit: $dist not built, skipped" | tee -a "$JOB_LOG"; return 0; }
+  for f in "$dist"/*.wasm; do raw=$((raw+$(bytes "$f"))); gz=$((gz+$(gz_bytes "$f"))); br=$((br+$(br_bytes "$f"))); done
+  for f in "$dist"/*.js; do [ -e "$f" ] && js=$((js+$(br_bytes "$f"))); done
+  printf '%-7s %-9s %12s %12s %12s %12s %12s %s/%s
+' docs+co dist "$raw" "$gz" "$br" "$wmax" "$((wmax - br))" "$js" "$jmax" | tee -a "$JOB_LOG"
+  [ "$br" -gt "$wmax" ] && { echo "FAIL docs-coedit: wasm brotli $br exceeds $wmax" | tee -a "$JOB_LOG"; return 1; }
+  [ "$js" -gt "$jmax" ] && { echo "FAIL docs-coedit: js brotli $js exceeds $jmax" | tee -a "$JOB_LOG"; return 1; }
+  return 0
 }
 # The shell (Phase 4 WP7): HTML + JS + CSS + catalog + the font, brotli, against [shell] br_max. Measured on the sources (no build needed).
 shell_sizes() {
@@ -512,6 +530,7 @@ job_sizes() {
   command -v brotli >/dev/null 2>&1 && { shell_sizes || { [ $rc -lt 1 ] && rc=1; }; plugins_sizes || { [ $rc -lt 1 ] && rc=1; }; }
   [ "$baseline" = 1 ] && DETAIL="${DETAIL:+$DETAIL; }baseline table only"
   [ "$baseline" = 0 ] && { npm_sizes || { [ $rc -lt 1 ] && rc=1; }; }
+  [ "$baseline" = 0 ] && command -v brotli >/dev/null 2>&1 && { coedit_sizes || { [ $rc -lt 1 ] && rc=1; }; }
   return $rc
 }
 
@@ -693,6 +712,10 @@ job_docserver() {
     [ -x ci/web-smoke/node_modules/.bin/playwright ] || [ -x ci/web-smoke/node_modules/.bin/playwright.cmd ] || step npm-ci npm ci --prefix ci/web-smoke || return 2
     pw_step playwright-docserver playwright.docserver.config.ts DS_BIN="$SVC_T/debug/hoshiya-serve$EXE" FAKE_HRM_BIN="$SVC_T/debug/fake-hrm$EXE" FAKE_DIFF_BIN="$SVC_T/debug/fake_diff$EXE" DIST="$dist" || rc=1
     pw_step playwright-bridge-docs playwright.bridge-docs.config.ts DOCS_DIST="$dist/docs-web" || rc=1
+    # PLAN phase 9 WP6/WP7: two and three tabs co-editing through a real room (the co-edit build, DOCSERVER_COEDIT on; plain http)
+    if [ -f "$dist/docs-web-coedit/index.html" ]; then
+      pw_step playwright-coedit-docs playwright.coedit-docs.config.ts DS_BIN="$SVC_T/debug/hoshiya-serve$EXE" DIST="$dist" ${COEDIT_LONG:+COEDIT_LONG=$COEDIT_LONG} || rc=1
+    else note "no $dist/docs-web-coedit (run: scripts/build.sh docs web-coedit --release): the co-editing specs did not run"; rc=1; fi
     # R6 (docs/phase5/r6.md): the Sheets, Slides and PDF bridges the server's xlsx/pptx/pdf edit sessions use
     for x in sheets slides pdf; do
       [ -d "$dist/$x-web" ] || { note "no $dist/$x-web (run: scripts/ci.sh build $x web)"; rc=1; continue; }
@@ -862,9 +885,9 @@ profile_jobs() { # prints "job args" lines
            diff_has '^sidecars/' && echo sidecars
            diff_has '^(i18n/converter\.tsv|services/convert-api/ui/)' && echo convert-ui
            diff_has '^(web/shell/|web/plugins/|services/suite-serve/|scripts/shell-dist\.sh)' && echo shell
-           diff_has '^(domains/docs/crates/docs-coedit/|patches/wordcraft/017[0-4]-|domains/docs/domain\.toml)' && echo coedit
+           diff_has '^(domains/docs/crates/docs-coedit(-web)?/|patches/wordcraft/017[0-5]-|domains/docs/domain\.toml)' && echo coedit
            diff_has '^(crates/plugin-|plugins/|ci/plugins/|scripts/plugins/|web/plugins/|domains/docs/crates/docs-(plugins|translit)/|domains/(sheets|slides)/crates/[a-z]+-plugins/|xtask/src/plugin\.rs)' && echo plugins
-           diff_has '^(services/(docserver|fake-hrm|suite-serve)/|domains/docs/crates/docs-coedit/|ci/web-smoke/(playwright\.(docserver|bridge-(docs|sheets|slides|pdf))|docserver\.spec|bridge-(docs|sheets|slides|pdf)\.spec)|packaging/docserver/)' && echo docserver;;
+           diff_has '^(services/(docserver|fake-hrm|suite-serve)/|domains/docs/crates/docs-coedit(-web)?/|ci/web-smoke/(playwright\.(docserver|coedit-docs|bridge-(docs|sheets|slides|pdf))|docserver\.spec|coedit-docs\.spec|generic-host/|bridge-(docs|sheets|slides|pdf)\.spec)|packaging/docserver/)' && echo docserver;;
     full|nightly)
       echo "test-ours"; echo notices
       for a in $APPS; do echo "test $a"; done

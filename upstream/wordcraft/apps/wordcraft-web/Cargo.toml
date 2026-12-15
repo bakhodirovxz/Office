@@ -16,6 +16,8 @@ path = "src/main.rs"
 # office overlay (patches/wordcraft/0120): the domain build turns this on and adds the docs-translit dependency
 [features]
 office-ext = []
+# office overlay (wordcraft/0175): the co-edit build; the domain build maps it to our docs-coedit-web crate
+coedit = []
 
 [dependencies]
 wordcraft-engine = { workspace = true }

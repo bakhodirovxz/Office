@@ -388,6 +388,21 @@ fn shell_config_comes_from_the_brand_file() {
         .collect();
     assert_eq!(ids, ["docs", "sheets", "slides", "pdf"]);
     assert_eq!(c["apps"][0]["route"], "/docs/");
+    // no co-edit build in this dist: the wrapper is not offered one (PLAN phase 9, P9-O13)
+    assert!(c["apps"][0].get("coedit").is_none());
+    let d = std::env::temp_dir().join(format!("suite-serve-coedit-{}", std::process::id()));
+    std::fs::create_dir_all(d.join("docs-web-coedit")).unwrap();
+    std::fs::write(d.join("docs-web-coedit/index.html"), "<!doctype html>").unwrap();
+    let co = Layout {
+        shell: "x".into(),
+        dist: d.clone(),
+        brand: l.brand.clone(),
+        local_key: None,
+    };
+    let cc: serde_json::Value = serde_json::from_str(&co.shell_config().unwrap()).unwrap();
+    assert_eq!(cc["apps"][0]["coedit"], "/docs-coedit/");
+    assert!(cc["apps"][1].get("coedit").is_none(), "Docs only (O2)");
+    std::fs::remove_dir_all(&d).ok();
     assert!(
         c["apps"][0]["names"]["uz-Cyrl"].is_string() && c["convert"]["names"]["ru"].is_string()
     );

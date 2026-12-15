@@ -8,6 +8,9 @@ bin = "docs"
 [web]
 src = "wordcraft-web"
 bin = "docs-web"
+# Phase 9 WP6 (owner P9-O13 = a): `--features coedit` is the co-edit build (dist/docs-web-coedit, /docs-coedit/), loaded by the
+# docserver wrapper only when a co-editing room opens; the default build does not link docs-coedit-web (wordcraft/0175)
+features = { coedit = ["docs-coedit-web"] }
 
 [cli]
 src = "wordcraft-cli"

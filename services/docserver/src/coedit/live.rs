@@ -45,7 +45,7 @@ fn off() -> Response {
 /// One message of a connected member. Err names why the connection must end.
 fn on_message(
     ds: &Docserver,
-    room: &Room,
+    room: &Arc<Room>,
     sid: &str,
     exp: &mut u64,
     text: &str,
@@ -200,6 +200,8 @@ async fn ws_conn(
     };
     let mut cur = 0u64;
     let mut tick = tokio::time::interval(Duration::from_secs(5));
+    // the live channel's traffic keeps the session from the idle close (owner W-O2), written at most once a minute
+    let mut touched = now();
     let mut last_rx = tokio::time::Instant::now();
     // a send that does not finish (a dead mobile socket with a full buffer) ends the connection instead of blocking it
     let send = async |sock: &mut WebSocket, m: Message| {
@@ -224,6 +226,11 @@ async fn ws_conn(
             m = sock.recv() => match m {
                 Some(Ok(Message::Text(t))) => {
                     last_rx = tokio::time::Instant::now();
+                    if now() >= touched + 60 {
+                        touched = now();
+                        let (d, s) = (ds.clone(), sid.clone());
+                        let _ = blk(move || d.touch(&s, convert_api::jwt::now())).await;
+                    }
                     if let Err(why) = on_message(&ds, &room, &sid, &mut exp, t.as_str()) {
                         bad(&ds, &sid, why);
                         if why != "bye" {

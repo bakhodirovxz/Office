@@ -1,0 +1,52 @@
+From: office <office@localhost>
+Date: Tue, 15 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft-web: the co-edit build's frame hook (office overlay)
+
+office overlay, Phase 9 WP6 (docs/phase9/wp6-wp7.md section 1.2, owner P9-O13 = a): the co-edit module of Docs is a second build of
+the web app with the `coedit` feature, which the domain build maps to our docs-coedit-web crate (the `wordcraft:coedit*` bridge of
+the docserver wrapper, the room calls, presence and the remote carets). The default build must not change: the host bridge's `sync`
+call goes through a function kept at the end of web.rs (no line above it moves, so no panic location of the default build changes),
+and nothing in host.rs is touched.
+---
+diff --git a/apps/wordcraft-web/Cargo.toml b/apps/wordcraft-web/Cargo.toml
+index 39b0615f..f78da7b8 100644
+--- a/apps/wordcraft-web/Cargo.toml
++++ b/apps/wordcraft-web/Cargo.toml
+@@ -16,6 +16,8 @@ path = "src/main.rs"
+ # office overlay (patches/wordcraft/0120): the domain build turns this on and adds the docs-translit dependency
+ [features]
+ office-ext = []
++# office overlay (wordcraft/0175): the co-edit build; the domain build maps it to our docs-coedit-web crate
++coedit = []
+ 
+ [dependencies]
+ wordcraft-engine = { workspace = true }
+diff --git a/apps/wordcraft-web/src/web.rs b/apps/wordcraft-web/src/web.rs
+index dc238d86..fb35af78 100644
+--- a/apps/wordcraft-web/src/web.rs
++++ b/apps/wordcraft-web/src/web.rs
+@@ -281,7 +281,7 @@ impl eframe::App for WebShell {
+             }
+         }
+         if let Some(bridge) = &self.bridge {
+-            bridge.sync(ctx, &mut self.app, self.warm.is_some());
++            sync(bridge, ctx, &mut self.app, self.warm.is_some());
+         }
+     }
+ 
+@@ -779,3 +779,12 @@ fn mime_for(name: &str) -> &'static str {
+         _ => "application/octet-stream",
+     }
+ }
++
++/// office overlay (wordcraft/0175): the host bridge's frame and, in the co-edit build (`--features coedit`, docs/phase9/wp6-wp7.md),
++/// the co-editing bridge's after it. Kept at the end of the file so that no line above it moves in the default build.
++#[inline(always)]
++fn sync(bridge: &host::Bridge, ctx: &egui::Context, app: &mut WordApp, warming: bool) {
++    bridge.sync(ctx, app, warming);
++    #[cfg(feature = "coedit")]
++    docs_coedit_web::frame(ctx, app, warming);
++}
+-- 
+2.47.0
+
