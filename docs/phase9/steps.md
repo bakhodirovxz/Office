@@ -22,7 +22,12 @@ payload := UTF-8 JSON, one line, no trailing newline
   (`skip_serializing_if`, internally tagged blocks), and the spike measured permessage-deflate at -87 % on JSON (33 B per message
   after deflate, spike-report M3), so the transport should enable permessage-deflate (context takeover) instead.
 - Byte sizes: a keystroke is about 150-250 B of JSON (spike M3 p50 156 B). A pasted picture carries its bytes once, base64
-  (`mediaSet`). Suggested server limit per payload: 8 MiB (larger pastes are refused with a notice; the editor keeps them local).
+  (`mediaSet`). The server's limit per message is `coedit_max_step_kb` (default 256 KiB, `services/docserver/src/config.rs`); a
+  larger group is refused `too_large`, and the editor takes it back out of the document and shows its text (`Event::Dropped`).
+- Limits every reader applies (`decode`): at most 50,000 steps and 50,000 text runs per group; every block, row, column and part a
+  step carries must be well formed (runs covering the text exactly, one object per U+FFFC), else the step is refused alike everywhere.
+- **A group no replica can read is an empty group everywhere**: the client counts it and raises `Event::BadGroup(seq)`, the headless
+  apply counts it in `failed`; the server's default step check (`DocsPolicy`) refuses such a group before it is logged.
 
 ## 2. Steps (v1)
 
@@ -72,6 +77,8 @@ capture). Apply goes through the `Document`/`Paragraph` primitives only, never a
 
 - `commentSet.c.author`, `.initials`, `.date` and `revSet.rev.author`, `.date`: overwrite with the session identity and server time.
   (Replies and resolves are `commentSet` on an existing id.)
+- Every session: a `mediaSet` into the passthrough map (`pass: true`) is refused (`passthrough`: it could plant a part such as a
+  macro project; the editor's UI never makes one).
 - Step kinds per permission: view = none; comment = `commentSet` for the user's own comments, `partSet` of that comment's text part,
   `textIns`/`textDel` whose `objs` are only comment anchors; review = text and format steps whose runs carry the user's tracked marks;
   edit = all. A payload that does not parse is refused and the socket closed (audited).
@@ -79,17 +86,24 @@ capture). Apply goes through the `Document`/`Paragraph` primitives only, never a
 ## 3. Ordering rule (the server, WP4)
 
 The server never transforms steps. It keeps the room's log: `seq` 1, 2, 3, ... in arrival order. A group with envelope
-`(client c, client seq k, base server seq b)` is **accepted iff every log entry with `seq > b` was submitted by the same client `c`**
-(the client has seen everything else). Accepted: appended (`seq = head + 1`), acked to `c` with `(k, seq)`, relayed to the others
+`(client c, client seq k, base server seq b, prev p)` is **accepted iff every log entry with `seq > b` was submitted by the same
+client `c`** (the client has seen everything else) **and `p` is `c`'s last group in the log** (0 for none; refused `out_of_order`
+otherwise, so a client's groups never enter the log out of their order when an earlier one of the same batch was not taken). Accepted: appended (`seq = head + 1`), acked to `c` with `(k, seq)`, relayed to the others
 with `(seq, c, user, payload)`. Not accepted: answered `reject (k, head)`; the client receives the missing entries (they were sent
 to it before the reject on the same ordered link), rebases its pending groups and sends them again with a new base.
 
 - This lets a client pipeline several groups with the same base (its own groups do not make it stale). The client sends one
-  **batch** at a time: every pending group, in order, on one base; it sends nothing more until each group of the batch is acked
-  or refused (a later group must never reach the server before an earlier one it was typed after). A refused batch is sent
-  again, rebased, once all its answers are in.
-- **Per connection, acks, refusals and relayed entries go out in log order on one ordered channel.** The client relies on it: a
-  remote entry that arrives before the ack of a group in flight means that group will be refused.
+  **batch** at a time: up to 16 pending groups, in order, on one base, each naming the one before it as `prev`; it sends nothing
+  more until each group of the batch is acked or refused, nor after a `reject (k, head)` before it holds `head`. A refused batch is
+  sent again, rebased, once all its answers are in.
+- Refusals (`refused (k, reason)`): `out_of_order` = an earlier group of the batch was not taken (sent again with the next batch);
+  `rate`, `quota`, `log_full`, `storage` = sending holds until the bridge calls `resume` (about a second later, `Event::Retry`);
+  `read_only`, `protected`, `room_closed`, `not_joined` = this session cannot send any more (`Event::Resync`); any other reason
+  (`too_large`, `bad_steps`, `passthrough`, a step policy's) = the group is taken back out of the editor, the later ones rebased over
+  its removal, and its text shown (`Event::Dropped`).
+- **Per connection, acks, rejects and relayed entries go out in log order on one ordered channel**, a reject only after the
+  records up to the head it names (the server acks and relays after the log's sync, so it holds a reject back until then). The
+  client relies on it: a remote entry that arrives before the ack of a group in flight means that group will be refused.
 - **Relay entries to a connection only after its `hello` was answered with the tail**, so a reconnecting client never sees an
   entry newer than the tail first (that would be a gap: the client then asks for a resync).
 - `client id` must stay the same across reconnects of one editor instance; `client seq` grows by one per group and is never reused,
@@ -109,12 +123,17 @@ reply. Past 1023 members the server refuses further editors of that room (view-o
 
 - The room's **base** is the document as `docs_coedit::base_from_bytes(name, bytes)` reads it (the engine's `io::open_bytes` with
   the default region). Every replica, the server's headless apply included, starts from the same bytes read by this function.
+  **WP6: the co-edit module must read the seq-0 file with `base_from_bytes`**, never with the editor's own open path (which may
+  warm, repair or recover the document differently).
 - A **snapshot** for joiners or log compaction is `{"v":1,"doc":<the model's JSON>,"revIds":[...]}` (`docs_coedit::snapshot`,
   lossless: `PartialEq`-equal after a round trip; the model saves tracked-change revisions as a list, their stable ids travel
   in `revIds`), tagged with the seq it contains. **Never use a .docx as a co-editing base mid-session**: a
   .docx round trip normalises the model, and steps addressed to the editors' model could then land elsewhere on the joiner.
   .docx bytes are only an output (saves, forcesave, the callback `url`).
-- A snapshot is produced by a client (WP6: from its confirmed model) or by the headless apply (`--model-out`).
+- A snapshot is produced by a client (WP6: the keeper, from its confirmed model, `POST /ds/session/{sid}/snapshot?seq=N`) or by
+  the headless apply (`--model-out`). The document route answers a joiner with the room's file at seq 0 (`x-coedit-snapshot: file`)
+  or the newest model snapshot (`x-coedit-snapshot: model`, `application/json`) and its seq (`x-coedit-seq`); the headless apply
+  gets the snapshot as `base.json`. A save or autosave (.docx) never becomes the room's snapshot (review C1).
 
 ## 5. Headless apply: `docs-cli coedit-apply` (for the server, PLAN 6.4)
 

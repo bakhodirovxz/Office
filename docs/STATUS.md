@@ -2577,6 +2577,14 @@ installer stays the path for replacing a running ONLYOFFICE container.
   (C13 now passes: stable revision ids), selective undo/redo of own steps only; **10,000-session fuzz (3 editors x 200 edits incl. undo/redo, one offline 5 min): 0 diverged (models and `document.xml`), 0 characters lost silently of 2.94 M traced, 0 capture misses**; 504 rebased steps did not apply (489 joins of paragraphs no longer neighbours, 15 others; the 5 carrying text are told); desktop Word 16 opened, saved and
   reopened a document with namespaced comment/revision/list ids (3/3/3 each, authors kept); **Docs wasm +19,245 B brotli (9,990,034 vs 9,970,789 built here before the patches; budget 10,002,720 unchanged, headroom 12,686 B left)**: `docs-coedit` is not linked into `docs-web` (only `docs-cli`), the delta is the engine seam and stable revision ids (WP6 builds the co-edit module). The fuzz's text
   accounting found silent losses the spike's fuzz could not see (a paragraph delete through another user's join), fixed.
+- **WP2/WP3 adversarial review fixed 2026-12-15 on `p9-engine` (`phase-9` merged in; `docs/phase9/wp2-wp3.md` §4a):** C1 the
+  room snapshot is the keeper's model snapshot (new `/ds/session/{sid}/snapshot`; a .docx is output only, headless base `base.json`);
+  H1 an unreadable group is an empty group everywhere, the server's `DocsPolicy` decodes every payload; H2 one ordering rule on both
+  sides (own entries after `base` + `prev`), rejects on the ordered delivery after their records; H3 `on_refused` (retry, resync or
+  take the group back and tell it); H4 undo keeps its notices; M1-M3 and the Lows fixed; M4 wordcraft/0174 puts the seam behind a
+  `coedit` cargo feature. MEASURED: 10,000-session fuzz at `4826640b` with the stricter undo accounting: **0 diverged, 0 lost
+  silently** of 2.94 M traced, 503 rebased steps not applied (488 joins); real-room test (3 clients, log sync held 40 ms): a lone
+  client's batches 0 rejects, converged; **Docs wasm +8,810 B** over base (was +19,245; headroom 23,121 B). 285 patches = 285 rows.
 - **WP4 + WP5 (document server) done on branch `p9-server`, 2026-12-14** (`services/docserver/src/coedit/`, protocol in
   `docs/phase9/server-protocol.md`): rooms keyed by (provider, `document.key`), WebSocket live channel with a long-poll fallback,
   a sequencer (a group is taken only on the current head, the client rebases), an append-only step log (length-prefixed records,

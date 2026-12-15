@@ -88,6 +88,21 @@ deleted): nothing is lost (spike F26 classification). Before the fixes of F32 th
 sessions while still converging: convergence alone does not catch it, the traced-character accounting does. Per client per
 session about 47 KB of JSON up (uncompressed; the spike measured -87 % with permessage-deflate).
 
+### 3.3a Fuzz after the review fixes (H4 accounting: an undo/redo "sees" only the actor's own text)
+
+| Run | Sessions | Diverged | Lost silently | Traced chars typed | Edits / groups / steps | Dropped (with text) | Notices | Rebased steps that did not apply | Capture misses | Wall |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **seed 2026, release, code at `4826640b`, models and `document.xml` compared** | **10,000** | **0** | **0** | 2,942,351 | 6.0 M / 5.57 M / 7.60 M | 239,395 (88,454) | 7,626 | 503: join 488, text format 7, text insertion 6 (6 with text, told), split 1, text delete 1 | 0 | 3,160 s (6 threads, CPU shared) |
+| CI job `coedit` (200 sessions, same code) | 200 | 0 | 0 | 58,884 | 120 k / 111 k / 151 k | 5,062 (1,997) | 160 | 7 joins | 0 | 60 s |
+
+Two 200-session runs of the same binary differ slightly (groups 111,024 vs 111,027, steps 150,985 vs 150,990; the correctness
+counts stay 0): the fuzz is not bit-reproducible run to run. Not investigated; likely the engine's wall clock (comment and revision
+dates, the typing-merge window).
+
+With the stricter accounting no character was lost silently: every other user's character an undo or redo removed was told.
+Notices went from 7,040 to 7,626 (undo now keeps the notices of its rebase). Messages up fell from 8.28 M to 6.69 M and bytes up from 1.41 GB to
+1.15 GB (not broken down; the batch cap and the reject wait change what is resent).
+
 ### 3.4 Word (desktop Word 16 on this PC, `scripts/coedit/word-roundtrip.ps1`)
 
 Three room members (id slots 1-3) each add a comment, a footnote with text, tracked typing and a numbered list; the groups go through
@@ -114,6 +129,21 @@ table's last measured base is 9,970,215). Budget `base_br + delta_br_max` = 10,0
 (about 70 KB raw for 0170 + 0171, whose code is a few hundred bytes: thin LTO and `wasm-opt` re-inline around the changed
 functions); the budget holds, but the Docs headroom shrinks from about 32 KB to 12.7 KB.
 
+### 3.5a Docs wasm after wordcraft/0174 (the `coedit` feature off in docs-web)
+
+| Build (`scripts/build.sh docs web --release`, `ci.sh sizes`) | wasm brotli | delta vs base | headroom left |
+|---|---|---|---|
+| base (`phase-9` 075851f0, section 3.5) | 9,970,789 | 0 | 31,931 |
+| 0170-0172 always on (section 3.5 final) | 9,990,034 | +19,245 | 12,686 |
+| **0170-0174, feature off (this branch at `4826640b`)** | **9,979,599** | **+8,810** | **23,121** |
+
+The id space, the `Session` seam and the map of revisions are gone from the default build. What is left (+8.8 KB, not attributed
+by measurement) is the code both builds share on purpose: the `Revisions` type and its call sites in accept/reject, moves, tools,
+the .docx reader and the formats model (the list variant keeps upstream's positions, but through the same API), and paste,
+templates and Protect listing ids through `free_id`. Gating those call sites too would mean two code paths in about eight upstream
+files for revision handling, with the risk that docs-cli (feature on) and docs-web (feature off) differ in more than the id
+representation; not done. The JS glue is 21,117 B of 24,576.
+
 ### 3.6 CI jobs run (`OFFICE_TARGET=E:/office-target/p9-engine`)
 
 | Job | Result |
@@ -138,6 +168,40 @@ functions); the budget holds, but the Docs headroom shrinks from about 32 KB to 
 | F31 | **The engine side of co-editing costs about 19 KB brotli in the Docs wasm**, though `docs-coedit` is not linked there: about 10 KB for the id space and the seam, about 9 KB for stable revision ids. Variants measured (section 3.5): a sorted `Vec` searched at every call site was larger than a map. | `ci.sh sizes` on six builds | 0171 sets the id space without a closure; 0172 keeps a map and saves revisions with the model's existing list serde (a room's snapshots carry the ids beside it). Within the budget; the headroom left is small (owner, section 6). |
 | F32 | **The fuzz's text accounting found silent losses the spike's fuzz could not see** (it checked convergence only): (a) deleting a paragraph another user had meanwhile joined the next one into deleted the joined text too (about 0.9 % of sessions, seed 2026); (b) a mirror added for "delete the tail of one's own pending split" let that delete take text another user had typed after the split point (removed again: the delete is dropped instead, text kept). | `COEDIT_TRACE` (the log entry that removed a lost character) and per-step traces of the rebase | (a) the delete becomes a text delete of the paragraph's own part (`map_join`); (b) no such mirror. |
 | F33 | **A few rebased steps still do not apply** (600 sessions, seed 7: 30 joins of paragraphs no longer neighbours, 4 text deletes, 3 format steps, 1 object step, 1 text insertion; seed 11: 25 joins only). Their text is now told like a dropped step's (never silent), and the fuzz counts them by kind. The non-join ones come from long offline stretches inside a table the same user created offline (mapping through the user's own later row/column steps). | fuzz classification | Open: root cause of the non-join failures (WP7 offline work may revisit); none loses text silently. |
+## 4a. Adversarial review fixes (2026-12-15, after merging `phase-9` with the server code)
+
+Every finding was checked against the code first; all were real. Tests named here are in `tests/review.rs` unless said.
+
+| # | Finding | Result |
+|---|---|---|
+| C1 | The room snapshot was a client .docx (autosave/save), which `steps.md` §4 forbids | **Fixed.** New route `POST /ds/session/{sid}/snapshot?seq=N` takes only a model snapshot (`from_snapshot` must read it; a .docx is a 400 `bad_snapshot`); save and autosave are output only; the headless apply gets `base.json`; a model base is never handed back as the final .docx. Tests: `a_mid_session_snapshot_keeps_revision_ids_for_joiners_and_the_final_file` (save mid-session, a joiner from the snapshot, the final file keeps a tracked change by a member with ns 2), docserver `forcesave_by_each_user...` (a joiner gets the model, a .docx is refused). |
+| H1 | One undecodable payload broke the room | **Fixed.** An undecodable group is an empty group everywhere: the client counts it (`bad_groups`, `Event::BadGroup(seq)`) and advances, `coedit-apply` counts it `failed`; the server's default `StepPolicy` (`DocsPolicy`) decodes every payload and refuses `bad_steps`. `encode` of a NaN f32 gives `null`, which `decode` refuses: the editor now checks its own group decodes and otherwise takes the change back (`Event::Dropped`). Test: `an_unreadable_group_is_skipped_by_everyone`. |
+| H2 | The server's rule was `base == head`, rejects overtook their records, acks after fsync made batches cost O(N²) rejects | **Fixed.** One rule on both sides (`steps.md` §3): every entry after `base` is the sender's own **and** `prev` is the sender's last logged group (else `out_of_order`). Rejects go through the ordered delivery after the records up to their head; the client sends nothing after a reject until it holds that head. Test (docserver `three_clients_with_batches_converge_on_the_real_room`, log sync held 40 ms, three real `docs_coedit::Client`s): one client alone sends batches of up to 4 groups with **0 rejects**; then three clients converge on the server's log, every keystroke logged once, no reject before its records. |
+| H3 | A refused group locked the outgoing queue; limits differed (256 KiB vs 8 MiB) | **Fixed.** `on_refused`: `out_of_order` waits for the next batch; `rate`/`quota`/`log_full`/`storage` hold until `resume` (`Event::Retry`); `read_only`/`protected`/`room_closed`/`not_joined`/`unauthorized` = `Event::Resync`; anything else (`too_large`, `bad_steps`, `passthrough`, a policy's reason) takes the group back out of the editor, rebases the later groups over its removal and tells its text. `steps.md` now states the server's 256 KiB. Batches are at most 16 groups. Test: `a_refused_group_is_taken_back_and_the_rest_goes_on`. |
+| H4 | Selective undo deleted other users' text silently; the fuzz counted it as seen | **Fixed.** Undo keeps the notices of its rebase; the fuzz counts an undo/redo removal as seen only for the actor's own traced range. Test: `an_undo_that_takes_another_users_text_tells_them`. Fuzz re-run: section 3.3a. |
+| M1 | Capture-miss repair used `apply_all` | **Fixed**: `apply_group`, as every replica applies it. |
+| M2 | `para_ins` O(R²); inserted blocks and snapshots unchecked | **Fixed.** One splice and one normalise; checked run sums; `decode` caps 50,000 steps and 50,000 runs per insert; BlockIns/BlockSet/RowIns/ColIns/PartSet and `from_snapshot` validate what they insert (runs cover the text, one object per U+FFFC). Tests: `the_spliced_insert_matches_run_by_run`, `a_malformed_block_is_refused`. Not timed. |
+| M3 | Objects dropped by a concurrent delete raised no event | **Fixed**: dropped steps are told with objects shown as `[object]` (`Step::told`). Test: `a_dropped_object_is_told`. |
+| M4 | +19,245 B in the single-user Docs wasm | **Fixed, partly** (wordcraft/0174): +19,245 B -> **+8,810 B** (section 3.5a): the 0170-0172 seam is behind a `coedit` cargo feature that only docs-coedit enables (docs-cli and the future co-edit build). Without it: no id space, `Revisions` is a list with positions as ids (same JSON), no `Session::coedit`. Both modes tested (wordcraft-doc 175 tests without, 176 with). The rest is the shared `Revisions` API and `free_id` call sites, kept the same in both builds on purpose (section 3.5a). |
+| L | `protect.rs`/`paste.rs` ids not through `free_id` | **Fixed** (0174). |
+| L | `from_snapshot` accepted mismatched `revIds` | **Fixed**: an error. |
+| L | `capture_checked` lacked `settle` | **Fixed.** |
+| L | `apply.rs` `sum()` could overflow | **Fixed**: checked sums, the step is refused. |
+| L | `MediaSet{pass:true}` unrestricted | **Fixed**: `DocsPolicy` refuses `passthrough`. |
+| L | StyleSet/AbsSet/NumSet key id may differ from the value's id | **Fixed**: refused. |
+| L | REGISTER.md whitespace churn | **Fixed**: rebuilt from `phase-9`'s bytes; vs `phase-9` the diff is the category line plus rows 0170-0174. |
+| L | WP6 base must use `base_from_bytes` | **Done**: `steps.md` §4. |
+
+Checks run after the fixes: `queue` ok (285 patch files = 285 REGISTER rows; wordcraft 84); `test wordcraft` ok (nextest 3,525
+passed, 6 skipped; doctests; quarantine); `lint` ok; `deny` ok; `coedit` ok (above); docserver lib + integration tests and clippy
+`-D warnings` ok; docs-coedit clippy `-D warnings` (with and without default features) clean after three older lints were fixed;
+`notices` was stale already on `phase-9` (its WebSocket crates), regenerated; `sizes` Docs ok (section 3.5a). `gen-check` not
+re-run (no generated file, `domain.toml` or xtask touched).
+
+Also found while fixing H2: the server pushed an ack before an earlier remote record in the same flush (fixed), and a forcesave's
+status 6 could overtake a queued status 1 (a flaky docserver test, 1 failure in 4 runs; the save now drains the queue first, 6 of 6
+runs pass).
+
 ## 5. Not done, not measured, open
 
 - **WP6 builds the co-edit module, the bridge messages and the loader** (section 2); nothing here runs in a browser yet. The
@@ -148,6 +212,6 @@ functions); the budget holds, but the Docs headroom shrinks from about 32 KB to 
 - Hosts that edit `Session::doc` outside a command (the plugin text-map apply, `stamp_save`) must call `Session::coedit_sync`
   afterwards; otherwise the change goes out with the next command (still converges).
 - Not namespaced (rare in practice, converge anyway, last writer wins): shape ids for connector glue (`next_shape_id`),
-  `_Ref`/`_Toc` bookmark names, permission ranges (protected documents are excluded from rooms, O5).
+  `_Ref`/`_Toc` bookmark names. (Permission ranges and pasted list ids now go through `free_id`, wordcraft/0174.)
 - Undo is selective per user; its list labels in the UI still show the snapshot history (unused in a room).
 - No real phone; no real server (stream B); 3 users only (WP11).
