@@ -185,58 +185,72 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
         let rect = ui.max_rect();
         // Tabs. File comes first and opens the File tab's full-window view (Backstage), as in
         // PowerPoint.
-        let mut x = rect.min.x + 12.0;
-        let y = rect.min.y + 2.0;
-        {
-            let file = crate::i18n::t("File");
-            let w = ui.fonts_mut(|f| f.layout_no_wrap(file.to_string(), theme::font(13.0), t.text).size().x) + 18.0;
-            let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
-            let resp = ui.interact(r, ui.id().with("tab_file"), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "File"));
-            if resp.hovered() {
-                ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
-            }
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, file, theme::font(13.0), t.text);
-            if resp.on_hover_text(crate::i18n::t("File (Alt+F)")).clicked() {
-                app.open_backstage(crate::backstage::Page::Home);
-            }
-            x += w + 2.0;
-        }
-        let all: Vec<(&str, bool)> = TABS.iter().chain(plugins_tab.iter()).map(|s| (*s, false)).chain(ctx_tabs.iter().map(|s| (*s, true))).collect();
-        for (name, contextual) in all {
-            let font = theme::font(13.0);
-            let shown = crate::i18n::t(name);
-            let w = ui.fonts_mut(|f| f.layout_no_wrap(shown.to_string(), font.clone(), t.text).size().x) + 18.0;
-            let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
-            let resp = ui.interact(r, ui.id().with(("tab", name)), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-            let active = app.ui.tab == name;
-            if resp.hovered() && !active {
-                ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
-            }
-            let col = if contextual { t.contextual } else { t.text };
-            let f = if active { theme::bold(13.0) } else { font };
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, f, col);
-            if active {
-                let uw = (w - 20.0).max(16.0);
-                ui.painter().rect_filled(Rect::from_center_size(pos2(r.center().x, r.max.y - 1.0), vec2(uw, 3.0)), CornerRadius::same(1), t.accent);
-            }
-            if resp.clicked() && short {
-                crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
-                app.ui.tab = name.to_string();
-            } else if resp.clicked() {
-                if active {
-                    app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
-                } else {
-                    app.ui.tab = name.to_string();
-                    app.ui.ribbon_collapsed = false;
-                }
-            }
-            if resp.double_clicked() {
-                app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
-            }
-            x += w + 2.0;
-        }
+        // deckcraft/0192: the tabs scroll in the room left of the "Simple ribbon" pill instead of running under it.
+        let strip = Rect::from_min_max(rect.min, pos2(rect.max.x - crate::office_toolbar::pill_room(ui), rect.min.y + 28.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(strip), |ui| {
+            egui::ScrollArea::horizontal().id_salt("ribbon_tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(
+                ui,
+                |ui| {
+                    let mut x = ui.max_rect().min.x + 12.0;
+                    let y = ui.max_rect().min.y + 2.0;
+                    {
+                        let file = crate::i18n::t("File");
+                        let w = ui.fonts_mut(|f| f.layout_no_wrap(file.to_string(), theme::font(13.0), t.text).size().x) + 18.0;
+                        let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
+                        let resp = ui.interact(r, ui.id().with("tab_file"), Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "File"));
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
+                        }
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, file, theme::font(13.0), t.text);
+                        if resp.on_hover_text(crate::i18n::t("File (Alt+F)")).clicked() {
+                            app.open_backstage(crate::backstage::Page::Home);
+                        }
+                        x += w + 2.0;
+                    }
+                    let all: Vec<(&str, bool)> = TABS.iter().chain(plugins_tab.iter()).map(|s| (*s, false)).chain(ctx_tabs.iter().map(|s| (*s, true))).collect();
+                    for (name, contextual) in all {
+                        let font = theme::font(13.0);
+                        let shown = crate::i18n::t(name);
+                        let w = ui.fonts_mut(|f| f.layout_no_wrap(shown.to_string(), font.clone(), t.text).size().x) + 18.0;
+                        let r = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
+                        let resp = ui.interact(r, ui.id().with(("tab", name)), Sense::click());
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+                        let active = app.ui.tab == name;
+                        if resp.hovered() && !active {
+                            ui.painter().rect_filled(r.shrink2(vec2(2.0, 2.0)), CornerRadius::same(4), t.hover);
+                        }
+                        let col = if contextual { t.contextual } else { t.text };
+                        let f = if active { theme::bold(13.0) } else { font };
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, shown, f, col);
+                        if active {
+                            let uw = (w - 20.0).max(16.0);
+                            ui.painter().rect_filled(
+                                Rect::from_center_size(pos2(r.center().x, r.max.y - 1.0), vec2(uw, 3.0)),
+                                CornerRadius::same(1),
+                                t.accent,
+                            );
+                        }
+                        if resp.clicked() && short {
+                            crate::office_overlay::set_ribbon_peek(ui.ctx(), !(peek && active));
+                            app.ui.tab = name.to_string();
+                        } else if resp.clicked() {
+                            if active {
+                                app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
+                            } else {
+                                app.ui.tab = name.to_string();
+                                app.ui.ribbon_collapsed = false;
+                            }
+                        }
+                        if resp.double_clicked() {
+                            app.ui.ribbon_collapsed = !app.ui.ribbon_collapsed;
+                        }
+                        x += w + 2.0;
+                    }
+                    ui.allocate_rect(Rect::from_min_max(pos2(ui.max_rect().min.x, y), pos2(x, y + 24.0)), Sense::hover());
+                },
+            );
+        });
         if app.ui.ribbon_collapsed || short {
             return;
         }
