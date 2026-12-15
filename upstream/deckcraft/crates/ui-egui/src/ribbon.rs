@@ -208,7 +208,8 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                         }
                         x += w + 2.0;
                     }
-                    let all: Vec<(&str, bool)> = TABS.iter().chain(plugins_tab.iter()).map(|s| (*s, false)).chain(ctx_tabs.iter().map(|s| (*s, true))).collect();
+                    let all: Vec<(&str, bool)> =
+                        TABS.iter().chain(plugins_tab.iter()).map(|s| (*s, false)).chain(ctx_tabs.iter().map(|s| (*s, true))).collect();
                     for (name, contextual) in all {
                         let font = theme::font(13.0);
                         let shown = crate::i18n::t(name);
