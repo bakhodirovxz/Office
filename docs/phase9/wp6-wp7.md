@@ -230,11 +230,12 @@ Each finding was checked against the code first. None was refuted; one is fixed 
 | L | `may_send` not refreshed on a read-only welcome | **Fixed**: a welcome with `edit:false` stops sending; the wrapper reopens the document read only. |
 | W-O2 | Idle close vs. offline co-editors | **Done** (owner decision pending the owner's word): entrypoint default 15 min with co-editing on, README row; live channel messages touch the session (at most once a minute). |
 
-Found while verifying M4: the server relays a caret only when 50 ms have passed since the member's last one (its own clock), and a
-loaded server reads a socket in bursts, so the last caret of a burst could be dropped (seen in 3 of 4 runs: Alice held Bob's caret
-at offset 2 while Bob's was at 10, though Alice held all of Bob's groups and no caret was waiting). The editor now sends the last caret
-again 300 ms, 1.5 s and 5 s after it changed (`PRESENCE_AGAIN_MS`). A server that keeps the newest caret instead of dropping it would
-be the cleaner fix (stream B, open).
+Found while verifying M4: the server relayed a caret only when 50 ms had passed since the member's last one and **dropped** the others,
+and a loaded server reads a socket in bursts, so the last caret of a burst could be dropped (seen in 3 of 4 runs: Alice held Bob's
+caret at offset 2 while Bob's was at 10, though Alice held all of Bob's groups and no caret was waiting). Round 3 fixed it in the
+server: a caret within the window is kept (the newest wins) and relayed when the window ends (`Room::presence`/`flush_presence`;
+room test `the_last_caret_of_a_burst_reaches_the_others`: ten carets in one window arrive as the first and the tenth). The editor's
+interim re-send (300 ms / 1.5 s / 5 s) was removed again (section 8.2).
 
 ### 8.1 Verification after the review fixes
 
