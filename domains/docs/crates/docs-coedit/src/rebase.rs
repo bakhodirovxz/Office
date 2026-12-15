@@ -10,7 +10,7 @@ use crate::delta;
 use crate::step::{P, Step};
 
 fn prefix_idx(xp: &[u32], c: &[u32]) -> Option<usize> {
-    (xp.len() > c.len() && xp[..c.len()] == *c).then(|| c.len())
+    (xp.len() > c.len() && xp[..c.len()] == *c).then_some(c.len())
 }
 
 /// Does `x` name an insertion point at depth `d` of its path (a `BlockIns` at its own last index)?

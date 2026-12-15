@@ -691,7 +691,7 @@ pub fn myers(a: &[u32], b: &[u32], max_d: usize) -> Option<Vec<(usize, usize)>> 
                     let pk = if down { k + 1 } else { k - 1 };
                     let px = vv[(pk + off) as usize];
                     let py = px - pk;
-                    while x > px.max(0) && y > py.max(0) && (x - 1, y - 1) >= (px, py) && x - 1 >= if down { px } else { px + 1 } {
+                    while x > px.max(0) && y > py.max(0) && (x - 1, y - 1) >= (px, py) && x > if down { px } else { px + 1 } {
                         x -= 1;
                         y -= 1;
                         out.push((x as usize, y as usize));

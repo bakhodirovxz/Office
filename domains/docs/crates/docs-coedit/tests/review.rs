@@ -20,12 +20,12 @@ fn typ(s: &mut Session, p: &[u32], off: usize, text: &str) {
 fn round(seq: &mut Sequencer, sess: &mut [Session], told: &mut String) {
     for _ in 0..50 {
         let mut moved = false;
-        for c in 0..sess.len() {
-            for g in room::outgoing(&mut sess[c]) {
+        for (c, s) in sess.iter_mut().enumerate() {
+            for g in room::outgoing(s) {
                 moved = true;
                 match seq.submit(c as u32, g.cseq, g.base, g.prev, g.payload) {
-                    Reply::Rejected { head } => room::reject(&mut sess[c], g.cseq, head),
-                    Reply::OutOfOrder => told.push_str(&common::told(&room::refused(&mut sess[c], g.cseq, "out_of_order"))),
+                    Reply::Rejected { head } => room::reject(s, g.cseq, head),
+                    Reply::OutOfOrder => told.push_str(&common::told(&room::refused(s, g.cseq, "out_of_order"))),
                     _ => {}
                 }
             }

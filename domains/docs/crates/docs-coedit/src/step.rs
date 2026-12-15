@@ -414,7 +414,7 @@ mod b64 {
 
     pub fn dec(s: &str) -> Option<Vec<u8>> {
         let s = s.as_bytes();
-        if s.len() % 4 != 0 {
+        if !s.len().is_multiple_of(4) {
             return None;
         }
         let val = |c: u8| A.iter().position(|x| *x == c).map(|v| v as u32);

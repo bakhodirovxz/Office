@@ -40,6 +40,7 @@ impl Room {
         self.held[c].extend(out.into_iter().map(Up::Submit));
     }
 
+    #[allow(clippy::wrong_self_convention)] // "to the hub", not a conversion
     fn to_hub(&mut self, c: usize, m: Up) {
         let up = vec![true; self.sess.len()];
         for (x, d) in self.hub.on_up(c, m, &up) {
