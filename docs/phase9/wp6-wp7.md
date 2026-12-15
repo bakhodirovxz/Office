@@ -118,12 +118,12 @@ the named feature to the generated `docs-web` manifest. The default build does n
 
 | | p50 | p95 | max | runs |
 |---|---|---|---|---|
-| keystroke in tab A until tab B's model has it | 251-389 ms | 397-590 ms | 590 ms | 4 runs |
-| keystroke in tab A until A's group is acked (`pending` 0) | 317-453 ms | 449-658 ms | 658 ms | 4 runs |
+| keystroke in tab A until tab B's model has it | 251-389 ms | 397-590 ms | 590 ms | 4 quiet runs |
+| keystroke in tab A until A's group is acked (`pending` 0) | 317-453 ms | 449-658 ms | 658 ms | 4 quiet runs |
 
 Each number includes Playwright's keystroke, two `evaluate` round trips and a 30 ms wait per probe poll, SwiftShader frames of two
-editors on one CPU, and the server's batched fsync (20 ms here; data dir on C:). One run while a cargo build used the CPU gave p50 536 /
-p95 1,880 ms. Not measured: paint latency on a GPU, a phone, a real network.
+editors on one CPU, and the server's batched fsync (20 ms here; data dir on C:). Runs while a cargo build (mine or another agent's) used the CPU gave p50 536-649 /
+p95 1,546-1,880 ms. Not measured: paint latency on a GPU, a phone, a real network.
 
 ### 3.3 Specs (`ci/web-smoke/coedit-docs.spec.ts`, real `hoshiya-serve` with `coedit = true`, generic ONLYOFFICE-API host, final run 7 of 7 passed, 7.6 min)
 
@@ -158,8 +158,8 @@ table cell with his name, Alice's selection tint, the strip), `offline-c.png` (t
 | `sizes` | Docs rows ok (section 3.1); sheets/slides/pdf INFRA (not built here) |
 | docserver: clippy `-D warnings`, tests (docserver, fake-hrm, suite-serve) | ok |
 | docserver: `fmt-services` | fails, **also on `phase-9`**: `cargo fmt --all` reaches the domain crates (docs-office, docs-plugins, docs-bind, docs-diff...) that are not fmt-clean at 100 columns; my files are clean |
-| `coedit` | see section 5 |
-| `lint` | root fmt and clippy only, see section 5 |
+| `coedit` | ok: docs-coedit lib, codec, suite, s0, review; docs-coedit-web 10/10; fuzz 200 sessions: 0 diverged, 0 lost silently, 7 joins not applied, 0 capture misses (55 s) |
+| `lint` (part) | root `cargo fmt --check` and clippy `-D warnings` ok; wordcraft `cargo fmt --check` ok; xtask `domain::` tests 4/4. The four upstream clippy ratchets were not run (section 5) |
 
 ## 4. Findings
 
@@ -176,9 +176,10 @@ table cell with his name, Alice's selection tint, the strip), `offline-c.png` (t
 
 ## 5. Not done, not measured, open
 
-- **`ci.sh coedit`** and the full **`ci.sh lint`** (all four upstream clippy ratchets) were not run to the end here (lint: the four
-  upstream clippy builds need tens of GB of E: and hours; only `wordcraft-web/src/web.rs` changed upstream, rustfmt-clean with
-  upstream's config, compiled out in the upstream workspace). See the report for the `coedit` job's result if it finished.
+- The full **`ci.sh lint`** was not run: its four upstream clippy ratchets need tens of GB of E: and hours. Only
+  `wordcraft-web/src/web.rs` and its manifest changed upstream (rustfmt-clean, the call compiled out in the upstream workspace).
+  `gen-check`, `deny` and `test-ours` were not run either (`gen-domain docs` was run and its output committed; no dependency added).
+- Undo/Redo in a room (selective, `docs-coedit`) is not exercised in the browser specs, only natively (`wp2-wp3.md`).
 - **Not on a phone or the emulator** (PLAN 11): the IME hold is proven with CDP composition events in desktop Chromium only.
 - **Comments**: a comment is created and travels; its author is the editor's default ("WordCraft User"), since server stamping is WP8.
 - **Plugins during remote typing** (hold remote groups for an invocation, PLAN 10.4) and **protected documents** (the notice exists,
