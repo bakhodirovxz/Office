@@ -25,7 +25,7 @@
 //!   `Uint8Array`, when the presentation has changes not handed over yet; `null` otherwise. The parent calls it as it ends the
 //!   session (its `pagehide` runs before this page's). It counts as a handover.
 //! - `deckcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
-//! - `deckcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
+//! - `deckcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the suite shell).
 //! - `deckcraft:failed` (to the parent): `{ error }` when the app couldn't start, open or save.
 //!
 //! Only the parent window is heard or answered, and only on its origin: the page's own unless
@@ -207,7 +207,7 @@ impl Bridge {
         }));
     }
 
-    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
+    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the suite shell only).
     pub fn home_fn(&self) -> Box<dyn Fn()> {
         let bridge = self.clone();
         Box::new(move || {

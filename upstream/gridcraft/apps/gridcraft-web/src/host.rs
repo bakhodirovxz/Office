@@ -23,7 +23,7 @@
 //! - `gridcraft:saved` (from the parent): `{ ok }`, the answer to one `gridcraft:save`, in order.
 //!   `ok: false` marks the workbook unsaved again.
 //! - `gridcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
-//! - `gridcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
+//! - `gridcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the suite shell).
 //! - `gridcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file. Every `gridcraft:open` gets
 //!   exactly one `opened` or `failed`: one without bytes fails, and one a newer open overtakes before it is shown fails with
 //!   `{ error: "replaced by a newer open", name }`.
@@ -194,7 +194,7 @@ impl Bridge {
         self.send(&[("type", "gridcraft:ready".into()), ("version", env!("CARGO_PKG_VERSION").into())]);
     }
 
-    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
+    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the suite shell only).
     pub fn home_fn(&self) -> Box<dyn Fn()> {
         let bridge = self.clone();
         Box::new(move || {
