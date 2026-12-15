@@ -61,12 +61,16 @@ pub fn from_snapshot(bytes: &[u8]) -> Result<Document, String> {
         return Err(format!("snapshot: version {}", s.v));
     }
     let mut doc = s.doc;
-    if s.rev_ids.len() == doc.revisions.len() {
-        let revs: Vec<wordcraft_doc::Revision> = doc.revisions.iter().cloned().collect();
-        doc.revisions.clear();
-        for (id, r) in s.rev_ids.into_iter().zip(revs) {
-            doc.revisions.insert(id, r);
-        }
+    if s.rev_ids.len() != doc.revisions.len() {
+        return Err(format!("snapshot: {} revision ids for {} revisions", s.rev_ids.len(), doc.revisions.len()));
+    }
+    if !apply::doc_valid(&doc) {
+        return Err("snapshot: malformed content".into());
+    }
+    let revs: Vec<wordcraft_doc::Revision> = doc.revisions.iter().cloned().collect();
+    doc.revisions.clear();
+    for (id, r) in s.rev_ids.into_iter().zip(revs) {
+        doc.revisions.insert(id, r);
     }
     Ok(doc)
 }

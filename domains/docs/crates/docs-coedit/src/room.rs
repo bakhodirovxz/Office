@@ -30,12 +30,22 @@ impl Room {
 impl Coedit for Room {
     fn changed(&mut self, doc: &mut Document, new_unit: bool) {
         let (cap, exact) = capture_checked(&self.last, doc);
+        if cap.steps.is_empty() {
+            return;
+        }
+        if crate::step::decode(&crate::step::encode(&cap.steps)).is_err() {
+            // no replica could read it (a value JSON cannot carry, such as a NaN size from a damaged file): the change is
+            // taken back here and its text shown, rather than kept by this editor alone
+            let text: String = cap.steps.iter().map(crate::step::Step::told).collect();
+            self.events.push(Event::Dropped(text));
+            *doc = self.last.clone();
+            return;
+        }
         if !exact {
-            // Every replica will hold `last` + these steps: so must this editor (convergence before fidelity of one edit).
+            // Every replica will hold `last` + this group, applied as they apply it: so must this editor.
             self.capture_misses += 1;
             let mut d = self.last.clone();
-            let _ = crate::apply::apply_all(&mut d, &cap.steps);
-            d.ensure_nonempty();
+            crate::apply::apply_group(&mut d, &cap.steps);
             *doc = d;
         }
         self.coarse += cap.coarse as u64;
@@ -108,6 +118,24 @@ pub fn receive(s: &mut Session, entries: &[Entry]) -> Vec<Event> {
         all
     })
     .unwrap_or_default()
+}
+
+/// The server did not take group `cseq` (`refused` with `reason`): the events say what the editor must show or do.
+pub fn refused(s: &mut Session, cseq: u64, reason: &str) -> Vec<Event> {
+    with_room(s, |r, s| {
+        r.changed(&mut s.doc, true);
+        let ev = r.client.on_refused(cseq, reason, &mut s.doc);
+        r.last = s.doc.clone();
+        s.touch();
+        s.clamp_selection();
+        ev
+    })
+    .unwrap_or_default()
+}
+
+/// Sending may go on after an [`Event::Retry`] (call it about a second later).
+pub fn resume(s: &mut Session) {
+    with_room(s, |r, _| r.client.resume());
 }
 
 /// The groups to send now.

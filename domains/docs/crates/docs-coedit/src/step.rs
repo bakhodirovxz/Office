@@ -16,6 +16,8 @@ pub type P = Vec<u32>;
 
 /// The payload format version (`steps.md` section 1).
 pub const VERSION: u32 = 1;
+/// The most steps (and text runs) one group may carry.
+pub const MAX_STEPS: usize = 50_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -289,7 +291,20 @@ impl Step {
         }
     }
 
-    /// The user text a step would add (for the "dropped, here is your text" notice, O6).
+    /// What a step would add, for the "dropped, here is your text" notice (O6): its text, each inline object (picture,
+    /// equation, note mark, comment anchor...) as `[object]`, so a dropped object is told too.
+    pub fn told(&self) -> String {
+        let obj = |t: &str| t.replace(wordcraft_doc::para::OBJ, "[object]");
+        match self {
+            Step::TextIns { text, .. } => obj(text),
+            Step::BlockIns { block, .. } | Step::BlockSet { block, .. } => block_told(block),
+            Step::RowIns { data, .. } => cells_told(&data.cells),
+            Step::ColIns { cells, .. } => cells_told(cells),
+            _ => String::new(),
+        }
+    }
+
+    /// The user text a step would add (letters only).
     pub fn text_carried(&self) -> String {
         match self {
             Step::TextIns { text, .. } => text.chars().filter(|c| *c != wordcraft_doc::para::OBJ).collect(),
@@ -304,6 +319,22 @@ impl Step {
 fn cells_text(cells: &[Cell]) -> String {
     let parts: Vec<String> = cells.iter().flat_map(|c| c.blocks.iter().map(|b| block_text(b))).filter(|t| !t.is_empty()).collect();
     parts.join(" ")
+}
+
+fn cells_told(cells: &[Cell]) -> String {
+    let parts: Vec<String> = cells.iter().flat_map(|c| c.blocks.iter().map(|b| block_told(b))).filter(|t| !t.is_empty()).collect();
+    parts.join(" ")
+}
+
+/// A block's text with its objects as `[object]`.
+pub fn block_told(b: &Block) -> String {
+    match b {
+        Block::Para(p) => p.text.replace(wordcraft_doc::para::OBJ, "[object]"),
+        Block::Table(t) => {
+            let parts: Vec<String> = t.rows.iter().map(|r| cells_told(&r.cells)).filter(|t| !t.is_empty()).collect();
+            parts.join(" ")
+        }
+    }
 }
 
 /// The plain text of a block (tables: cell texts joined by spaces).
@@ -346,6 +377,14 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Step>, String> {
     }
     if p.steps.is_empty() {
         return Err("payload: no steps".into());
+    }
+    // untrusted sizes: bounded work per group on every replica (a real group is far below these)
+    if p.steps.len() > MAX_STEPS {
+        return Err("payload: too many steps".into());
+    }
+    let runs: usize = p.steps.iter().map(|s| if let Step::TextIns { runs, .. } = s { runs.len() } else { 0 }).sum();
+    if runs > MAX_STEPS {
+        return Err("payload: too many runs".into());
     }
     Ok(p.steps)
 }

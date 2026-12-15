@@ -92,7 +92,7 @@ fn eaten(x: &Step, o: &Step) -> Option<String> {
         Step::ColDel { col, .. } => op.len() > xp.len() + 1 && op[..xp.len()] == xp[..] && op[xp.len() + 1] as usize == *col,
         _ => false,
     };
-    inside.then(|| o.text_carried())
+    inside.then(|| o.told())
 }
 
 fn map_inner(x: &Step, o: &Step, o_first: bool) -> Vec<Step> {
@@ -912,7 +912,7 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
             match crate::apply::apply(d, &st) {
                 Ok(()) => applied.push(st),
                 Err(_) => {
-                    let text = st.text_carried();
+                    let text = st.told();
                     // never silent (O6): text a rebased step could not put back is told like a dropped step's
                     if !text.is_empty() {
                         res.dropped.push(Dropped { step: st.clone(), text: text.clone() });
@@ -922,7 +922,7 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
             }
         }
         if !applied.iter().any(|s| !matches!(s, Step::Notice { .. })) && !matches!(pending[k], Step::Notice { .. }) {
-            res.dropped.push(Dropped { step: pending[k].clone(), text: pending[k].text_carried() });
+            res.dropped.push(Dropped { step: pending[k].clone(), text: pending[k].told() });
         }
         if tags.get(k + 1) != tags.get(k) {
             crate::apply::settle(d);

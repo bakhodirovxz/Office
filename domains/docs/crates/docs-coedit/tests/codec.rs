@@ -73,9 +73,7 @@ fn the_headless_apply_reproduces_the_editor() {
         let k = std::path::Path::new(&keep);
         std::fs::create_dir_all(k).expect("dir");
         std::fs::write(k.join("base.docx"), wordcraft_engine::io::save_bytes("base.docx", &base).expect("docx")).expect("write");
-        std::fs::write(k.join("steps.jsonl"), lines.join("
-") + "
-").expect("write");
+        std::fs::write(k.join("steps.jsonl"), lines.join("\n") + "\n").expect("write");
         std::fs::write(k.join("expected.docx"), wordcraft_engine::io::save_bytes("expected.docx", &s.doc).expect("docx")).expect("write");
     }
     let _ = std::fs::remove_dir_all(&dir);

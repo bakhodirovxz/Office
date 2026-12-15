@@ -108,41 +108,90 @@ pub fn para_ins(p: &mut Paragraph, off: usize, text: &str, runs: &[Run], objs: &
     if off > p.text.len() || !p.text.is_char_boundary(off) {
         return Err(format!("ins: bad offset {off}"));
     }
-    if runs.iter().map(|r| r.len).sum::<usize>() != text.len() {
-        return Err("ins: runs do not cover the text".into());
-    }
-    if text.chars().filter(|c| *c == OBJ).count() != objs.len() {
-        return Err("ins: object count".into());
-    }
-    // Check every run boundary before changing anything (a failed step changes nothing).
-    let mut start = 0;
+    // every run boundary checked before anything changes (a failed step changes nothing); lengths are untrusted
+    let mut end = 0usize;
     for r in runs {
-        if text.get(start..start + r.len).is_none() {
+        end = end.checked_add(r.len).ok_or("ins: run lengths overflow")?;
+        if !text.is_char_boundary(end.min(text.len())) || end > text.len() {
             return Err("ins: run not on a char boundary".into());
         }
-        start += r.len;
     }
-    let (mut at, mut start, mut k) = (off, 0usize, 0usize);
-    for r in runs {
-        let seg = &text[start..start + r.len];
-        start += r.len;
-        for piece in seg.split_inclusive(OBJ) {
-            let (plain, has_obj) = match piece.strip_suffix(OBJ) {
-                Some(x) => (x, true),
-                None => (piece, false),
-            };
-            if !plain.is_empty() {
-                at += p.insert_text(at, plain, &r.props).map_err(|e| e.to_string())?;
-            }
-            if has_obj {
-                let o = objs.get(k).ok_or("ins: missing object")?.clone();
-                k += 1;
-                p.insert_object(at, o, &r.props).map_err(|e| e.to_string())?;
-                at += OBJ.len_utf8();
-            }
+    if end != text.len() {
+        return Err("ins: runs do not cover the text".into());
+    }
+    if text.matches(OBJ).count() != objs.len() {
+        return Err("ins: object count".into());
+    }
+    if text.is_empty() {
+        return Ok(());
+    }
+    // one splice and one normalisation (linear in the runs; inserting run by run was quadratic)
+    let k = p.text[..off].matches(OBJ).count();
+    p.text.insert_str(off, text);
+    let mut out: Vec<Run> = Vec::with_capacity(p.runs.len() + runs.len() + 1);
+    let (mut start, mut done) = (0usize, false);
+    for r in p.runs.drain(..) {
+        let end = start + r.len;
+        if !done && off <= start {
+            out.extend(runs.iter().cloned());
+            done = true;
+        }
+        if !done && off < end {
+            out.push(Run { len: off - start, props: r.props.clone() });
+            out.extend(runs.iter().cloned());
+            out.push(Run { len: end - off, props: r.props });
+            done = true;
+        } else {
+            out.push(r);
+        }
+        start = end;
+    }
+    if !done {
+        out.extend(runs.iter().cloned());
+    }
+    p.runs = out;
+    let k = k.min(p.objects.len());
+    p.objects.splice(k..k, objs.iter().cloned());
+    p.normalize();
+    p.touch();
+    Ok(())
+}
+
+/// A paragraph a step carries whole is well formed: its runs cover its text exactly on character boundaries and its objects
+/// match its U+FFFC (the model's readers guarantee this for files; a payload must too, or text would be lost on save).
+pub fn para_valid(p: &Paragraph) -> bool {
+    let mut end = 0usize;
+    for r in &p.runs {
+        match end.checked_add(r.len) {
+            Some(e) if e <= p.text.len() && p.text.is_char_boundary(e) => end = e,
+            _ => return false,
         }
     }
-    Ok(())
+    end == p.text.len() && p.text.matches(OBJ).count() == p.objects.len()
+}
+
+pub fn block_valid(b: &Block) -> bool {
+    match b {
+        Block::Para(p) => para_valid(p),
+        Block::Table(t) => t.rows.iter().all(row_valid),
+    }
+}
+
+fn row_valid(r: &wordcraft_doc::Row) -> bool {
+    r.cells.iter().all(cell_valid)
+}
+
+fn cell_valid(c: &Cell) -> bool {
+    c.blocks.iter().all(|b| block_valid(b))
+}
+
+/// Every story of a document is well formed ([`para_valid`]).
+pub fn doc_valid(d: &Document) -> bool {
+    d.body.iter().chain(d.parts.values().flat_map(|p| p.blocks.iter())).all(|b| block_valid(b))
+}
+
+fn need(ok: bool, what: &str) -> R<()> {
+    if ok { Ok(()) } else { Err(format!("{what}: malformed content")) }
 }
 
 fn range_ok(p: &Paragraph, a: usize, b: usize) -> R<()> {
@@ -250,6 +299,7 @@ pub fn apply(d: &mut Document, st: &Step) -> R<()> {
             Ok(())
         }
         BlockIns { s, p, block } => {
+            need(block_valid(block), "blockIns")?;
             let bl = container(d, *s, p)?;
             let i = last(p);
             if i > bl.len() {
@@ -268,6 +318,7 @@ pub fn apply(d: &mut Document, st: &Step) -> R<()> {
             Ok(())
         }
         BlockSet { s, p, block } => {
+            need(block_valid(block), "blockSet")?;
             let bl = container(d, *s, p)?;
             let slot = bl.get_mut(last(p)).ok_or("blockSet: bad index")?;
             *slot = block.clone();
@@ -281,6 +332,7 @@ pub fn apply(d: &mut Document, st: &Step) -> R<()> {
             Ok(())
         }
         RowIns { s, p, row, data } => {
+            need(row_valid(data), "rowIns")?;
             let t = table(d, *s, p)?;
             if *row > t.rows.len() {
                 return Err("rowIns: bad index".into());
@@ -303,6 +355,7 @@ pub fn apply(d: &mut Document, st: &Step) -> R<()> {
             Ok(())
         }
         ColIns { s, p, col, cells } => {
+            need(cells.iter().all(cell_valid), "colIns")?;
             let t = table(d, *s, p)?;
             for (i, r) in t.rows.iter_mut().enumerate() {
                 let c = cells.get(i).cloned().unwrap_or_else(Cell::empty);
@@ -327,6 +380,7 @@ pub fn apply(d: &mut Document, st: &Step) -> R<()> {
             Ok(())
         }
         PartSet { id, part } => {
+            need(part.as_ref().is_none_or(|x| x.blocks.iter().all(|b| block_valid(b))), "partSet")?;
             match part {
                 Some(x) => d.parts.insert(*id, (**x).clone()),
                 None => d.parts.remove(id),
@@ -348,14 +402,17 @@ pub fn apply(d: &mut Document, st: &Step) -> R<()> {
             Ok(())
         }
         AbsSet { id, at, def } => {
+            need(def.as_ref().is_none_or(|x| x.id == *id), "absSet")?;
             keyed_set(&mut d.numbering.abstracts, |a| a.id, id, *at, def.clone());
             Ok(())
         }
         NumSet { id, at, num } => {
+            need(num.as_ref().is_none_or(|x| x.id == *id), "numSet")?;
             keyed_set(&mut d.numbering.nums, |n| n.id, id, *at, num.clone());
             Ok(())
         }
         StyleSet { id, at, style } => {
+            need(style.as_ref().is_none_or(|x| x.id == *id), "styleSet")?;
             keyed_set(&mut d.styles.styles, |s| s.id.clone(), id, *at, style.as_ref().map(|s| (**s).clone()));
             Ok(())
         }

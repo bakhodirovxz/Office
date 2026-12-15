@@ -45,7 +45,7 @@ fn make() {
     let mut seq = docs_coedit::sequencer::Sequencer::default();
     for (c, s) in eds.iter_mut().enumerate() {
         for g in room::outgoing(s) {
-            seq.submit(c as u32, g.cseq, seq.head(), g.payload);
+            seq.submit(c as u32, g.cseq, seq.head(), g.prev, g.payload);
         }
     }
     let mut d = base.clone();

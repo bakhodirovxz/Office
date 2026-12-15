@@ -16,12 +16,16 @@ use crate::step::{Step, decode, encode};
 pub const UNDO_LOG: usize = 4096;
 /// Undo units kept (Word keeps more, but every unit costs a mapping through everything after it).
 pub const UNDO_DEPTH: usize = 200;
+/// Groups sent in one batch (the server's rate limit counts each one; after a reconnect the rest follow batch by batch).
+pub const MAX_BATCH: usize = 16;
 
-/// One group to send: the envelope's client seq and base server seq, and the payload bytes.
+/// One group to send: the envelope's client seq, base server seq, the client seq that must be the sender's last group in the
+/// log before this one (0 = none: the server refuses the group otherwise, `steps.md` 3), and the payload bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Submit {
     pub cseq: u64,
     pub base: u64,
+    pub prev: u64,
     pub payload: Vec<u8>,
 }
 
@@ -40,8 +44,13 @@ pub enum Event {
     Dropped(String),
     /// Another user's delete removed text this user had typed meanwhile: show it (O6).
     Notice(String),
-    /// The log has a gap or a payload cannot be read: reload from a snapshot.
+    /// The log has a gap, or this session may not send any more (read-only, room closed): reload from a snapshot.
     Resync(String),
+    /// A logged group could not be read (another client's bad payload): it is skipped like an empty group, as everywhere.
+    BadGroup(u64),
+    /// The server did not take a group for now (`rate`, `quota`, `log_full`, `storage`): nothing is sent until
+    /// [`Client::resume`] (call it after about a second; the edits stay in the editor).
+    Retry(String),
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +80,8 @@ pub struct Stats {
     pub rebase_steps: u64,
     pub rejects: u64,
     pub duplicates: u64,
+    pub refused: u64,
+    pub bad_groups: u64,
 }
 
 pub struct Client {
@@ -82,6 +93,12 @@ pub struct Client {
     pending: Vec<Pending>,
     /// The batch in flight: client seqs sent and not yet acked or refused.
     batch: Vec<u64>,
+    /// The cseq of this client's last group in the log (the `prev` of the next batch's first group).
+    last_logged: u64,
+    /// A reject named this head: nothing is sent before the client holds it (the records come first on the ordered link).
+    wait_head: u64,
+    /// Held after a refusal that a retry may cure later ([`Event::Retry`]) or that ends editing ([`Event::Resync`]).
+    hold: bool,
     next_cseq: u64,
     /// Steps of recent confirmed groups as applied, by seq (for mapping undo inverses).
     log: VecDeque<(u64, Vec<Step>)>,
@@ -105,6 +122,9 @@ impl Client {
             seq,
             pending: Vec::new(),
             batch: Vec::new(),
+            last_logged: 0,
+            wait_head: 0,
+            hold: false,
             next_cseq: 1,
             log: VecDeque::new(),
             undo: Vec::new(),
@@ -155,19 +175,21 @@ impl Client {
         cseq
     }
 
-    /// The groups to send now: when no batch is in flight, every pending group, in order, on the same base (one batch).
-    /// While a batch waits for its answers nothing more is sent: a later group must never reach the server before an
-    /// earlier one it was typed after (the server keeps no per-client order of its own).
+    /// The groups to send now: when no batch is in flight, up to [`MAX_BATCH`] pending groups, in order, on the same base,
+    /// each naming the one before it (`prev`). While a batch waits for its answers nothing more is sent, nor after a reject
+    /// before the head it named has arrived, nor while held after a refusal.
     pub fn outgoing(&mut self) -> Vec<Submit> {
-        if !self.batch.is_empty() {
+        if !self.batch.is_empty() || self.hold || self.seq < self.wait_head {
             return Vec::new();
         }
         let base = self.seq;
+        let mut prev = self.last_logged;
         let mut out = Vec::new();
-        for p in self.pending.iter_mut() {
+        for p in self.pending.iter_mut().take(MAX_BATCH) {
             p.sent = Some(base);
             self.batch.push(p.cseq);
-            out.push(Submit { cseq: p.cseq, base, payload: encode(&p.steps) });
+            out.push(Submit { cseq: p.cseq, base, prev, payload: encode(&p.steps) });
+            prev = p.cseq;
         }
         out
     }
@@ -176,14 +198,91 @@ impl Client {
     /// Returns the seq for `hello`.
     pub fn reconnect(&mut self) -> u64 {
         self.batch.clear();
+        self.wait_head = 0;
         self.seq
     }
 
-    /// The server refused group `cseq` as stale (another user's group came first; it reached this client before the
-    /// reject, so the pending groups are already rebased onto it). Once the whole batch is answered, the rest goes again.
-    pub fn on_reject(&mut self, cseq: u64, _head: u64) {
+    /// Sending may go on after an [`Event::Retry`].
+    pub fn resume(&mut self) {
+        self.hold = false;
+    }
+
+    /// The server refused group `cseq` as stale at `head` (another user's group came first; the server sends it before the
+    /// reject). Once the whole batch is answered and the head is here, the rest goes again, rebased.
+    pub fn on_reject(&mut self, cseq: u64, head: u64) {
         self.stats.rejects += 1;
         self.batch.retain(|c| *c != cseq);
+        self.wait_head = self.wait_head.max(head);
+    }
+
+    /// The server did not take group `cseq` for `reason` (`steps.md` 3): a group it can never take (`too_large`, `bad_steps`,
+    /// a step policy's reason) is taken back out of the editor (the later groups rebased over its removal) and its text shown;
+    /// a passing condition holds sending until [`Client::resume`]; a session that may not send any more is told to reload.
+    /// `out_of_order` answers the groups after a refused one in the same batch: they go again with the next batch.
+    pub fn on_refused(&mut self, cseq: u64, reason: &str, local: &mut Document) -> Vec<Event> {
+        self.stats.refused += 1;
+        self.batch.retain(|c| *c != cseq);
+        match reason {
+            "out_of_order" => Vec::new(),
+            "rate" | "quota" | "log_full" | "storage" => {
+                self.hold = true;
+                vec![Event::Retry(reason.to_string())]
+            }
+            "read_only" | "protected" | "room_closed" | "not_joined" | "unauthorized" => {
+                self.hold = true;
+                vec![Event::Resync(reason.to_string())]
+            }
+            _ => self.revert(cseq, local),
+        }
+    }
+
+    /// Takes pending group `cseq` out of the editor's model: the later pending groups are rebased over its inverse, and the
+    /// text it carried is told (O6).
+    fn revert(&mut self, cseq: u64, local: &mut Document) -> Vec<Event> {
+        let Some(k) = self.pending.iter().position(|p| p.cseq == cseq) else { return Vec::new() };
+        let mut before = self.confirmed.clone();
+        for p in &self.pending[..k] {
+            apply_group(&mut before, &p.steps);
+        }
+        let mut after = before.clone();
+        apply_group(&mut after, &self.pending[k].steps);
+        let (inv, _) = capture_checked(&after, &before);
+        let gone = self.pending.remove(k);
+        let mut events = Vec::new();
+        let text: String = gone.steps.iter().map(Step::told).collect();
+        if !text.is_empty() {
+            events.push(Event::Dropped(text.clone()));
+        }
+        self.dropped.push(Dropped { step: gone.steps.first().cloned().unwrap_or(Step::Notice { text: String::new() }), text });
+        let later: Vec<Pending> = self.pending.drain(k..).collect();
+        let (tags, steps): (Vec<u64>, Vec<Step>) = later.iter().flat_map(|p| p.steps.iter().map(move |s| (p.cseq, s.clone()))).unzip();
+        // `later` is defined after the reverted group; `inv` too; `before` = after + inv
+        let mut d = before;
+        let r = rebase_apply(&tags, &steps, &inv.steps, &mut d);
+        for x in r.dropped.iter().filter(|x| !x.text.is_empty()) {
+            events.push(Event::Dropped(x.text.clone()));
+        }
+        self.dropped.extend(r.dropped);
+        self.failed.extend(r.failed);
+        for p in later {
+            let steps: Vec<Step> = r.kept.iter().filter(|(t, _)| *t == p.cseq).map(|(_, s)| s.clone()).collect();
+            if steps.iter().any(|s| !matches!(s, Step::Notice { .. })) {
+                self.pending.push(Pending { cseq: p.cseq, steps, sent: p.sent });
+            }
+        }
+        self.forget_dead();
+        *local = d;
+        events
+    }
+
+    /// Undo entries of pending groups that are gone.
+    fn forget_dead(&mut self) {
+        let alive: Vec<u64> = self.pending.iter().map(|p| p.cseq).collect();
+        for u in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            u.retain(|o| !matches!(o, Own::Pending(c) if !alive.contains(c)));
+        }
+        self.undo.retain(|u| !u.is_empty());
+        self.redo.retain(|u| !u.is_empty());
     }
 
     /// Log entries from the server, in seq order (acks of own groups and remote groups). `local` is the editor's model; it is
@@ -219,12 +318,14 @@ impl Client {
                     }
                     let p = self.pending.remove(0);
                     self.confirm(e.seq, &p.steps, Some(p.cseq));
+                    self.last_logged = p.cseq;
                     self.stats.acks += 1;
                     continue;
                 }
-                // Not the oldest pending group (never expected: batches keep the order): apply the logged form like a
+                // Not the oldest pending group (never expected: `prev` keeps the order): apply the logged form like a
                 // remote one and forget the pending copy, so it is not applied twice.
                 self.pending.retain(|p| p.cseq != cseq);
+                self.last_logged = self.last_logged.max(cseq);
             }
             match decode(&e.payload) {
                 Ok(steps) => {
@@ -238,9 +339,12 @@ impl Client {
                     remote.extend(applied);
                     self.stats.remote_groups += 1;
                 }
-                Err(err) => {
-                    events.push(Event::Resync(err));
-                    break;
+                Err(_) => {
+                    // a group no replica can read is an empty group everywhere (the headless apply skips it too)
+                    self.stats.bad_groups += 1;
+                    events.push(Event::BadGroup(e.seq));
+                    let applied = self.confirm(e.seq, &[], None);
+                    remote.extend(applied);
                 }
             }
         }
@@ -295,10 +399,8 @@ impl Client {
         }
         r.kept.retain(|(t, _)| *t <= PROBE - positions.len() as u64);
         r.dropped.retain(|x| !is_probe(&x.step));
-        for x in &r.dropped {
-            if !x.text.is_empty() {
-                events.push(Event::Dropped(x.text.clone()));
-            }
+        for x in r.dropped.iter().filter(|x| !x.text.is_empty()) {
+            events.push(Event::Dropped(x.text.clone()));
         }
         self.dropped.extend(r.dropped);
         self.failed.extend(r.failed);
@@ -312,13 +414,8 @@ impl Client {
                 next.push(Pending { cseq: p.cseq, steps, sent: p.sent });
             }
         }
-        let alive: Vec<u64> = next.iter().map(|p| p.cseq).collect();
-        for u in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            u.retain(|o| !matches!(o, Own::Pending(c) if !alive.contains(c)));
-        }
-        self.undo.retain(|u| !u.is_empty());
-        self.redo.retain(|u| !u.is_empty());
         self.pending = next;
+        self.forget_dead();
         *local = d;
     }
 
@@ -350,10 +447,11 @@ impl Client {
                 events.push(Event::Dropped(x.text.clone()));
             }
             self.failed.extend(r.failed);
-            extra.extend(r.kept.into_iter().map(|(_, s)| s).filter(|s| !matches!(s, Step::Notice { .. })));
+            // the notices stay: an undo that removes another user's text tells that user (O6), as any delete does
+            extra.extend(r.kept.into_iter().map(|(_, s)| s));
             d = base;
         }
-        if extra.is_empty() {
+        if !extra.iter().any(|s| !matches!(s, Step::Notice { .. })) {
             return false;
         }
         *local = d;

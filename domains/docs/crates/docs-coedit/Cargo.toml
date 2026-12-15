@@ -20,8 +20,8 @@ default = ["engine"]
 engine = ["dep:wordcraft-engine"]
 
 [dependencies]
-wordcraft-doc = { path = "../../../../upstream/wordcraft/crates/doc" }
-wordcraft-engine = { path = "../../../../upstream/wordcraft/crates/engine", optional = true }
+wordcraft-doc = { path = "../../../../upstream/wordcraft/crates/doc", features = ["coedit"] }
+wordcraft-engine = { path = "../../../../upstream/wordcraft/crates/engine", optional = true, features = ["coedit"] }
 seq-diff = { path = "../../../../crates/seq-diff" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

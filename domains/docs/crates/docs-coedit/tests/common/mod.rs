@@ -490,6 +490,10 @@ pub enum Down {
         cseq: u64,
         head: u64,
     },
+    Refused {
+        cseq: u64,
+        reason: &'static str,
+    },
 }
 
 pub struct Hub {
@@ -520,7 +524,7 @@ impl Hub {
     }
 
     fn submit(&mut self, c: usize, sub: Submit, connected: &[bool]) -> Vec<(usize, Down)> {
-        match self.seq.submit(c as u32, sub.cseq, sub.base, sub.payload.clone()) {
+        match self.seq.submit(c as u32, sub.cseq, sub.base, sub.prev, sub.payload.clone()) {
             Reply::Accepted { seq } => {
                 let mut out = vec![(c, Down::Entry(Entry { seq, mine: Some(sub.cseq), payload: sub.payload.clone() }))];
                 for (x, up) in connected.iter().enumerate() {
@@ -534,6 +538,7 @@ impl Hub {
                 vec![(c, Down::Entry(Entry { seq, mine: Some(sub.cseq), payload: self.seq.log[seq as usize - 1].payload.clone() }))]
             }
             Reply::Rejected { head } => vec![(c, Down::Reject { cseq: sub.cseq, head })],
+            Reply::OutOfOrder => vec![(c, Down::Refused { cseq: sub.cseq, reason: "out_of_order" })],
         }
     }
 
@@ -561,7 +566,7 @@ pub fn told(ev: &[Event]) -> String {
     ev.iter()
         .filter_map(|e| match e {
             Event::Dropped(t) | Event::Notice(t) => Some(t.as_str()),
-            Event::Resync(_) => None,
+            Event::Resync(_) | Event::BadGroup(_) | Event::Retry(_) => None,
         })
         .collect()
 }
@@ -674,7 +679,10 @@ pub fn simulate(base: &Document, cfg: &Cfg, check_xml: bool) -> (Res, Vec<Docume
                 }
                 let after = chars(&sess[c].doc);
                 typed.extend(after.difference(&before));
-                seen_deleted.extend(before.difference(&after));
+                // an undo or redo removes only this user's own text knowingly; another user's text it takes must be told
+                let own = |ch: &char| (TRACK0 + c as u32 * TRACK_SPAN..TRACK0 + (c as u32 + 1) * TRACK_SPAN).contains(&(*ch as u32));
+                let undoing = matches!(kind, "undo" | "redo");
+                seen_deleted.extend(before.difference(&after).filter(|ch| !undoing || own(ch)));
                 if up[c] {
                     send.extend(room::outgoing(&mut sess[c]).into_iter().map(|s| (c, Up::Submit(s))));
                 }
@@ -722,6 +730,7 @@ pub fn simulate(base: &Document, cfg: &Cfg, check_xml: bool) -> (Res, Vec<Docume
                         room::reject(&mut sess[c], cseq, head);
                         Vec::new()
                     }
+                    Down::Refused { cseq, reason } => room::refused(&mut sess[c], cseq, reason),
                 };
                 res.resyncs += ev.iter().filter(|e| matches!(e, Event::Resync(_))).count() as u64;
                 told_text.push_str(&told(&ev));

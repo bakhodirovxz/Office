@@ -22,13 +22,18 @@ pub struct Summary {
 /// Apply JSON-Lines payloads (one group per line, blank lines ignored) to `base`.
 pub fn apply_lines(base: &mut Document, lines: &str) -> Result<Summary, String> {
     let mut sum = Summary::default();
-    for (n, line) in lines.lines().enumerate() {
+    for line in lines.lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        let steps = decode(line.as_bytes()).map_err(|e| format!("line {}: {e}", n + 1))?;
         sum.groups += 1;
+        // a group no replica can read is an empty group everywhere (docs-coedit `Client`, steps.md 3)
+        let Ok(steps) = decode(line.as_bytes()) else {
+            sum.failed += 1;
+            apply_group(base, &[]);
+            continue;
+        };
         sum.steps += steps.len();
         sum.notices += steps.iter().filter(|s| matches!(s, Step::Notice { .. })).count();
         let (_, failed) = apply_group(base, &steps);

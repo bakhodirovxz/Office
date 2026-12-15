@@ -69,6 +69,7 @@ impl Room {
                             room::reject(&mut self.sess[c], cseq, head);
                             Vec::new()
                         }
+                        Down::Refused { cseq, reason } => room::refused(&mut self.sess[c], cseq, reason),
                     };
                     self.told.push(common::told(&ev));
                     let out = room::outgoing(&mut self.sess[c]);

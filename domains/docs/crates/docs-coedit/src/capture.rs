@@ -41,13 +41,19 @@ pub fn capture_checked(before: &Document, after: &Document) -> (Capture, bool) {
     if c.steps.is_empty() && doc_eq(before, after) {
         return (c, true);
     }
-    let mut d = before.clone();
-    if apply::apply_all(&mut d, &c.steps).is_ok() && doc_eq(&d, after) {
+    // checked as every replica applies a group: all of it, then the engine invariant
+    let replay = |c: &Capture| {
+        let mut d = before.clone();
+        apply::apply_all(&mut d, &c.steps).is_ok() && {
+            apply::settle(&mut d);
+            doc_eq(&d, after)
+        }
+    };
+    if replay(&c) {
         return (c, true);
     }
     let c = capture_mode(before, after, true);
-    let mut d = before.clone();
-    let ok = apply::apply_all(&mut d, &c.steps).is_ok() && doc_eq(&d, after);
+    let ok = replay(&c);
     (c, ok)
 }
 
