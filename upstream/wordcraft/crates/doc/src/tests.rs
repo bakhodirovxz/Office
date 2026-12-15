@@ -507,7 +507,19 @@ fn start_and_end_of_match_the_paragraph_walk_on_nested_structures() {
     assert_story_edges(&d, StoryRef::Part(fn_ + 100));
 }
 
+// office overlay (wordcraft/0172): without co-editing an id is a position, as upstream.
+#[cfg(not(feature = "coedit"))]
+#[test]
+fn revision_ids_are_positions_without_coediting() {
+    let r = |a: &str| Revision::new(RevisionKind::Insert, a, "");
+    let mut revs = Revisions::new();
+    assert_eq!((revs.push(r("Ana")), revs.push(r("Ben"))), (0, 1));
+    assert_eq!(revs.get(1).map(|x| x.author.as_str()), Some("Ben"));
+    assert_eq!(serde_json::to_string(&revs).unwrap_or_default().chars().next(), Some('['));
+}
+
 // office overlay (wordcraft/0172): revision ids are stable and a room member's new ones come from its own range.
+#[cfg(feature = "coedit")]
 #[test]
 fn revision_ids_stay_put_and_save_as_a_list() {
     let r = |a: &str| Revision::new(RevisionKind::Insert, a, "");

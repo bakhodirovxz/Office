@@ -451,20 +451,18 @@ fn adopt(s: &mut Session, src: Document) -> Fragment {
         let ext = key.rsplit_once('.').map(|(_, e)| e).unwrap_or("png");
         media.insert(key.clone(), s.doc.add_media(data.to_vec(), ext));
     }
-    // office overlay (wordcraft/0170): `free_id`, so a co-editing room member takes ids from its own range
-    let abs_ids = || s.doc.numbering.abstracts.iter().map(|a| a.id);
-    let next_abs = wordcraft_doc::free_id(abs_ids().max(), abs_ids(), 0).unwrap_or(0);
+    // office overlay (wordcraft/0170): each id from `free_id`, so a co-editing room member takes ids from its own range
     let mut abs_map = BTreeMap::new();
-    for (i, a) in src.numbering.abstracts.iter().enumerate() {
-        let id = next_abs.saturating_add(i as u32);
+    for a in &src.numbering.abstracts {
+        let abs_ids = || s.doc.numbering.abstracts.iter().map(|a| a.id);
+        let id = wordcraft_doc::free_id(abs_ids().max(), abs_ids(), 0).unwrap_or(0);
         abs_map.insert(a.id, id);
         s.doc.numbering.abstracts.push(wordcraft_doc::numbering::AbstractNum { id, ..a.clone() });
     }
-    let num_ids = || s.doc.numbering.nums.iter().map(|n| n.id);
-    let next_num = wordcraft_doc::free_id(num_ids().max(), num_ids(), 1).unwrap_or(1);
     let mut num_map = BTreeMap::new();
-    for (i, n) in src.numbering.nums.iter().enumerate() {
-        let id = next_num.saturating_add(i as u32);
+    for n in &src.numbering.nums {
+        let num_ids = || s.doc.numbering.nums.iter().map(|n| n.id);
+        let id = wordcraft_doc::free_id(num_ids().max(), num_ids(), 1).unwrap_or(1);
         num_map.insert(n.id, id);
         let abstract_id = abs_map.get(&n.abstract_id).copied().unwrap_or(n.abstract_id);
         s.doc.numbering.nums.push(wordcraft_doc::numbering::Num { id, abstract_id, ..n.clone() });

@@ -24,6 +24,7 @@ pub mod eq;
 pub mod fields;
 pub mod freeform;
 pub mod graphic;
+#[cfg(feature = "coedit")]
 pub mod ids;
 pub mod legacy_form;
 pub mod line_dash;
@@ -79,9 +80,12 @@ pub type Result<T> = std::result::Result<T, DocError>;
 /// the lowest one `used` (every id in use) doesn't hold. `None` when every id from `min` up is taken.
 pub fn free_id(largest: Option<u32>, used: impl Iterator<Item = u32>, min: u32) -> Option<u32> {
     // office overlay (wordcraft/0170): in a co-editing room, from the member's own range.
-    let space = ids::space();
-    if space != 0 {
-        return ids::free_in(space, used, min);
+    #[cfg(feature = "coedit")]
+    {
+        let space = ids::space();
+        if space != 0 {
+            return ids::free_in(space, used, min);
+        }
     }
     let Some(largest) = largest else { return Some(min) };
     if let Some(next) = largest.checked_add(1) {
@@ -387,110 +391,204 @@ pub struct Revision {
     pub move_name: Option<String>,
 }
 
-/// office overlay (wordcraft/0172): the tracked-change revision records by stable id. Text, marks and properties refer to
+/// office overlay (wordcraft/0172): the tracked-change revision records. With the `coedit` feature (our co-editing builds only:
+/// `docs-cli` and the co-edit module; the default Docs wasm keeps the upstream list) they are kept by stable id. Text, marks and properties refer to
 /// a revision by its id; accepting or rejecting changes removes records without renumbering the others, and in a
 /// co-editing room a member's new records take ids from its own range (wordcraft/0170), so a revision another member
 /// adds or removes at the same time never changes who made this one (Phase 9 C13). The API keeps `Vec`'s shape where it
 /// can (`get(id as usize)`, `iter`, `len`); `push` returns the new id. Saved as the list of records, as before. (A map:
-/// measured 2.3 KB brotli smaller in the Docs wasm than a sorted `Vec` searched at every call site.)
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Revisions(BTreeMap<u32, Revision>);
+/// smaller in wasm than a sorted `Vec` searched at every call site.)
+pub use revisions::Revisions;
 
-impl Revisions {
-    pub fn new() -> Self {
-        Revisions::default()
+#[cfg(not(feature = "coedit"))]
+mod revisions {
+    use super::Revision;
+    use serde::{Deserialize, Serialize};
+
+    /// Without co-editing (the default build): the records in a list, an id is a position, as upstream.
+    #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+    #[serde(transparent)]
+    pub struct Revisions(Vec<Revision>);
+
+    impl Revisions {
+        pub fn new() -> Self {
+            Revisions::default()
+        }
+        pub fn get(&self, id: usize) -> Option<&Revision> {
+            self.0.get(id)
+        }
+        pub fn get_mut(&mut self, id: usize) -> Option<&mut Revision> {
+            self.0.get_mut(id)
+        }
+        pub fn len(&self) -> usize {
+            self.0.len()
+        }
+        pub fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+        pub fn clear(&mut self) {
+            self.0.clear();
+        }
+        pub fn first(&self) -> Option<&Revision> {
+            self.0.first()
+        }
+        pub fn iter(&self) -> std::slice::Iter<'_, Revision> {
+            self.0.iter()
+        }
+        pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Revision> {
+            self.0.iter_mut()
+        }
+        pub fn ids(&self) -> impl DoubleEndedIterator<Item = (u32, &Revision)> {
+            self.0.iter().enumerate().map(|(k, v)| (k as u32, v))
+        }
+        /// Add a record and return its id (its position).
+        pub fn push(&mut self, r: Revision) -> u32 {
+            self.0.push(r);
+            (self.0.len() - 1) as u32
+        }
     }
-    pub fn get(&self, id: usize) -> Option<&Revision> {
-        u32::try_from(id).ok().and_then(|id| self.0.get(&id))
+
+    impl std::ops::Index<usize> for Revisions {
+        type Output = Revision;
+        fn index(&self, id: usize) -> &Revision {
+            &self.0[id]
+        }
     }
-    pub fn get_mut(&mut self, id: usize) -> Option<&mut Revision> {
-        u32::try_from(id).ok().and_then(|id| self.0.get_mut(&id))
+
+    impl<'a> IntoIterator for &'a Revisions {
+        type Item = &'a Revision;
+        type IntoIter = std::slice::Iter<'a, Revision>;
+        fn into_iter(self) -> Self::IntoIter {
+            self.0.iter()
+        }
     }
-    pub fn len(&self) -> usize {
-        self.0.len()
+
+    impl<'a> IntoIterator for &'a mut Revisions {
+        type Item = &'a mut Revision;
+        type IntoIter = std::slice::IterMut<'a, Revision>;
+        fn into_iter(self) -> Self::IntoIter {
+            self.0.iter_mut()
+        }
     }
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+
+    impl From<Vec<Revision>> for Revisions {
+        fn from(v: Vec<Revision>) -> Self {
+            Revisions(v)
+        }
     }
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-    /// The record with the smallest id.
-    pub fn first(&self) -> Option<&Revision> {
-        self.0.values().next()
-    }
-    /// The records in id order.
-    pub fn iter(&self) -> std::collections::btree_map::Values<'_, u32, Revision> {
-        self.0.values()
-    }
-    pub fn iter_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, u32, Revision> {
-        self.0.values_mut()
-    }
-    /// The records with their ids, in id order.
-    pub fn ids(&self) -> impl DoubleEndedIterator<Item = (u32, &Revision)> {
-        self.0.iter().map(|(k, v)| (*k, v))
-    }
-    pub fn insert(&mut self, id: u32, r: Revision) -> Option<Revision> {
-        self.0.insert(id, r)
-    }
-    pub fn remove(&mut self, id: u32) -> Option<Revision> {
-        self.0.remove(&id)
-    }
-    /// Add a record under a new id ([`free_id`]: one past the largest, or the room member's own range) and return the id.
-    pub fn push(&mut self, r: Revision) -> u32 {
-        let id = free_id(self.0.keys().next_back().copied(), self.0.keys().copied(), 0).unwrap_or(u32::MAX);
-        self.0.insert(id, r);
-        id
+
+    impl FromIterator<Revision> for Revisions {
+        fn from_iter<I: IntoIterator<Item = Revision>>(it: I) -> Self {
+            Revisions(it.into_iter().collect())
+        }
     }
 }
 
-impl std::ops::Index<usize> for Revisions {
-    type Output = Revision;
-    fn index(&self, id: usize) -> &Revision {
-        &self.0[&(id as u32)]
-    }
-}
+#[cfg(feature = "coedit")]
+mod revisions {
+    use super::Revision;
+    use serde::{Deserialize, Serialize};
+    use std::collections::BTreeMap;
 
-impl<'a> IntoIterator for &'a Revisions {
-    type Item = &'a Revision;
-    type IntoIter = std::collections::btree_map::Values<'a, u32, Revision>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.values()
-    }
-}
+    #[derive(Clone, Debug, PartialEq, Default)]
+    pub struct Revisions(BTreeMap<u32, Revision>);
 
-impl<'a> IntoIterator for &'a mut Revisions {
-    type Item = &'a mut Revision;
-    type IntoIter = std::collections::btree_map::ValuesMut<'a, u32, Revision>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.values_mut()
+    impl Revisions {
+        pub fn new() -> Self {
+            Revisions::default()
+        }
+        pub fn get(&self, id: usize) -> Option<&Revision> {
+            u32::try_from(id).ok().and_then(|id| self.0.get(&id))
+        }
+        pub fn get_mut(&mut self, id: usize) -> Option<&mut Revision> {
+            u32::try_from(id).ok().and_then(|id| self.0.get_mut(&id))
+        }
+        pub fn len(&self) -> usize {
+            self.0.len()
+        }
+        pub fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+        pub fn clear(&mut self) {
+            self.0.clear();
+        }
+        /// The record with the smallest id.
+        pub fn first(&self) -> Option<&Revision> {
+            self.0.values().next()
+        }
+        /// The records in id order.
+        pub fn iter(&self) -> std::collections::btree_map::Values<'_, u32, Revision> {
+            self.0.values()
+        }
+        pub fn iter_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, u32, Revision> {
+            self.0.values_mut()
+        }
+        /// The records with their ids, in id order.
+        pub fn ids(&self) -> impl DoubleEndedIterator<Item = (u32, &Revision)> {
+            self.0.iter().map(|(k, v)| (*k, v))
+        }
+        pub fn insert(&mut self, id: u32, r: Revision) -> Option<Revision> {
+            self.0.insert(id, r)
+        }
+        pub fn remove(&mut self, id: u32) -> Option<Revision> {
+            self.0.remove(&id)
+        }
+        /// Add a record under a new id ([`free_id`]: one past the largest, or the room member's own range) and return the id.
+        pub fn push(&mut self, r: Revision) -> u32 {
+            let id = super::free_id(self.0.keys().next_back().copied(), self.0.keys().copied(), 0).unwrap_or(u32::MAX);
+            self.0.insert(id, r);
+            id
+        }
     }
-}
 
-/// Records numbered 0, 1, 2... in order, as a file lists them.
-impl From<Vec<Revision>> for Revisions {
-    fn from(v: Vec<Revision>) -> Self {
-        Revisions(v.into_iter().enumerate().map(|(i, r)| (i as u32, r)).collect())
+    impl std::ops::Index<usize> for Revisions {
+        type Output = Revision;
+        fn index(&self, id: usize) -> &Revision {
+            &self.0[&(id as u32)]
+        }
     }
-}
 
-impl FromIterator<Revision> for Revisions {
-    fn from_iter<I: IntoIterator<Item = Revision>>(it: I) -> Self {
-        Revisions::from(it.into_iter().collect::<Vec<_>>())
+    impl<'a> IntoIterator for &'a Revisions {
+        type Item = &'a Revision;
+        type IntoIter = std::collections::btree_map::Values<'a, u32, Revision>;
+        fn into_iter(self) -> Self::IntoIter {
+            self.0.values()
+        }
     }
-}
 
-// Saved as the list of records in id order, as before (files, recovery copies and the model JSON keep their form); a list
-// reads back as ids 0, 1, 2... A co-editing room keeps other ids, and its own snapshots carry them (docs-coedit).
-impl Serialize for Revisions {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_seq(self.iter())
+    impl<'a> IntoIterator for &'a mut Revisions {
+        type Item = &'a mut Revision;
+        type IntoIter = std::collections::btree_map::ValuesMut<'a, u32, Revision>;
+        fn into_iter(self) -> Self::IntoIter {
+            self.0.values_mut()
+        }
     }
-}
 
-impl<'de> Deserialize<'de> for Revisions {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        Vec::<Revision>::deserialize(d).map(Revisions::from)
+    /// Records numbered 0, 1, 2... in order, as a file lists them.
+    impl From<Vec<Revision>> for Revisions {
+        fn from(v: Vec<Revision>) -> Self {
+            Revisions(v.into_iter().enumerate().map(|(i, r)| (i as u32, r)).collect())
+        }
+    }
+
+    impl FromIterator<Revision> for Revisions {
+        fn from_iter<I: IntoIterator<Item = Revision>>(it: I) -> Self {
+            Revisions::from(it.into_iter().collect::<Vec<_>>())
+        }
+    }
+
+    // Saved as the list of records in id order, as before (files, recovery copies and the model JSON keep their form); a list
+    // reads back as ids 0, 1, 2... A co-editing room keeps other ids, and its own snapshots carry them (docs-coedit).
+    impl Serialize for Revisions {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+            s.collect_seq(self.iter())
+        }
+    }
+
+    impl<'de> Deserialize<'de> for Revisions {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            Vec::<Revision>::deserialize(d).map(Revisions::from)
+        }
     }
 }
 
@@ -1449,7 +1547,10 @@ impl Document {
         }
         let n = self.media.len() + 1;
         // office overlay (wordcraft/0170): a co-editing room member's names never meet another member's.
+        #[cfg(feature = "coedit")]
         let pre = ids::key_prefix();
+        #[cfg(not(feature = "coedit"))]
+        let pre = "";
         let mut key = format!("{pre}image{n}.{ext}");
         let mut i = n;
         while self.media.contains_key(&key) {

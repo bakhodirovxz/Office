@@ -144,7 +144,9 @@ fn add_exception(s: &mut Session) -> Result<(), CmdError> {
     if a == b || a.story != b.story {
         return Err(CmdError::Params("select the text that stays editable".into()));
     }
-    let id = s.doc.perm_ranges().iter().map(|r| r.id).max().map_or(0, |m| m.saturating_add(1));
+    // office overlay (wordcraft/0170): `free_id`, so a co-editing room member takes ids from its own range
+    let ids: Vec<u32> = s.doc.perm_ranges().iter().map(|r| r.id).collect();
+    let id = wordcraft_doc::free_id(ids.iter().copied().max(), ids.iter().copied(), 0).unwrap_or(0);
     let props = CharProps::default();
     // The end first: inserting it can't move the start.
     s.doc.insert_object(&b, InlineObject::PermEnd { id }, &props)?;
