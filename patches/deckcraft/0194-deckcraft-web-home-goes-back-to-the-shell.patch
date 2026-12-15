@@ -7,7 +7,7 @@ Owner 2026-12-15: the Hoshiya shell's top row is gone, so the editor's own Home 
 - deckcraft-web host.rs, web.rs: Bridge::home_fn posts deckcraft:back; set when the page has back=1.
 ---
 diff --git a/apps/deckcraft-web/src/web.rs b/apps/deckcraft-web/src/web.rs
-index b97561a9..980d1d79 100644
+index aa0073ad..7eea9382 100644
 --- a/apps/deckcraft-web/src/web.rs
 +++ b/apps/deckcraft-web/src/web.rs
 @@ -69,6 +69,11 @@ pub fn start() {
@@ -23,7 +23,7 @@ index b97561a9..980d1d79 100644
                      if !q.contains("blank") && app_bridge.is_none() {
                          if let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
 diff --git a/apps/deckcraft-web/src/web/host.rs b/apps/deckcraft-web/src/web/host.rs
-index 7ffbde88..afd4b00e 100644
+index 29823cf4..a233c9a4 100644
 --- a/apps/deckcraft-web/src/web/host.rs
 +++ b/apps/deckcraft-web/src/web/host.rs
 @@ -25,6 +25,7 @@
@@ -32,9 +32,9 @@ index 7ffbde88..afd4b00e 100644
  //! - `deckcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
 +//! - `deckcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
  //! - `deckcraft:failed` (to the parent): `{ error }` when the app couldn't start, open or save.
- //!
- //! Only the parent window is heard or answered, and only on its origin: the page's own unless
-@@ -206,6 +207,14 @@ impl Bridge {
+ //! - `deckcraft:plugin*` (both ways, office overlay patch 0158, Phase 7 WP13): the plugin bridge of docs/plugins.md section 9,
+ //!   handled by slides-plugins; this file only forwards the messages and posts the answers.
+@@ -218,6 +219,14 @@ impl Bridge {
          }));
      }
  
