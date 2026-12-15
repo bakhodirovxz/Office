@@ -1172,3 +1172,65 @@ async fn a_deleted_job_still_counts_until_its_work_has_stopped() {
     }
     h.wait_clean().await;
 }
+
+/// Phase 9 review H4: a WebSocket upgrade hands the socket over and the HTTP connection ends. The connection's slot must stay taken until
+/// the upgraded socket ends, or any number of sockets could be opened from one address.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgraded_socket_keeps_its_connection_slot_until_it_ends() {
+    let app = axum::Router::new().route(
+        "/up",
+        axum::routing::get(|req: axum::extract::Request| async move {
+            let hold = req.extensions().get::<tls::ConnHold>().cloned();
+            let on = hyper::upgrade::on(req);
+            tokio::spawn(async move {
+                let _hold = hold; // what the document server's live socket does
+                if let Ok(io) = on.await {
+                    let _io = io;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+            });
+            axum::http::Response::builder()
+                .status(101)
+                .header("connection", "upgrade")
+                .header("upgrade", "test")
+                .body(axum::body::Body::empty())
+                .unwrap()
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(tls::serve(l, None, app, limits(), std::future::pending()));
+    let r = tokio::task::spawn_blocking(move || {
+        let up = || {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(
+                s,
+                "GET /up HTTP/1.1
+Host: x
+Connection: Upgrade
+Upgrade: test
+
+"
+            )
+            .unwrap();
+            let mut buf = [0u8; 256];
+            let n = s.read(&mut buf).unwrap_or(0);
+            (s, String::from_utf8_lossy(&buf[..n]).into_owned())
+        };
+        let ((_a, ra), (_b, rb)) = (up(), up());
+        assert!(
+            ra.starts_with("HTTP/1.1 101") && rb.starts_with("HTTP/1.1 101"),
+            "{ra} {rb}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        // two upgraded sockets fill the per-address cap of 2: a third connection is refused
+        let (_c, rc) = up();
+        assert_eq!(rc, "", "the slots of the upgraded sockets are still taken");
+        // and they come back when the sockets end
+        std::thread::sleep(Duration::from_secs(4));
+        let (_d, rd) = up();
+        assert!(rd.starts_with("HTTP/1.1 101"), "{rd}");
+    });
+    r.await.unwrap();
+}

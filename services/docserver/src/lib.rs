@@ -6,6 +6,7 @@ mod api;
 pub mod atrest;
 pub mod audit;
 pub mod callback;
+pub mod coedit;
 pub mod config;
 pub mod history;
 pub mod ooxml;

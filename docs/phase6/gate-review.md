@@ -192,9 +192,9 @@ is not covered by a full run**: its branch ran `ci.sh sizes`, Playwright shell 3
 | Item | State |
 |---|---|
 | `i18n::audit::untranslated_interface_text` (ui-egui) | fails before and after Phase 6: our transliteration strings (Auto-detect, Transliterate, Latin to Cyrillic, Cyrillic to Latin) lack the upstream languages' rows (ru/hu/tr). Not a Phase 6 change (`narrow.md` §4) |
-| F13 for Sheets, Slides, PDF | Docs only (wordcraft/0195); the other three draw tabs and ribbon as one panel (gridcraft `ribbon.rs:170`, deckcraft `ribbon.rs:174`), PDF has its own chrome: follow-ups |
+| F13 for Sheets, Slides, PDF | **Done 2026-12-10 (`p6-follow`, gridcraft/0196, deckcraft/0191, pdfcraft/0135)**, see `checklist.md` F13 follow-up; open: PDF's right rail overlaps its own buttons in short windows (needs an owner choice) |
 | Insert > Picture in the desktop UI (WP17 item 9) | unverified: the probe drove the phone layout's bottom bar; the ribbon route was not driven (`mobile-embed.md` §3.1) |
-| F12 | after a kill with unsaved edits, a VIEW first asks "Leave it anyway?" over the recovered copy; works as built, confusing |
+| F12 | **Done 2026-12-10 (`p6-follow`)**: the question now names the document (`web/shell/i18n.json` `ed.dirty`) |
 | iOS | unverified (no Mac); the guide's Swift snippet was never run |
 | F14 | the emulator froze 6 times with Chrome in front (pinch, zoom 100 %, the Phone button); the app's WebView never froze. Environmental until a phone says otherwise; Chrome pinch and C360 rows BLOCKED |
 | Owner's real-phone report "old docx hangs on Opening…" | the cause found (refused or asking opens were never answered) is fixed by wordcraft/0192 and the shell, but the owner's own files were not reproduced (300 Word-made docx opened); W1 shows one path 0192 still answers wrongly |

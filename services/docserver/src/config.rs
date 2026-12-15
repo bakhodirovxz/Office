@@ -149,6 +149,22 @@ pub struct Config {
     /// so this turns the frame check off for everyone; the config token's signature stays the gate. Default false.
     pub allow_opaque_origin: bool,
     pub providers: Vec<ProviderConfig>,
+    /// Phase 9: several editors of one `document.key` edit it together (default off here; the container's entrypoint turns it on when the
+    /// engine tool that builds the final file from the step log is there; a session only enters a room through the live channel)
+    pub coedit: bool,
+    /// the file types that co-edit
+    pub coedit_types: Vec<String>,
+    /// most editors in one room, and most bytes of one group of steps, steps per second per editor, and the log of one room
+    pub coedit_max_users: usize,
+    pub coedit_max_step_kb: usize,
+    pub coedit_max_msgs_per_s: u32,
+    pub coedit_max_log_mb: u64,
+    /// seconds the room waits after its last editor left before the final save (a reload comes back within it)
+    pub coedit_grace_s: u64,
+    /// the step log is synced after this many milliseconds, or 64 records
+    pub coedit_fsync_ms: u64,
+    /// the engine's command line tool (`docs-cli`) that applies the log when the last editor leaves without a whole copy
+    pub coedit_cli: Option<PathBuf>,
     /// not a setting: the server's public side is plain http (`tls = "none"`), set by `Docserver::from_server_table`
     #[serde(skip)]
     pub plain_http: bool,
@@ -182,6 +198,15 @@ impl Default for Config {
             max_versions_per_session: 500,
             allow_opaque_origin: false,
             providers: vec![],
+            coedit: false,
+            coedit_types: vec!["docx".into()],
+            coedit_max_users: 20,
+            coedit_max_step_kb: 256,
+            coedit_max_msgs_per_s: 50,
+            coedit_max_log_mb: 64,
+            coedit_grace_s: 10,
+            coedit_fsync_ms: 50,
+            coedit_cli: None,
             plain_http: false,
         }
     }
@@ -264,6 +289,8 @@ pub struct Docserver {
     /// `allow_opaque_origin`: no frame rule on our pages, `null` accepted as a frame origin
     pub allow_opaque_origin: bool,
     pub providers: Vec<Provider>,
+    /// co-editing rooms (Phase 9)
+    pub coedit: std::sync::Arc<crate::coedit::Coedit>,
     /// the audit log and the rate limits (WP8)
     pub watch: std::sync::Arc<crate::audit::Watch>,
     /// the name lookup of every outbound request; the system resolver unless a test replaces it
@@ -451,6 +478,15 @@ impl Config {
         }
         if !(2..=100_000).contains(&self.max_versions_per_session) {
             return Err("docserver: max_versions_per_session must be 2 to 100000".into());
+        }
+        if !(1..=200).contains(&self.coedit_max_users)
+            || !(1..=4096).contains(&self.coedit_max_step_kb)
+            || !(1..=10_000).contains(&self.coedit_max_msgs_per_s)
+            || !(1..=4096).contains(&self.coedit_max_log_mb)
+            || self.coedit_grace_s > 600
+            || !(1..=5000).contains(&self.coedit_fsync_ms)
+        {
+            return Err("docserver: coedit_max_users 1-200, coedit_max_step_kb 1-4096, coedit_max_msgs_per_s 1-10000, coedit_max_log_mb 1-4096, coedit_grace_s 0-600, coedit_fsync_ms 1-5000".into());
         }
         let xdfu_mode =
             xdfu_core::Mode::parse(&self.xdfu).map_err(|e| format!("docserver: {e}"))?;
@@ -785,6 +821,33 @@ impl Config {
             self.rate_create_per_min,
             self.rate_auth_fail_per_min,
         ));
+        let coedit = std::sync::Arc::new(crate::coedit::Coedit::new(crate::coedit::CoeditCfg {
+            on: self.coedit,
+            types: self
+                .coedit_types
+                .iter()
+                .map(|t| t.to_ascii_lowercase())
+                .collect(),
+            grace_s: self.coedit_grace_s,
+            limits: crate::coedit::room::Limits {
+                max_users: self.coedit_max_users,
+                max_step_bytes: self.coedit_max_step_kb << 10,
+                max_msgs_per_s: self.coedit_max_msgs_per_s,
+                max_log_bytes: self.coedit_max_log_mb << 20,
+                fsync_ms: self.coedit_fsync_ms,
+                fsync_batch: 64,
+            },
+            ..Default::default()
+        }));
+        if let Some(exe) = &self.coedit_cli {
+            coedit.set_headless(Some(std::sync::Arc::new(
+                crate::coedit::headless::CliApply {
+                    exe: exe.clone(),
+                    timeout_s: 120,
+                    tmp: data_dir.join("tmp"),
+                },
+            )));
+        }
         let ds = Docserver {
             server_secret,
             data_dir,
@@ -804,6 +867,7 @@ impl Config {
             max_versions: self.max_versions_per_session,
             allow_opaque_origin: self.allow_opaque_origin,
             providers,
+            coedit,
             watch,
             lookup: crate::outbound::system_lookup(),
         };

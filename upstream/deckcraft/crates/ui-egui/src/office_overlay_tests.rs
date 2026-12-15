@@ -263,3 +263,79 @@ fn shared_theme_wins_over_the_saved_appearance_at_start() {
     let tags = [suite_core::settings::Theme::System, suite_core::settings::Theme::Light, suite_core::settings::Theme::Dark].map(|t| t.tag());
     assert_eq!(tags, ["system", "light", "dark"], "the tags this hook matches");
 }
+
+/// The whole editor in a window of `w` x `h` points, in the full ribbon or the simple toolbar (deckcraft/0191 tests).
+fn editor(w: f32, h: f32, simple: bool) -> egui_kittest::Harness<'static, crate::SlideApp> {
+    let app = crate::SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default());
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(w, h)).build_ui_state(
+        |ui, app: &mut crate::SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    crate::office_toolbar::set_simple(&h.ctx, simple);
+    h.run_steps(4);
+    h
+}
+
+fn count(h: &egui_kittest::Harness<'static, crate::SlideApp>, label: &str) -> usize {
+    use egui_kittest::kittest::Queryable;
+    h.query_all_by_label(label).count()
+}
+
+fn tap_tab(h: &mut egui_kittest::Harness<'static, crate::SlideApp>, tab: &str) {
+    use egui_kittest::kittest::Queryable;
+    // The tab row is drawn first: its button comes before any of the card's with the same name.
+    // The title bar's Home button comes first, the tab's second.
+    let skip = usize::from(tab == "Home");
+    h.query_all_by_role_and_label(egui::accesskit::Role::Button, tab).nth(skip).expect("the tab").click();
+    h.run_steps(3);
+}
+
+/// F13: a phone in landscape (915 x 412, 800 x 360 points) shows the ribbon's tab row only; a tap on a tab drops that tab's ribbon over the
+/// slide, and a command in it, the same tab again or Esc put it away.
+#[test]
+fn a_short_window_shows_the_ribbon_tabs_and_drops_a_tab_down_on_a_tap() {
+    use egui_kittest::kittest::Queryable;
+    for (w, hgt) in [(915.0, 412.0), (800.0, 360.0)] {
+        let mut h = editor(w, hgt, false);
+        assert!(count(&h, "Insert") > 0, "{w}x{hgt}: the tab row is shown");
+        assert_eq!(count(&h, "Paste"), 0, "{w}x{hgt}: the card is not");
+        tap_tab(&mut h, "Home");
+        assert!(count(&h, "Paste") > 0, "{w}x{hgt}: a tap on Home drops its card down");
+        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Paste").next().expect("Paste").click();
+        h.run_steps(3);
+        assert_eq!(count(&h, "Paste"), 0, "{w}x{hgt}: a command puts it away");
+        tap_tab(&mut h, "Insert");
+        assert!(count(&h, "Paste") == 0 && count(&h, "Table") > 0, "{w}x{hgt}: the Insert tab drops down");
+        tap_tab(&mut h, "Insert");
+        assert_eq!(count(&h, "Table"), 0, "{w}x{hgt}: the same tab again puts it away");
+        tap_tab(&mut h, "Insert");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(count(&h, "Table"), 0, "{w}x{hgt}: Esc puts it away");
+    }
+}
+
+/// A window of normal height keeps upstream's ribbon: shown without a tap.
+#[test]
+fn a_tall_window_keeps_its_ribbon() {
+    for (w, hgt) in [(1440.0, 900.0), (412.0, 915.0), (915.0, 520.0)] {
+        let h = editor(w, hgt, false);
+        assert!(count(&h, "Paste") > 0, "{w}x{hgt}: the ribbon is shown");
+    }
+}
+
+/// The soft keyboard up in landscape leaves about 170 points: the title bar, the status bar (drawn without accessible nodes: measured in the
+/// browser) and the simple toolbar step aside.
+#[test]
+fn a_tiny_window_keeps_its_height_for_the_slide() {
+    let short = editor(915.0, 412.0, true);
+    assert!(count(&short, "Comments") > 0 && count(&short, "Bold") > 0, "a short window keeps its title bar and toolbar");
+    let tiny = editor(915.0, 200.0, true);
+    assert_eq!(count(&tiny, "Comments"), 0, "the title bar is put away");
+    assert_eq!(count(&tiny, "Bold"), 0, "the toolbar is put away");
+    let full = editor(915.0, 200.0, false);
+    assert!(count(&full, "Insert") > 0, "the full ribbon keeps its tab row");
+}

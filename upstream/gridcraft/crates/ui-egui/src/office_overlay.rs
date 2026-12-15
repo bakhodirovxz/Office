@@ -197,3 +197,63 @@ pub const NARROW_WIDTH: f32 = 640.0;
 pub fn narrow(ctx: &egui::Context) -> bool {
     ctx.content_rect().width() < NARROW_WIDTH
 }
+
+/// A window this short (points; a phone in landscape, gridcraft/0196, F13) shows the ribbon as its tab row only (Excel's "Show Tabs"): a tap on
+/// a tab drops that tab's ribbon over the grid (`ribbon_drop_down`).
+pub const SHORT: f32 = 500.0;
+/// Shorter still (a phone in landscape with the soft keyboard up): the title bar, the sheet tabs and the status bar step aside too.
+pub const TINY: f32 = 220.0;
+
+pub fn short(ctx: &egui::Context) -> bool {
+    ctx.content_rect().height() < SHORT
+}
+
+pub fn tiny(ctx: &egui::Context) -> bool {
+    ctx.content_rect().height() < TINY
+}
+
+thread_local! {
+    static RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `SheetApp::run` calls (per thread: one app per thread, the tests run in parallel): the dropped-down ribbon closes once a command ran in it.
+pub fn ran() {
+    RUNS.with(|r| r.set(r.get() + 1));
+}
+
+const PEEK: &str = "office-ribbon-peek";
+
+/// Whether a short window's ribbon is dropped down over the grid; a window that is no longer short puts it away (a turn to portrait).
+pub fn ribbon_peek(ctx: &egui::Context) -> bool {
+    let on = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PEEK))).unwrap_or(false);
+    if on && !short(ctx) {
+        set_ribbon_peek(ctx, false);
+    }
+    on && short(ctx)
+}
+
+pub fn set_ribbon_peek(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(PEEK), on));
+}
+
+/// Draw the ribbon card (`show`, in a `height` tall rectangle) dropped down over the grid under the tab row `strip`. It closes once a command ran
+/// in it, on Esc, or on a press outside it and the tab row (not on a menu it opened). Returns true when a command closed it.
+pub fn ribbon_drop_down(ctx: &egui::Context, strip: egui::Rect, height: f32, show: impl FnOnce(&mut egui::Ui)) -> bool {
+    let (runs, popup) = (RUNS.with(std::cell::Cell::get), egui::Popup::is_any_open(ctx));
+    let rect = egui::Rect::from_min_size(strip.left_bottom(), egui::vec2(strip.width(), height));
+    egui::Area::new(egui::Id::new(PEEK)).order(egui::Order::Middle).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
+        show(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)));
+        ui.allocate_rect(rect, egui::Sense::hover());
+    });
+    let ran = RUNS.with(std::cell::Cell::get) != runs;
+    let esc = !popup && !egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let presses: Vec<egui::Pos2> = ctx.input(|i| {
+        i.events.iter().filter_map(|e| if let egui::Event::PointerButton { pos, pressed: true, .. } = e { Some(*pos) } else { None }).collect()
+    });
+    let outside =
+        presses.into_iter().any(|p| !rect.contains(p) && !strip.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background));
+    if ran || esc || outside {
+        set_ribbon_peek(ctx, false);
+    }
+    ran
+}
