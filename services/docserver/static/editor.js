@@ -62,13 +62,16 @@
     var wait = Math.max(5, Math.min(600, expires - Date.now() / 1000 - 60));
     S.timer = setTimeout(async function () {
       if (S.closed) return;
-      try { var r = await (await api('/renew', { method: 'POST' })).json(); S.token = r.token; renewSoon(r.expires); }
-      catch (e) { fail(codeOf(e), 'the session could not be renewed'); }
+      try { var r = await (await api('/renew', { method: 'POST' })).json(); S.token = r.token; renewSoon(r.expires); if (S.cx) S.cx.renewed(); }
+      // a co-editing page that is offline keeps its edits: the renewal is tried again until the token ends (PLAN phase 9, 8)
+      catch (e) { if (S.cx && !e.status) { S.timer = setTimeout(function () { renewSoon(expires); }, 15000); } else fail(codeOf(e), 'the session could not be renewed'); }
     }, wait * 1000);
   }
 
   // the first call of a session makes the server fetch the file from the host and answers when it is stored
   async function getDocument() { return (await api('/document')).arrayBuffer(); }
+  // a co-editing room (PLAN phase 9): every copy the wrapper sends names the room position it holds (server-protocol.md, Saves)
+  function seqQ() { return S.cx ? '?seq=' + S.cx.seq() : ''; }
 
   function toEditor(type, extra, transfer) {
     S.frame.contentWindow.postMessage(Object.assign({ type: S.prefix + ':' + type }, extra), location.origin, transfer || []);
@@ -97,18 +100,20 @@
 
   async function onEditor(d) {
     if (S.plg) S.plg.onMessage(S.pf, d);
-    switch (d.type.slice(S.prefix.length + 1)) {
+    var kind = d.type.slice(S.prefix.length + 1);
+    if (S.cx && kind.indexOf('coedit') === 0) return S.cx.onEditor(kind, d);
+    switch (kind) {
       case 'ready':
         if (S.started) return;
         S.started = true;
-        // every bridge answers the open with `opened` (or `failed`), docs/phase5/r6.md
-        try { await openInEditor(); } catch (e) { fail(codeOf(e), 'the document could not be loaded'); return; }
+        // every bridge answers the open with `opened` (or `failed`), docs/phase5/r6.md; in a room the room's document, through the live channel
+        try { await (S.cx ? S.cx.open() : openInEditor()); } catch (e) { fail(codeOf(e), 'the document could not be loaded' + (S.cx ? ' (' + e.message + ')' : '')); return; }
         break;
       case 'opened': opened(); break;
       case 'dirty':
         emit('onDocumentStateChange', !!d.dirty);
         // the first change of the session: the host learns of it once (callback status 1); best effort, the server sends it once
-        if (d.dirty && !S.dirtySent) { S.dirtySent = true; api('/dirty', { method: 'POST' }).catch(function () { S.dirtySent = false; }); }
+        if (d.dirty && !S.dirtySent && !S.cx) { S.dirtySent = true; api('/dirty', { method: 'POST' }).catch(function () { S.dirtySent = false; }); }
         break;
       case 'failed': fail(-1, String(d.error)); break;
       case 'commands': case 'ran': if (S.pal) S.pal.onMessage(d.type.slice(S.prefix.length + 1), d); break;
@@ -129,7 +134,7 @@
         if (ka) S.saving++;
         try {
           if (!(d.bytes instanceof ArrayBuffer)) throw new Error('no bytes');
-          var r = await (await api('/save', { method: 'POST', body: d.bytes, keepalive: ka })).json();
+          var r = await (await api('/save' + seqQ(), { method: 'POST', body: d.bytes, keepalive: ka })).json();
           // saved means the host acknowledged it: "failed" and "unknown" (no answer in time) are not, and the document stays dirty
           ok = r.callback === 'ok' && !r.dirty;
           if (ok) emit('onSaved', r);
@@ -137,15 +142,23 @@
             emit('onWarning', { warningCode: 1, warningDescription: 'the host did not accept the saved document' });
             emit('onDocumentStateChange', true);
           }
-        } catch (e) { fail(codeOf(e), 'the document could not be saved'); }
+        } catch (e) {
+          // a room moved on since this copy: the editor applies the tail and saves again (a few times, then the error stands)
+          if (S.cx && e.code === 'catch_up' && (S.catchUp = (S.catchUp || 0) + 1) <= 5) setTimeout(function () { toEditor('requestSave', {}); }, 800);
+          else fail(codeOf(e), 'the document could not be saved');
+        }
+        if (ok) S.catchUp = 0;
         if (ka) S.saving--;
         toEditor('saved', { ok: ok });
         break;
       case 'autosave':
         if (!(d.bytes instanceof ArrayBuffer)) return;
+        // in a room only the keeper sends the recovery copy (server-protocol.md: one upload per room instead of one per user); the others
+        // keep it as their close's final copy (the editor counts it as handed over, so its own final copy is null)
+        if (S.cx && !S.cx.keeper()) { S.unsent = d.bytes; return; }
         // until stored, the copy is also the close's final copy: this request dies with the page, and the editor counts it as handed over
         S.unsent = d.bytes;
-        try { await api('/autosave', { method: 'POST', body: d.bytes }); if (S.unsent === d.bytes) S.unsent = null; }
+        try { await api('/autosave' + seqQ(), { method: 'POST', body: d.bytes }); if (S.unsent === d.bytes) S.unsent = null; }
         catch (e) { emit('onWarning', { warningCode: 2, warningDescription: 'the recovery copy could not be stored' }); }
         break;
     }
@@ -175,7 +188,7 @@
     $h('hist-vers').replaceChildren.apply($h('hist-vers'), ui.versionRows(H.vers, function (v) {
       return [].concat(
         can ? [ui.vbtn('hist.copy', v, function () { hfail(function () { return hdownload(v); }); })] : [],
-        S.perms.edit ? [ui.vbtn('hist.restore', v, function () { hrestore(v); }), ui.vbtn('hist.name', v, function () { hname(v); })] : []);
+        S.perms.edit ? [].concat(S.cx ? [] : [ui.vbtn('hist.restore', v, function () { hrestore(v); })], [ui.vbtn('hist.name', v, function () { hname(v); })]) : []);   // no restore in a room: it would replace everyone's document
     }));
     if (can) $h('hist-cmp-bar').hidden = !ui.fillSelects($h('hist-cmp-a'), $h('hist-cmp-b'), H.vers);
   }
@@ -314,6 +327,7 @@
     if (S.closed) return S.closing.then(emit.bind(null, 'onClosed'));
     S.closed = true;
     clearTimeout(S.timer); clearInterval(S.ping);
+    if (S.cx) S.cx.close();
     // before the session exists there is nothing to end; keepalive: the host may remove this page right after asking
     S.closing = (async function () {
       if (!S.sid) return { status: 4 };
@@ -323,12 +337,12 @@
         // shortcut: the browser's keepalive budget (64 KiB per page) cannot carry a larger copy out of a page that is going away, so
         // pagehide closes without it (the last autosave, at most 30 s old, is kept); upgrade when fetchLater() can carry it.
         if (!unloading) {
-          try { await api('/autosave', { method: 'POST', body: body }); }
+          try { await api('/autosave' + seqQ(), { method: 'POST', body: body }); }
           catch (e) { emit('onWarning', { warningCode: 2, warningDescription: 'the recovery copy could not be stored' }); }
         }
         body = null;
       }
-      return (await api('/close', { method: 'POST', keepalive: true, body: body || undefined })).json();
+      return (await api('/close' + seqQ(), { method: 'POST', keepalive: true, body: body || undefined })).json();
     })().catch(function () { return { status: 0 }; });
     var c = await S.closing;
     // a close the host did not acknowledge is queued by the server and retried; the host page is told it is not saved yet
@@ -367,18 +381,27 @@
     var app = apps.find(function (a) { return a.route === '/' + s.editor + '/'; });
     if (!app) return fail(-1, 'no editor for this document type');
     S.prefix = app.prefix;
+    // a co-editing room (PLAN phase 9, P9-O13): the co-edit build of the editor and the live channel, both fetched only now
+    if (s.coedit && app.coedit) {
+      try { await new Promise(function (ok, bad) { var sc = document.createElement('script'); sc.src = '/ds/coedit.js'; sc.onload = ok; sc.onerror = bad; document.head.appendChild(sc); }); }
+      catch (e) { return fail(-1, 'the co-editing module could not be loaded'); }
+      S.co = app.coedit;
+    }
     document.documentElement.dataset.app = s.editor;   // history.css: the host app's look
     status.textContent = t('ed.loading', { app: app.names[S.lang] || app.names.en });
     S.frame = document.createElement('iframe');
     // read once by the editor at start; the full ribbon is the default here (a user's own saved choice in the app wins)
     // the DocsAPI `type: "mobile"` gets the desktop UI like every other type (owner 2026-11-30: no phone layout unless the user picks it with the
     // editor's own switch, which the editor keeps per device); it never changes a right. `?phone=on` on the editor URL remains a developer override.
-    S.frame.src = app.route + '?host=parent&theme=' + (th === 'dark' || th === 'light' ? th : 'system') + '&lang=' + S.lang + '&toolbar=full';
+    S.frame.src = (S.co || app.route) + '?host=parent&theme=' + (th === 'dark' || th === 'light' ? th : 'system') + '&lang=' + S.lang + '&toolbar=full';
     S.frame.title = s.title;
     S.frame.allow = 'clipboard-read; clipboard-write; fullscreen';
     S.frame.style.cssText = 'border:0;display:block;width:100%;flex:1 1 auto;min-height:0';
     document.body.appendChild(S.frame);
     var bar = addBar(app.id === 'docs');
+    if (S.co) S.cx = Coedit.make({ sid: S.sid, token: function () { return S.token; }, api: api, toEditor: toEditor, t: t, note: note, fail: fail, perms: S.perms,
+      renew: async function () { var r = await (await api('/renew', { method: 'POST' })).json(); S.token = r.token; renewSoon(r.expires); },
+      name: S.title.toLowerCase().endsWith('.' + S.fileType) ? S.title : S.title + '.' + S.fileType, canDownload: S.canDownload, canPrint: S.canPrint, bar: bar });
     // the server says whether this session may see the history (edit sessions; view sessions only when the provider allows it)
     if (s.history) addHistoryButton(bar);
     // the app is there: the host's not-ready timer stops now, not after the editor's download (which a host retry would restart)

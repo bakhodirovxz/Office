@@ -21,6 +21,10 @@ use std::sync::Arc;
 use suite_core::plugins::{self, Enabled, Policy, Root};
 use tower_http::services::{ServeDir, ServeFile};
 
+/// The co-edit build of an editor (PLAN phase 9, P9-O13): (key, route, trunk dist dir). Served beside the editor when its dist is
+/// built, and named in `shell-config.json` (`apps[].coedit`) so the docserver wrapper loads it, and only it, for a co-editing room.
+pub const COEDIT: [(&str, &str, &str); 1] = [("docs", "docs-coedit", "docs-web-coedit")];
+
 /// (route, trunk dist dir under `--dist`, key in `brand.toml [apps.*]`).
 pub const EDITORS: [(&str, &str, &str); 4] = [
     ("docs", "docs-web", "docs"),
@@ -44,11 +48,16 @@ impl Layout {
     pub fn shell_config(&self) -> Result<String, String> {
         let text = std::fs::read_to_string(&self.brand)
             .map_err(|e| format!("{}: {e}", self.brand.display()))?;
-        brand_json(&text, self.local_key.is_some())
+        let coedit: Vec<&str> = COEDIT
+            .iter()
+            .filter(|(_, _, d)| self.dist.join(d).join("index.html").is_file())
+            .map(|(k, _, _)| *k)
+            .collect();
+        brand_json(&text, self.local_key.is_some(), &coedit)
     }
 }
 
-fn brand_json(text: &str, local: bool) -> Result<String, String> {
+fn brand_json(text: &str, local: bool, coedit: &[&str]) -> Result<String, String> {
     let t: toml::Table = text.parse().map_err(|e| format!("brand.toml: {e}"))?;
     let need = |p: &[&str]| -> Result<serde_json::Value, String> {
         let mut v = t.get(p[0]);
@@ -60,10 +69,17 @@ fn brand_json(text: &str, local: bool) -> Result<String, String> {
     };
     let mut apps = vec![];
     for (route, _, key) in EDITORS {
-        apps.push(serde_json::json!({
+        let mut app = serde_json::json!({
             "id": key, "route": format!("/{route}/"),
             "prefix": need(&["apps", key, "upstream"])?, "names": need(&["apps", key, "names"])?,
-        }));
+        });
+        if let Some((_, r, _)) = COEDIT
+            .iter()
+            .find(|(k, _, _)| *k == key && coedit.contains(k))
+        {
+            app["coedit"] = format!("/{r}/").into();
+        }
+        apps.push(app);
     }
     Ok(serde_json::json!({
         "product": need(&["product", "name"])?,
@@ -378,7 +394,11 @@ pub fn router_plugins(
     plugins: Option<Arc<PluginSource>>,
 ) -> Router {
     let mut extra: Router<Arc<App>> = Router::new();
-    for (route, dist, _) in EDITORS {
+    for (route, dist) in EDITORS
+        .iter()
+        .map(|(r, d, _)| (*r, *d))
+        .chain(COEDIT.iter().map(|(_, r, d)| (*r, *d)))
+    {
         let dir = layout.dist.join(dist);
         match editor(route, &dir, ds.as_deref()) {
             Some(r) => extra = extra.merge(r),

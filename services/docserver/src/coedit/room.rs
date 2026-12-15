@@ -828,8 +828,9 @@ impl Room {
         // this session's last group in the log: a client made fresh for a reload continues after it (steps.md 3, review N3)
         let last = s.last.get(&slot).map_or(0, |l| l.0);
         let w = format!(
-            "\"protocol\":{PROTOCOL},\"room\":\"{}\",\"client\":{slot},\"last\":{last},\"head\":{synced},\"snapshot\":{},\"edit\":{edit},\"reason\":\"{reason}\",\"peers\":[{}],\"records\":[{}]",
+            "\"protocol\":{PROTOCOL},\"room\":\"{}\",\"client\":{slot},\"last\":{last},\"max_step\":{},\"head\":{synced},\"snapshot\":{},\"edit\":{edit},\"reason\":\"{reason}\",\"peers\":[{}],\"records\":[{}]",
             self.id,
+            self.lim.max_step_bytes,
             s.meta.snap_seq,
             peers.join(","),
             tail.join(",")
@@ -1949,7 +1950,10 @@ mod tests {
             "every record went to the archive"
         );
         let mut pa = Peer::join(&room, "a", true, 3).unwrap();
-        assert_eq!(pa.wait("welcome")["last"], 2);
+        let w = pa.wait("welcome");
+        assert_eq!(w["last"], 2);
+        // the web client refuses a group over this itself (a larger message would close the socket, WP6)
+        assert_eq!(w["max_step"], lim().max_step_bytes);
         // a resend of an archived group is still known (no second copy), and the order still checked
         room.submit_ordered("a", 3, 2, 1, raw("{}"), 20).unwrap();
         assert_eq!(pa.wait("ack")["seq"], 2);

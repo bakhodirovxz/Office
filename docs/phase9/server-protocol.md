@@ -56,7 +56,7 @@ payload no replica can read (`bad_steps`) and a passthrough `mediaSet` (`passthr
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `welcome` | `protocol`, `room`, `client`, `last`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `last` is this session's last group in the log (`cseq`, 0 = none): a new client continues at `last + 1` with `prev = last`; `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
+| `welcome` | `protocol`, `room`, `client`, `last`, `max_step`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `last` is this session's last group in the log (`cseq`, 0 = none): a new client continues at `last + 1` with `prev = last`; `max_step` is the most bytes one group's `steps` may have (`coedit_max_step_kb`; WP6: the editor refuses a larger group itself, since a message past the frame limit closes the socket instead of being answered); `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
 | `remote` | `records` | other users' records, in order |
 | `ack` | `seq`, `cseq` | your group is `seq` in the log (after the sync to disk) |
 | `reject` | `head`, `cseq` | stale base, see above |
@@ -100,6 +100,11 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
 sync. A view session receives records and presence and sends none. A comment or review session is refused steps (`read_only`) until WP8 extends
 `DocsPolicy` (`coedit::DocsPolicy`, which already reads the step kinds) with the comment and review rules. The protection rule
 (PLAN 10.3) is by the document: `w:documentProtection` with enforcement on makes the first editor the only one who may type.
+
+## The web client (WP6/WP7)
+
+`services/docserver/static/coedit.js` (`/ds/coedit.js`, loaded by `editor.js` only for a co-editing session) and the co-edit build of
+Docs (`/docs-coedit/`, `docs-coedit-web`): `docs/phase9/wp6-wp7.md`.
 
 ## Open ends for stream A / WP6
 

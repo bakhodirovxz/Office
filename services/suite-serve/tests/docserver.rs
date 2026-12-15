@@ -350,6 +350,7 @@ async fn embed_files_are_served_with_the_right_types() {
         ("/ds/api.js", "text/javascript"),
         ("/web-apps/apps/api/documents/api.js", "text/javascript"),
         ("/ds/editor.js", "text/javascript"),
+        ("/ds/coedit.js", "text/javascript"),
         ("/ds/editor", "text/html"),
     ] {
         let (st, hd) = send(&h, "GET", uri).await;
@@ -360,6 +361,15 @@ async fn embed_files_are_served_with_the_right_types() {
     let (_, hd) = send(&h, "GET", "/ds/editor.js").await;
     assert_eq!(hv(&hd, "cross-origin-resource-policy"), "same-origin");
     assert_eq!(hv(&hd, "content-security-policy"), STRICT);
+    // the co-editing module (PLAN phase 9): the same rules, and no product name either
+    let (_, hd) = send(&h, "GET", "/ds/coedit.js").await;
+    assert_eq!(hv(&hd, "cross-origin-resource-policy"), "same-origin");
+    assert_eq!(hv(&hd, "content-security-policy"), STRICT);
+    assert!(
+        !include_str!("../../docserver/static/coedit.js")
+            .to_lowercase()
+            .contains("hoshiya")
+    );
     // the host-facing script never mentions a product name: it takes its origin from where it was loaded
     let api = include_str!("../../docserver/static/api.js");
     assert!(!api.to_lowercase().contains("hoshiya"));
