@@ -53,7 +53,12 @@ impl HeadlessApply for CliApply {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let run = || -> Result<Vec<u8>, String> {
             let (b, s, o) = (
-                dir.join(format!("base.{file_type}")),
+                // a model snapshot is read as one (`.json`, steps.md 4); the provider's file at seq 0 by its type
+                dir.join(if super::is_model_snapshot(base) {
+                    "base.json".to_string()
+                } else {
+                    format!("base.{file_type}")
+                }),
                 dir.join("steps.jsonl"),
                 dir.join(format!("out.{file_type}")),
             );

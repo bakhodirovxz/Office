@@ -31,6 +31,8 @@ struct In {
     seq: Option<u64>,
     base: Option<u64>,
     cseq: Option<u64>,
+    /// the sender's previous group that must already be in the log (steps.md 3; absent = not checked)
+    prev: Option<u64>,
     steps: Option<Box<RawValue>>,
     data: Option<Box<RawValue>>,
 }
@@ -56,7 +58,7 @@ fn on_message(
             let (Some(base), Some(cseq), Some(steps)) = (m.base, m.cseq, m.steps) else {
                 return Err("bad_message");
             };
-            match room.submit(sid, base, cseq, steps, now_ms()) {
+            match room.submit_ordered(sid, base, cseq, m.prev, steps, now_ms()) {
                 Ok(()) => {}
                 Err(Refuse::Reason(r)) => {
                     ds.audit_once(

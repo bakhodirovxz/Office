@@ -308,10 +308,16 @@ impl Ws {
         }
     }
 
+    /// One group; `steps` stands for its content and is sent inside a payload every replica can read (`pay`).
     async fn steps(&mut self, base: u64, cseq: u64, steps: Value) {
-        self.send(json!({"t": "steps", "base": base, "cseq": cseq, "steps": steps}))
+        self.send(json!({"t": "steps", "base": base, "cseq": cseq, "steps": pay(&steps)}))
             .await;
     }
+}
+
+/// A real payload (steps.md 1) carrying `v` as a notice: the server's default step check reads every group (review H1).
+fn pay(v: &Value) -> Value {
+    json!({"v": 1, "steps": [{"notice": {"text": v.to_string()}}]})
 }
 
 type Seen = (u64, Vec<String>, Vec<(u64, String)>);
@@ -350,7 +356,7 @@ async fn two_clients_edit_one_key_over_a_real_socket() {
             rem["records"][0]["user"].as_str(),
             rem["records"][0]["steps"].clone()
         ),
-        (Some("alice"), json!({"ins": "hello"}))
+        (Some("alice"), pay(&json!({"ins": "hello"})))
     );
     // bob typed at the same time, on the old head: told to rebase, then taken
     wb.steps(0, 1, json!({"ins": "world"})).await;
@@ -536,8 +542,51 @@ async fn forcesave_by_each_user_is_tagged_with_a_seq_and_names_the_requester() {
             (6, vec![s("b")], vec![(2, s("b"))])
         ]
     );
+    // a saved .docx is the host's file, never the room's base (review C1: a .docx round trip renumbers revisions)
+    let early = w.open("early", true).await;
+    let (_, _, doc) = call(
+        &w.r,
+        "GET",
+        &format!("/ds/session/{}/document", early.sid),
+        Some(&early.tok),
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        doc,
+        package("v1", None),
+        "a joiner still starts from the room's base, not from a save"
+    );
+    // the keeper's model snapshot is the room's snapshot
+    let model = docs_coedit::snapshot(&wordcraft_doc::Document::new());
+    let (st, v, _) = call(
+        &w.r,
+        "POST",
+        &format!("/ds/session/{}/snapshot?seq=1", a.sid),
+        Some(&a.tok),
+        model.clone(),
+    )
+    .await;
+    assert_eq!(
+        (st, v["snapshot"].clone()),
+        (StatusCode::OK, json!(true)),
+        "{v}"
+    );
+    let (st, _, _) = call(
+        &w.r,
+        "POST",
+        &format!("/ds/session/{}/snapshot?seq=1", a.sid),
+        Some(&a.tok),
+        package("not a model", None),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "a .docx is not taken as the room's snapshot"
+    );
     assert_eq!(wa.next("snapshot").await["seq"], 1);
-    // a joiner now starts from the saved bytes and the seq they hold
+    // a joiner now starts from the model snapshot and the seq it holds
     let c = w.open("c", true).await;
     let (_, _, doc) = call(
         &w.r,
@@ -547,11 +596,7 @@ async fn forcesave_by_each_user_is_tagged_with_a_seq_and_names_the_requester() {
         vec![],
     )
     .await;
-    assert_eq!(
-        doc,
-        package("by-a", None),
-        "the snapshot is the first save at seq 1"
-    );
+    assert_eq!(doc, model, "the snapshot is the keeper's model at seq 1");
     let mut wc = w.connect(&c, 1).await;
     let wel = wc.next("welcome").await;
     assert_eq!(
@@ -588,7 +633,14 @@ async fn the_last_client_crashing_gets_its_final_copy_from_the_headless_apply() 
     assert_eq!(n, 1);
     let cb = w.callbacks(4).await;
     assert_eq!(cb[3].status, 2);
-    let want = package(r#"applied:{"n":1}|{"n":2}"#, None);
+    let want = package(
+        &format!(
+            "applied:{}|{}",
+            pay(&json!({"n": 1})),
+            pay(&json!({"n": 2}))
+        ),
+        None,
+    );
     assert_eq!(
         w.hrm.object(Kind::File, 7),
         Some(want),
@@ -724,7 +776,7 @@ async fn long_poll_carries_the_same_messages_when_the_socket_cannot_upgrade() {
     let next = p["next"].as_u64().unwrap();
     let (st, v, _) = post(
         &a,
-        json!({"t": "steps", "base": 0, "cseq": 1, "steps": {"n": 1}}),
+        json!({"t": "steps", "base": 0, "cseq": 1, "steps": pay(&json!({"n": 1}))}),
     )
     .await;
     assert_eq!((st, v["ok"].clone()), (StatusCode::OK, json!(true)), "{v}");
