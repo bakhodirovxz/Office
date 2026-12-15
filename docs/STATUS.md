@@ -2621,6 +2621,11 @@ installer stays the path for replacing a running ONLYOFFICE container.
   room was always `catch_up` (the save stamp moved the head; `room::unstamp`), a big paste closed the socket forever (`welcome.max_step`),
   a non-keeper's close carried no final copy. Owner decisions W-O1..W-O3 (budget row, idle close for offline co-editors, final file
   without `coedit_cli`). Not done: phone/emulator, plugins and protected documents (WP9), author stamping (WP8), full `ci.sh lint`.
+- **p9-web independent review fixed 2026-12-15 (`docs/phase9/wp6-wp7.md` section 8):** H1 a non-last editor's close waits for its
+  unsent groups and the server keeps its copy; H2 stale kept autosaves; M1-M2 the room's final file and every save by seq, the server's own
+  file first when `coedit_cli` exists; M6 saves behind the head taken; M3-M5, M7, M8 and the Lows; W-O2 idle close 15 min with co-editing on.
+  Default Docs wasm still byte-identical to `phase-9` (SHA-256 `90d48e18...`). Specs 7 of 8 with and without the engine tool; the new
+  caret-position check found the server dropping the last caret of a burst (editor now resends it, not yet re-verified: E: under 70 GB).
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.

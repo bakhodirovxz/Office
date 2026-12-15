@@ -204,3 +204,49 @@ table cell with his name, Alice's selection tint, the strip), `offline-c.png` (t
 
 WP8 (comments and review: server stamping of author and date, the permission rules), WP9 (protected documents, plugins under
 co-editing), then WP10's three-user harness, which can reuse this spec's host, seams and server setup.
+
+## 8. Independent review (2026-12-15): one line per finding
+
+Each finding was checked against the code first. None was refuted; one is fixed in part (M6 without the engine tool).
+
+| # | Finding | Result |
+|---|---|---|
+| H1 | A non-last editor closing with unsent groups lost them silently (the server ignored its copy when others remained) | **Fixed.** The wrapper waits up to 5 s for the editor's pending groups before a close (not on `pagehide`, which cannot wait), else warns (`onWarning` 4) and sends the copy; the server keeps a non-last editor's copy as that session's recovery copy (a version of its own history at the quiet close) and audits `coedit.close_copy`. Tests: docserver `a_copy_from_an_editor_that_is_not_the_last_is_kept`; spec "closing" (Alice types a burst and closes at once, Bob has every letter). |
+| H2 | A non-keeper's kept autosave was never cleared and could win as a stale or pre-resync copy | **Fixed.** Cleared on a successful save and on every (re)open; used only while its seq equals the editor's current seq. |
+| M1 | The final file ignored the room's newest save | **Fixed.** `room.json` `saved` (seq, session, version), set by every save in a room; the final file takes the newest candidate by seq (client copy, save, recovery copy, file snapshot). Test: `without_the_engine_tool_the_final_file_is_the_newest_save`. |
+| M2 | A client's `?seq=head` copy was trusted before the server's own file | **Fixed.** With `coedit_cli` the headless apply is used first for the final file and for every save in a room; client copies are a fallback. Test `one_user_alone...` now checks the server's file wins; four callback tests run the no-tool path explicitly. |
+| M3 | Long poll: a failed `POST /steps` was swallowed, the batch hung | **Fixed.** A failed POST reconnects (the editor resends after the welcome); the watchdog runs from the last ack/reject/refused (or the start of a batch), not from any message. |
+| M4 | Remote carets were moved twice through the sender's own group | **Fixed.** Presence carries `c`, the sender's last cseq; a caret waits until this editor holds the sender's groups up to `c` (3 s at most) and is then set as it is. Native test `a_caret_waits_for_the_senders_groups...`; the spec now compares the position Alice holds for Bob with Bob's own focus (after typing and in the new table cell). |
+| M5 | A refusal during a resync's join left `C.first` unsettled and `resyncing` stuck | **Fixed.** A join refusal of the resync kind fails the pending join, which is retried up to 3 times (also the first open); other refusals fail it with their message. |
+| M6 | Saves in a busy room failed after 5 `catch_up` retries | **Fixed with the engine tool** (the save stores the room's own file at the head; any `?seq` not above the head is taken); **without it** a copy behind the head is now taken as it is (the newest save candidate holds its seq) instead of refused. Only a copy claiming more than the head is `catch_up`. |
+| M7 | `mailings.labels`, `mailings.envelopes`, `mailings.finish` replace the document but were not blocked | **Fixed**: blocked in a room (the blocked hook sees no parameters, so envelopes with `add` are refused too; the document-replaced guard covers the rest). |
+| M8 | Test honesty | **Fixed:** a 72 KB synthetic fixture so the last editor's close goes as `/autosave?seq=` + a bodiless close (the recovery copy now records its seq, `AutosaveRec.seq`); the specs run without and with `DOCS_CLI` (section 8.1); the view-only spec asserts 0 groups sent and 0 refusals; `run()` waits for its own run counter; the C14 check matches whole words; probes wait for a frame made after the call. |
+| L | IME held acks too and without a cap | **Fixed**: acks/rejects/carets are not held; the hold ends after 10 s (2 s first: the IME spec showed a word typed by the other tab on a loaded machine takes longer). |
+| L | The notice panel stole focus | **Fixed**: announced (`aria-live`), not focused. |
+| L | Ghost carets after a member left | **Fixed**: `left` removes the caret; the wrapper's member list prunes too. |
+| L | Test seams always on | **Fixed**: only when the editor origin's `localStorage["wordcraft.coeditTest"] = "1"` (the specs set it with an init script). |
+| L | `unstamp` reverted user edits of `created`/`last_modified_by`; a same-frame Ctrl+S could leak the stamp | **Fixed in part**: only when the revision moved (a stamp always moves it). A command run in the same frame as Ctrl+S captures the stamp before the bridge sees it: then it travels once (converges; costs at most one save retry). Documented. |
+| L | No warning when the co-edit dist is missing | **Fixed**: suite-serve warns at start that co-editing falls back to one private copy per session. |
+| L | `may_send` not refreshed on a read-only welcome | **Fixed**: a welcome with `edit:false` stops sending; the wrapper reopens the document read only. |
+| W-O2 | Idle close vs. offline co-editors | **Done** (owner decision pending the owner's word): entrypoint default 15 min with co-editing on, README row; live channel messages touch the session (at most once a minute). |
+
+Found while verifying M4: the server relays a caret only when 50 ms have passed since the member's last one (its own clock), and a
+loaded server reads a socket in bursts, so the last caret of a burst could be dropped (seen in 3 of 4 runs: Alice held Bob's caret
+at offset 2 while Bob's was at 10, though Alice held all of Bob's groups and no caret was waiting). The editor now sends the last caret
+again 300 ms, 1.5 s and 5 s after it changed (`PRESENCE_AGAIN_MS`). A server that keeps the newest caret instead of dropping it would
+be the cleaner fix (stream B, open).
+
+### 8.1 Verification after the review fixes
+
+| Check | Result |
+|---|---|
+| Default Docs wasm vs `phase-9` | **byte-identical**: SHA-256 `90d48e1804b566ac72906874290fab2bf474146f76cd54503f7d1649b3a9719d` (wasm) and `7a7efb36…8b13` (JS) for both, rebuilt from scratch after the review fixes |
+| Co-edit build | 10,290,057 B brotli (+310,329 over the default; budget 10,346,784, headroom 56,727), built with the round's code before the last commit (`a4f11005`: caret resends, 10 s hold) |
+| docs-coedit-web native tests | 13 of 13 at `ce1c3e2d`; clippy `-D warnings` clean (native, wasm32 earlier). The two tests changed by `a4f11005` were **not run** (disk, below) |
+| docserver tests | `coedit.rs` 20 of 20 (with the two new tests H1, M1); lib, fake-hrm, suite-serve as before; clippy `-D warnings` ok |
+| Specs without the engine tool (`ce1c3e2d` builds) | 7 of 8: closing (new, large document, `/autosave?seq=26` 74,313 B + bodiless `/close?seq=26`, final file holds both users' last edits), C14 300 s (122 offline groups, 33 of 33 words kept), restart, drops, long poll, view-only (0 groups sent, 0 refused), IME pass; **two tabs failed on the new caret-position check** (the dropped last caret above) |
+| Specs with `DOCS_CLI` (the engine tool, `ce1c3e2d` builds) | 7 of 8: everything above passes with the server's headless files; **two tabs failed on the same caret check** |
+| Recheck (caret bookkeeping build) | two tabs: the caret check passed with `DOCS_CLI` and failed once without; the save then timed out after 30 s with the engine tool on a machine at p50 1.6 s keystroke latency (other builds); IME failed at the 2 s cap (now 10 s) |
+| `queue`, `i18n` | ok (`a4f11005`) |
+| `notices` | ok earlier; no dependency added since (one web-sys feature) |
+| `coedit` job, `sizes` job, a full spec run of `a4f11005` | **not run**: E: fell to 46-55 GB from other agents' builds (my output 1.3 GB), below the 70 GB rule, so no wasm or native rebuild was started |
