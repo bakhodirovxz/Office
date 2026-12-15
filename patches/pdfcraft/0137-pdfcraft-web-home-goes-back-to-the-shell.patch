@@ -1,0 +1,85 @@
+From: office <office@localhost>
+Date: Tue, 15 Dec 2026 12:00:00 +0500
+Subject: [PATCH] pdfcraft: the tab strip's Home posts pdfcraft:back to the Hoshiya shell
+
+Owner 2026-12-15: the Hoshiya shell's top row is gone, so the editor's own Home control is the way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server's wrapper does not send back=1): Home posts <prefix>:back to the parent instead of opening the app's own start screen. Without back=1 nothing changes.
+- ui-egui lib.rs, chrome.rs: PdfCraftApp::host_home; the house button calls it instead of showing the app's own Home view.
+- pdfcraft-web main.rs: Bridge::home_fn posts pdfcraft:back; set when the page has back=1.
+---
+diff --git a/apps/pdfcraft-web/src/main.rs b/apps/pdfcraft-web/src/main.rs
+index e6b4fb2f..5f1a3ccd 100644
+--- a/apps/pdfcraft-web/src/main.rs
++++ b/apps/pdfcraft-web/src/main.rs
+@@ -73,6 +73,9 @@ fn main() {
+                         bridge.listen(cc.egui_ctx.clone());
+                         app.host_save = Some(bridge.save_fn());
+                         app.host_dirty = Some(bridge.dirty_fn());
++                        if query_param("back").as_deref() == Some("1") {
++                            app.host_home = Some(bridge.home_fn());
++                        }
+                         bridge.post_ready();
+                         hosted = Some(bridge);
+                     } else if query_param("host").as_deref() == Some("parent") {
+@@ -158,6 +161,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+ ///   when the document has changes not handed over yet; `null` otherwise. The parent calls it as it ends the session (its
+ ///   `pagehide` runs before this page's). It counts as a handover.
+ /// - `pdfcraft:dirty` (to the parent): `{ dirty }` whenever unsaved work appears or goes away.
++/// - `pdfcraft:back` (to the parent): Home in the tab strip was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
+ /// - `pdfcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file.
+ ///
+ /// Only the parent window on the app's own origin is heard or answered. With a parent on
+@@ -286,6 +290,14 @@ mod host {
+             }
+         }
+ 
++        /// Home goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
++        pub fn home_fn(&self) -> Box<dyn Fn()> {
++            let bridge = self.clone();
++            Box::new(move || {
++                bridge.send(&[("type", "pdfcraft:back".into())]);
++            })
++        }
++
+         pub fn post_ready(&self) {
+             self.send(&[("type", "pdfcraft:ready".into()), ("version", env!("CARGO_PKG_VERSION").into())]);
+         }
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 4ebc0ac8..0258655e 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -67,8 +67,12 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+                     ui.add_space(window_controls::SIDE_GAP - 4.0);
+                 }
+                 if icons::button(ui, "house", button, app.active.is_none() && !app.combine_showing(), tl!("Home")).clicked() {
+-                    app.active = None;
+-                    app.combine_tab.focused = false;
++                    if let Some(home) = &app.host_home {
++                        home();
++                    } else {
++                        app.active = None;
++                        app.combine_tab.focused = false;
++                    }
+                 }
+                 // Keep the two icon buttons, Discord's text/padding and three gaps outside the scrolling tabs.
+                 let discord = if crate::office_overlay::COMMUNITY { "Discord" } else { "" };
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index c8a580cd..5ed9b3fd 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -632,6 +632,8 @@ pub struct PdfCraftApp {
+     pub host_save: Option<HostSaveFn>,
+     /// Reports unsaved work to the embedding page (web, see [`HostDirtyFn`]).
+     pub host_dirty: Option<HostDirtyFn>,
++    /// Inside the Hoshiya shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
++    pub host_home: Option<Box<dyn Fn()>>,
+     /// A pending "save changes?" question (closing a dirty tab or quitting).
+     pub close_request: Option<CloseRequest>,
+     /// A save waiting behind [`Dialog::OverwriteChanged`] (the web build has no files to check).
+@@ -980,6 +982,7 @@ impl PdfCraftApp {
+             os_events: None,
+             host_save: None,
+             host_dirty: None,
++            host_home: None,
+             close_request: None,
+             #[cfg(not(target_arch = "wasm32"))]
+             pending_overwrite: None,

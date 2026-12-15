@@ -67,8 +67,12 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     ui.add_space(window_controls::SIDE_GAP - 4.0);
                 }
                 if icons::button(ui, "house", button, app.active.is_none() && !app.combine_showing(), tl!("Home")).clicked() {
-                    app.active = None;
-                    app.combine_tab.focused = false;
+                    if let Some(home) = &app.host_home {
+                        home();
+                    } else {
+                        app.active = None;
+                        app.combine_tab.focused = false;
+                    }
                 }
                 // Keep the two icon buttons, Discord's text/padding and three gaps outside the scrolling tabs.
                 let discord = if crate::office_overlay::COMMUNITY { "Discord" } else { "" };

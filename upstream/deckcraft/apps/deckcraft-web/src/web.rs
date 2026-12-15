@@ -69,6 +69,11 @@ pub fn start() {
                     if let Some(lang) = lang {
                         app.ui.language = lang.code().to_string();
                     }
+                    if let Some(bridge) = &app_bridge {
+                        if query_param("back").as_deref() == Some("1") {
+                            app.host_home = Some(bridge.home_fn());
+                        }
+                    }
                     let q = query();
                     if !q.contains("blank") && app_bridge.is_none() {
                         if let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {

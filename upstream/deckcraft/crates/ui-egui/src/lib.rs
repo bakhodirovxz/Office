@@ -476,6 +476,8 @@ struct AnimPreview {
 }
 
 pub struct SlideApp {
+    /// Inside the Hoshiya shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
+    pub host_home: Option<Box<dyn Fn()>>,
     /// Table Design's border pen (`color`, `width`, `dash` for `table.borders`).
     pub table_pen: serde_json::Value,
     pub session: Session,
@@ -577,6 +579,7 @@ impl SlideApp {
         let audio_out = services.audio_out.take();
         SlideApp {
             table_pen: serde_json::json!({"width": 1.0}),
+            host_home: None,
             session,
             services,
             ui: UiState::default(),
@@ -1030,6 +1033,11 @@ impl SlideApp {
                     return Ok(json!({"playing": false}));
                 }
                 return self.start_anim_preview();
+            }
+            "app.home" if self.host_home.is_some() => {
+                if let Some(home) = &self.host_home {
+                    home();
+                }
             }
             "app.home" => {
                 let on = self.flag(p, self.backstage_open());
@@ -2414,6 +2422,18 @@ mod tests {
         harness.run_steps(2);
         assert!(!harness.state().backstage_open(), "a new presentation leaves Home");
         assert_eq!(harness.state().session.documents().len(), 2);
+    }
+
+    /// Inside the Hoshiya shell Home leaves for the shell's home page: it calls the host, and the start screen stays shut.
+    #[test]
+    fn home_goes_to_the_host_when_embedded() {
+        let went = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut app = SlideApp::new(Session::with_new(), Services::default());
+        let count = went.clone();
+        app.host_home = Some(Box::new(move || count.set(count.get() + 1)));
+        app.run("app.home", json!({})).unwrap();
+        assert_eq!(went.get(), 1);
+        assert!(!app.backstage_open());
     }
 
     /// #268: Ctrl+Backspace, Ctrl+Delete, Ctrl+arrows and Ctrl+Shift+arrows in text, through real
