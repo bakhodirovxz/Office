@@ -240,6 +240,6 @@ export async function startServe({ root, dist, svc = process.env.RIG_SVC ?? 'E:/
   const port = await new Promise((ok) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
   fs.writeFileSync(path.join(dir, 'api.toml'), `listen = "127.0.0.1:${port}"\nwork_dir = "${path.join(dir, 'work').replace(/\\/g, '/')}"\nmax_file_mb = 1\n`);
   const proc = spawn(path.join(svc, 'hoshiya-serve.exe'), ['--config', path.join(dir, 'api.toml'), '--dist', dist, '--shell', path.join(dist, 'shell'), '--brand', path.join(root, 'brand/brand.toml')]);
-  await new Promise((ok, bad) => { let o = ''; proc.stdout.on('data', (d) => { o += d; if (/listening on http/.test(o)) ok(); }); proc.on('exit', (c) => bad(new Error(`serve exited ${c}`))); setTimeout(() => bad(new Error('serve did not start')), 15000); });
+  await new Promise((ok, bad) => { let o = ''; proc.stdout.on('data', (d) => { o += d; if (/listening on http/.test(o)) ok(); }); proc.on('exit', (c) => bad(new Error(`serve exited ${c}`))); setTimeout(() => bad(new Error('serve did not start')), 60000); });
   return { port, base: `http://localhost:${port}`, stop: () => { proc.kill(); fs.rmSync(dir, { recursive: true, force: true }); } };
 }

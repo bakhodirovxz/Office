@@ -164,3 +164,30 @@ fn hook_refuses_print() {
     deckcraft_engine::office_hook::set_hook(None);
     assert!(!printed);
 }
+
+/// deckcraft/0192: the tabs, a contextual one included, scroll in the room left of the pill and never run under it.
+#[test]
+fn the_tabs_never_run_under_the_pill() {
+    for (w, hgt) in [(600.0, 700.0), (800.0, 360.0), (915.0, 412.0), (915.0, 200.0), (1024.0, 700.0), (1280.0, 800.0)] {
+        let mut h = window(false, egui::vec2(w, hgt), "en");
+        let id =
+            h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Salom"})).unwrap()["id"]
+                .as_u64()
+                .unwrap();
+        h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        h.run_steps(4);
+        png(&mut h, &format!("slides-l{w}x{hgt}-editor.png"));
+        let pill = h.get_by_label("Simple ribbon").rect();
+        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(pill.min.x - 40.0, pill.center().y)));
+        h.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-3000.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(4);
+        png(&mut h, &format!("slides-l{w}x{hgt}-tabs-scrolled.png"));
+        let last = h.get_by_label("Shape Format").rect();
+        assert!(last.max.x <= pill.min.x, "{w}: 'Shape Format' ends at {} under the pill that starts at {}", last.max.x, pill.min.x);
+    }
+}

@@ -612,6 +612,14 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         });
 }
 
+/// gridcraft/0197: the width the full ribbon's tab row leaves free at its right end for the pill (from the panel's inner right edge), 0 without one.
+pub fn pill_room(app: &SheetApp, ui: &Ui) -> f32 {
+    if !offered() {
+        return 0.0;
+    }
+    tool_w(Some(text_w(ui, app.ui.language.tr("Simple ribbon"))), false) + 10.0
+}
+
 /// Full mode: a small "Simple ribbon" pill at the right end of the tab row. An `Area`, so `ribbon.rs` is untouched.
 fn simple_pill(app: &mut SheetApp, ui: &mut Ui, top: f32) {
     let label = app.ui.language.tr("Simple ribbon").to_string();
