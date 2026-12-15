@@ -414,7 +414,7 @@ job_bind() {
 # crate is never linked into docs-web (owner P9-O13 = a): `sizes` measures the Docs wasm without it.
 job_coedit() {
   local rc=0 m=domains/docs/Cargo.toml t n="${1:-${COEDIT_FUZZ_SESSIONS:-200}}"; t="$(target_dir_domain docs)"
-  bstep coedit-tests env CARGO_TARGET_DIR="$t" cargo test --release --locked -j 6 --manifest-path "$m" -p docs-coedit --lib --test codec --test suite --test s0 -- --nocapture || rc=1
+  bstep coedit-tests env CARGO_TARGET_DIR="$t" cargo test --release --locked -j 6 --manifest-path "$m" -p docs-coedit --lib --test codec --test suite --test s0 --test review -- --nocapture || rc=1
   bstep "coedit-fuzz-$n" env CARGO_TARGET_DIR="$t" COEDIT_FUZZ_SESSIONS="$n" COEDIT_FUZZ_THREADS="${COEDIT_FUZZ_THREADS:-4}" COEDIT_FUZZ_XML=1 cargo test --release --locked -j 6 --manifest-path "$m" -p docs-coedit --test fuzz || rc=1
   return $rc
 }
@@ -855,9 +855,9 @@ profile_jobs() { # prints "job args" lines
            diff_has '^sidecars/' && echo sidecars
            diff_has '^(i18n/converter\.tsv|services/convert-api/ui/)' && echo convert-ui
            diff_has '^(web/shell/|web/plugins/|services/suite-serve/|scripts/shell-dist\.sh)' && echo shell
-           diff_has '^(domains/docs/crates/docs-coedit/|patches/wordcraft/017[0-3]-|domains/docs/domain\.toml)' && echo coedit
+           diff_has '^(domains/docs/crates/docs-coedit/|patches/wordcraft/017[0-4]-|domains/docs/domain\.toml)' && echo coedit
            diff_has '^(crates/plugin-|plugins/|ci/plugins/|scripts/plugins/|web/plugins/|domains/docs/crates/docs-(plugins|translit)/|domains/(sheets|slides)/crates/[a-z]+-plugins/|xtask/src/plugin\.rs)' && echo plugins
-           diff_has '^(services/(docserver|fake-hrm|suite-serve)/|ci/web-smoke/(playwright\.(docserver|bridge-(docs|sheets|slides|pdf))|docserver\.spec|bridge-(docs|sheets|slides|pdf)\.spec)|packaging/docserver/)' && echo docserver;;
+           diff_has '^(services/(docserver|fake-hrm|suite-serve)/|domains/docs/crates/docs-coedit/|ci/web-smoke/(playwright\.(docserver|bridge-(docs|sheets|slides|pdf))|docserver\.spec|bridge-(docs|sheets|slides|pdf)\.spec)|packaging/docserver/)' && echo docserver;;
     full|nightly)
       echo "test-ours"; echo notices
       for a in $APPS; do echo "test $a"; done
