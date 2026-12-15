@@ -1,0 +1,140 @@
+From: office <office@localhost>
+Date: Tue, 15 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: the title bar gets a Home icon that posts wordcraft:back to the Hoshiya shell
+
+Owner 2026-12-15: the Hoshiya shell's top row is gone, so Docs needs its own way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server wrapper does not send back=1): the desktop title bar shows a house icon (the Backstage Home icon, tooltip and accessible name "Home") right after the AutoSave switch, which posts wordcraft:back. Without back=1 there is no icon and nothing changes.
+- ui-egui lib.rs, chrome.rs: WordApp::host_home; the icon; test title_bar_home_goes_to_the_host_only_when_embedded.
+- wordcraft-web host.rs, web.rs: Bridge::home_fn posts wordcraft:back; set when the page has back=1.
+---
+diff --git a/apps/wordcraft-web/src/web.rs b/apps/wordcraft-web/src/web.rs
+index dc238d86..be03f927 100644
+--- a/apps/wordcraft-web/src/web.rs
++++ b/apps/wordcraft-web/src/web.rs
+@@ -154,6 +154,9 @@ pub fn start() {
+                         app.start_screen();
+                     }
+                     if let Some(bridge) = &app_bridge {
++                        if query_param("back").as_deref() == Some("1") {
++                            app.host_home = Some(bridge.home_fn());
++                        }
+                         bridge.post_ready();
+                     }
+                     let doc = app.session.document_id();
+diff --git a/apps/wordcraft-web/src/web/host.rs b/apps/wordcraft-web/src/web/host.rs
+index 4f5aecc4..4c3b2eda 100644
+--- a/apps/wordcraft-web/src/web/host.rs
++++ b/apps/wordcraft-web/src/web/host.rs
+@@ -40,6 +40,7 @@
+ //!   builds an accessible command palette from it (the canvas has no DOM for a screen reader).
+ //! - `wordcraft:run` (from the parent): `{ id }`, run that command as a button would. The answer,
+ //!   `wordcraft:ran` (to the parent), is `{ id, ok, error }`.
++//! - `wordcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
+ //! - `wordcraft:focus` (from the parent): put keyboard focus back on the document.
+ //! - `wordcraft:focusOut` (to the parent): `{ palette }`, the user pressed F6 (leave the editor, `palette`
+ //!   false) or F1 (open the command palette, `palette` true); a canvas swallows Tab, so these are the
+@@ -181,6 +182,14 @@ impl Bridge {
+         }));
+     }
+ 
++    /// Home in the title bar goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
++    pub fn home_fn(&self) -> Box<dyn Fn()> {
++        let bridge = self.clone();
++        Box::new(move || {
++            bridge.send(&[("type", "wordcraft:back".into())]);
++        })
++    }
++
+     pub fn post_ready(&self) {
+         self.send(&[("type", "wordcraft:ready".into()), ("version", env!("CARGO_PKG_VERSION").into())]);
+     }
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 728302bd..c25e8c50 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -327,6 +327,21 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
+                         Some(b) => app.status(b.reason()),
+                     }
+                 }
++                if app.host_home.is_some() {
++                    // The shell has no row of its own over the editor (owner 2026-12-15): Home goes back to it from here, as in Sheets.
++                    let (r, _) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::hover());
++                    let resp = ui.interact(r, qat_button_id("app.home"), Sense::click());
++                    if resp.hovered() {
++                        ui.painter().rect_filled(r, 4.0, t.hover);
++                    }
++                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), "homeFolder", t.icon, t.accent);
++                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("Home")));
++                    if resp.on_hover_text(tl!("Home")).clicked()
++                        && let Some(home) = &app.host_home
++                    {
++                        home();
++                    }
++                }
+                 ui.add_space(8.0);
+                 // Hidden (#1945): neither the buttons nor the … menu; the title centres as before.
+                 if app.ui.quick_access_toolbar {
+@@ -847,6 +862,43 @@ mod tests {
+         assert_eq!(MacTitleBar::around_lights(40.0, 10.0, 12.0), MacTitleBar::default());
+     }
+ 
++    /// Inside the Hoshiya shell (`back=1`) the title bar has a Home icon that calls the host; without it there is none.
++    #[test]
++    fn title_bar_home_goes_to_the_host_only_when_embedded() {
++        let run = |embedded: bool| {
++            let went = std::rc::Rc::new(std::cell::Cell::new(0));
++            let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
++            if embedded {
++                let count = went.clone();
++                a.host_home = Some(Box::new(move || count.set(count.get() + 1)));
++            }
++            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
++                |ui, app: &mut WordApp| {
++                    let ctx = ui.ctx().clone();
++                    app.logic(&ctx);
++                    if app.fonts_frames < 2 {
++                        app.fonts_frames += 1;
++                        return;
++                    }
++                    title_bar(app, ui);
++                },
++                a,
++            );
++            h.run_steps(4);
++            let at = h.ctx.read_response(qat_button_id("app.home")).map(|r| r.rect.center());
++            if let Some(at) = at {
++                h.event(egui::Event::PointerMoved(at));
++                for pressed in [true, false] {
++                    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
++                }
++                h.run_steps(2);
++            }
++            (at.is_some(), went.get())
++        };
++        assert_eq!(run(false), (false, 0), "no Home icon outside the shell");
++        assert_eq!(run(true), (true, 1), "a click on the Home icon calls the host once");
++    }
++
+     /// #1945: Hide Quick Access Toolbar, the last item of the toolbar's menu, takes the toolbar's
+     /// buttons and its … button out of the title bar, which keeps its title; the command brings
+     /// them back.
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 09b9402f..6201a73e 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -554,6 +554,8 @@ pub struct WordApp {
+     pub session: Session,
+     pub ui: UiState,
+     pub services: Services,
++    /// Inside the Hoshiya shell (`?host=parent&back=1`): the title bar shows a Home icon that calls this, which goes back to the shell's home page.
++    pub host_home: Option<Box<dyn Fn()>>,
+     pub printing: printing::State,
+     print_feedback_seen: Option<printing::Feedback>,
+     pub canvas: canvas::CanvasState,
+@@ -723,6 +725,7 @@ impl WordApp {
+             session,
+             ui: UiState::default(),
+             services,
++            host_home: None,
+             printing: Default::default(),
+             print_feedback_seen: None,
+             canvas: canvas::CanvasState::default(),

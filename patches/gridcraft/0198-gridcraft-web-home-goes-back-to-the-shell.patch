@@ -1,0 +1,86 @@
+From: office <office@localhost>
+Date: Tue, 15 Dec 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: the title bar's Home posts gridcraft:back to the Hoshiya shell
+
+Owner 2026-12-15: the Hoshiya shell's top row is gone, so the editor's own Home control is the way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server's wrapper does not send back=1): Home posts <prefix>:back to the parent instead of opening the app's own start screen. Without back=1 nothing changes.
+- ui-egui lib.rs, ribbon.rs: SheetApp::host_home; the title-bar Home calls it instead of opening the start dialog.
+- gridcraft-web host.rs, web.rs: Bridge::home_fn posts gridcraft:back; set when the page has back=1.
+---
+diff --git a/apps/gridcraft-web/src/host.rs b/apps/gridcraft-web/src/host.rs
+index 93c2b852..24b74944 100644
+--- a/apps/gridcraft-web/src/host.rs
++++ b/apps/gridcraft-web/src/host.rs
+@@ -23,6 +23,7 @@
+ //! - `gridcraft:saved` (from the parent): `{ ok }`, the answer to one `gridcraft:save`, in order.
+ //!   `ok: false` marks the workbook unsaved again.
+ //! - `gridcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
++//! - `gridcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
+ //! - `gridcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file. Every `gridcraft:open` gets
+ //!   exactly one `opened` or `failed`: one without bytes fails, and one a newer open overtakes before it is shown fails with
+ //!   `{ error: "replaced by a newer open", name }`.
+@@ -193,6 +194,14 @@ impl Bridge {
+         self.send(&[("type", "gridcraft:ready".into()), ("version", env!("CARGO_PKG_VERSION").into())]);
+     }
+ 
++    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
++    pub fn home_fn(&self) -> Box<dyn Fn()> {
++        let bridge = self.clone();
++        Box::new(move || {
++            bridge.send(&[("type", "gridcraft:back".into())]);
++        })
++    }
++
+     pub fn post_failed(&self, error: &str) {
+         self.send(&[("type", "gridcraft:failed".into()), ("error", error.into())]);
+     }
+diff --git a/apps/gridcraft-web/src/web.rs b/apps/gridcraft-web/src/web.rs
+index a89cb77b..6d316b9f 100644
+--- a/apps/gridcraft-web/src/web.rs
++++ b/apps/gridcraft-web/src/web.rs
+@@ -75,6 +75,9 @@ pub fn start() {
+                     }
+                     SheetApp::setup_context_for_language(&cc.egui_ctx, false, app.ui.language);
+                     if let Some(bridge) = &app_bridge {
++                        if query_param("back").as_deref() == Some("1") {
++                            app.host_home = Some(bridge.home_fn());
++                        }
+                         if let Some(author) = query_param("author") {
+                             crate::host::Bridge::set_author(&mut app, &author);
+                         }
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 936f61fd..28795007 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -266,6 +266,8 @@ pub struct SheetApp {
+     pub toast: Option<(String, f64)>,
+     /// The toast shown when a read-only session ([`gridcraft_engine::Session::read_only`]) refuses an edit; set by the host.
+     pub read_only_notice: String,
++    /// Inside the Hoshiya shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
++    pub host_home: Option<Box<dyn Fn()>>,
+     /// Dismissible info bar under the ribbon (open-time notices).
+     pub notice: Option<Notice>,
+     pub services: Services,
+@@ -325,6 +327,7 @@ impl SheetApp {
+             message: None,
+             toast: None,
+             read_only_notice: String::new(),
++            host_home: None,
+             notice: None,
+             services,
+             printing: Default::default(),
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 8ec273c7..17bd7172 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -70,7 +70,10 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
+             let __k = icon_button(ui, Icon::Home, t.text_dim, "Home", vec2(26.0, ch));
+             control_keytip(app, ui, &__k, "start");
+             if __k.clicked() {
+-                app.open_dialog("start", json!({}));
++                match &app.host_home {
++                    Some(home) => home(),
++                    None => app.open_dialog("start", json!({})),
++                }
+             }
+             if icon_button(ui, Icon::Save, t.text_dim, "Save (⌘S)", vec2(26.0, ch)).clicked()
+                 // File operations must include the cell the user is still editing (as the File > Save menu item already does).

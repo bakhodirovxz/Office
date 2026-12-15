@@ -327,6 +327,21 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
                         Some(b) => app.status(b.reason()),
                     }
                 }
+                if app.host_home.is_some() {
+                    // The shell has no row of its own over the editor (owner 2026-12-15): Home goes back to it from here, as in Sheets.
+                    let (r, _) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::hover());
+                    let resp = ui.interact(r, qat_button_id("app.home"), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 4.0, t.hover);
+                    }
+                    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), "homeFolder", t.icon, t.accent);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tl!("Home")));
+                    if resp.on_hover_text(tl!("Home")).clicked()
+                        && let Some(home) = &app.host_home
+                    {
+                        home();
+                    }
+                }
                 ui.add_space(8.0);
                 // Hidden (#1945): neither the buttons nor the … menu; the title centres as before.
                 if app.ui.quick_access_toolbar {
@@ -845,6 +860,43 @@ mod tests {
         assert_eq!(bar.content_left, 89.0);
         // Never tighter than the standard layout.
         assert_eq!(MacTitleBar::around_lights(40.0, 10.0, 12.0), MacTitleBar::default());
+    }
+
+    /// Inside the Hoshiya shell (`back=1`) the title bar has a Home icon that calls the host; without it there is none.
+    #[test]
+    fn title_bar_home_goes_to_the_host_only_when_embedded() {
+        let run = |embedded: bool| {
+            let went = std::rc::Rc::new(std::cell::Cell::new(0));
+            let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+            if embedded {
+                let count = went.clone();
+                a.host_home = Some(Box::new(move || count.set(count.get() + 1)));
+            }
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+                |ui, app: &mut WordApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    if app.fonts_frames < 2 {
+                        app.fonts_frames += 1;
+                        return;
+                    }
+                    title_bar(app, ui);
+                },
+                a,
+            );
+            h.run_steps(4);
+            let at = h.ctx.read_response(qat_button_id("app.home")).map(|r| r.rect.center());
+            if let Some(at) = at {
+                h.event(egui::Event::PointerMoved(at));
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                }
+                h.run_steps(2);
+            }
+            (at.is_some(), went.get())
+        };
+        assert_eq!(run(false), (false, 0), "no Home icon outside the shell");
+        assert_eq!(run(true), (true, 1), "a click on the Home icon calls the host once");
     }
 
     /// #1945: Hide Quick Access Toolbar, the last item of the toolbar's menu, takes the toolbar's

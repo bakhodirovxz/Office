@@ -154,6 +154,9 @@ pub fn start() {
                         app.start_screen();
                     }
                     if let Some(bridge) = &app_bridge {
+                        if query_param("back").as_deref() == Some("1") {
+                            app.host_home = Some(bridge.home_fn());
+                        }
                         bridge.post_ready();
                     }
                     let doc = app.session.document_id();

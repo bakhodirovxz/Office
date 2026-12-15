@@ -73,6 +73,9 @@ fn main() {
                         bridge.listen(cc.egui_ctx.clone());
                         app.host_save = Some(bridge.save_fn());
                         app.host_dirty = Some(bridge.dirty_fn());
+                        if query_param("back").as_deref() == Some("1") {
+                            app.host_home = Some(bridge.home_fn());
+                        }
                         bridge.post_ready();
                         hosted = Some(bridge);
                     } else if query_param("host").as_deref() == Some("parent") {
@@ -158,6 +161,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
 ///   when the document has changes not handed over yet; `null` otherwise. The parent calls it as it ends the session (its
 ///   `pagehide` runs before this page's). It counts as a handover.
 /// - `pdfcraft:dirty` (to the parent): `{ dirty }` whenever unsaved work appears or goes away.
+/// - `pdfcraft:back` (to the parent): Home in the tab strip was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
 /// - `pdfcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file.
 ///
 /// Only the parent window on the app's own origin is heard or answered. With a parent on
@@ -284,6 +288,14 @@ mod host {
             if let Some(m) = message(fields) {
                 let _ = self.post(&m, None);
             }
+        }
+
+        /// Home goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
+        pub fn home_fn(&self) -> Box<dyn Fn()> {
+            let bridge = self.clone();
+            Box::new(move || {
+                bridge.send(&[("type", "pdfcraft:back".into())]);
+            })
         }
 
         pub fn post_ready(&self) {
