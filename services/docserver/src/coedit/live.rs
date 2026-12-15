@@ -45,7 +45,7 @@ fn off() -> Response {
 /// One message of a connected member. Err names why the connection must end.
 fn on_message(
     ds: &Docserver,
-    room: &Room,
+    room: &Arc<Room>,
     sid: &str,
     exp: &mut u64,
     text: &str,

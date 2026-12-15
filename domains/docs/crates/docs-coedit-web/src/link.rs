@@ -16,10 +16,6 @@ pub const PRESENCE_MS: f64 = 100.0;
 pub const HOLD_MAX_MS: f64 = 10_000.0;
 /// A caret waits at most this long for the sender's groups it counts.
 pub const CARET_WAIT_MS: f64 = 3000.0;
-/// The last caret of a burst is sent again this long after it, and twice more later: the server drops a caret that follows the one
-/// before it within 50 ms of its own clock, and a busy server reads a socket in bursts, so one resend was not always enough (spec).
-pub const PRESENCE_SETTLE_MS: f64 = 300.0;
-pub const PRESENCE_AGAIN_MS: [f64; 3] = [PRESENCE_SETTLE_MS, 1500.0, 5000.0];
 /// After a `rate`/`quota`/`log_full`/`storage` refusal sending resumes this much later (`Event::Retry`).
 pub const RETRY_MS: f64 = 1000.0;
 
@@ -53,12 +49,6 @@ pub struct Link {
     presence_at: f64,
     /// The selection moved within the presence interval: it goes out at `presence_at + PRESENCE_MS`.
     presence_due: bool,
-    /// The last caret goes once more at this time: the server drops a caret that follows another within 50 ms, which can be the
-    /// last one of a burst (the other members would keep a stale caret until the next move).
-    presence_again: Option<f64>,
-    /// When the caret last changed (the resends count from it) and how many resends went since.
-    presence_changed_at: f64,
-    presence_resends: usize,
     /// The document revision at the last capture: a change made outside a command is sent at once (`coedit_sync`).
     seen: u64,
     /// Since when remote groups wait for an IME composition to end.
@@ -190,23 +180,14 @@ impl Link {
         }
         let sel = (s.sel.anchor.clone(), s.sel.focus.clone());
         self.presence_due = self.presence_sent.as_ref() != Some(&sel);
-        let again = !self.presence_due && self.presence_again.is_some_and(|t| now >= t);
-        if (self.presence_due && now - self.presence_at >= PRESENCE_MS) || again {
+        // the last caret of a burst is never lost: the server keeps the newest one of its window (p9-web review round 3)
+        if self.presence_due && now - self.presence_at >= PRESENCE_MS {
             let c = room::room(s).map_or(0, |r| r.client.last_cseq());
             self.out.push(proto::presence_msg(&sel.0, &sel.1, c));
             self.carets_sent += 1;
             self.presence_sent = Some(sel);
             self.presence_at = now;
             self.presence_due = false;
-            if again {
-                self.presence_resends += 1;
-            } else {
-                self.presence_changed_at = now;
-                self.presence_resends = 0;
-            }
-            self.presence_again = PRESENCE_AGAIN_MS
-                .get(self.presence_resends)
-                .map(|d| self.presence_changed_at + d);
         }
     }
 
@@ -317,18 +298,11 @@ impl Link {
             .map(|w| w.3 + CARET_WAIT_MS - now)
             .reduce(f64::min);
         let hold = self.hold_since.map(|t| t + HOLD_MAX_MS - now);
-        let again = self.presence_again.map(|t| t - now);
-        [
-            self.resume_at.map(|t| t - now),
-            presence,
-            caret,
-            hold,
-            again,
-        ]
-        .into_iter()
-        .flatten()
-        .map(|d| d.max(0.0))
-        .reduce(f64::min)
+        [self.resume_at.map(|t| t - now), presence, caret, hold]
+            .into_iter()
+            .flatten()
+            .map(|d| d.max(0.0))
+            .reduce(f64::min)
     }
 
     /// The socket went down: nothing is sent until the next `welcome`.
@@ -667,36 +641,5 @@ mod tests {
         assert!(!l.may_send);
         assert_eq!(l.sent_groups, 0);
         assert!(l.out.is_empty(), "{:?}", l.out);
-    }
-
-    #[test]
-    fn the_last_caret_of_a_burst_goes_once_more() {
-        let mut s = session("abc");
-        let mut l = Link::new(1, true);
-        l.queue
-            .push(json!({"t":"welcome","client":1,"last":0,"records":[]}).to_string());
-        l.pump(&mut s, false, 0.0);
-        let carets = |l: &Link| {
-            l.out
-                .iter()
-                .filter(|m| m.contains("\"t\":\"presence\""))
-                .count()
-        };
-        assert_eq!(carets(&l), 1);
-        l.pump(&mut s, false, 100.0);
-        assert_eq!(carets(&l), 1, "unchanged: nothing yet");
-        l.pump(&mut s, false, PRESENCE_SETTLE_MS);
-        assert_eq!(
-            carets(&l),
-            2,
-            "the same caret again (the server may have dropped the first)"
-        );
-        l.pump(&mut s, false, 2.0 * PRESENCE_SETTLE_MS);
-        assert_eq!(carets(&l), 2, "not before the next resend time");
-        l.pump(&mut s, false, PRESENCE_AGAIN_MS[1]);
-        l.pump(&mut s, false, PRESENCE_AGAIN_MS[2]);
-        assert_eq!(carets(&l), 4, "three resends in all");
-        l.pump(&mut s, false, 60_000.0);
-        assert_eq!(carets(&l), 4, "then nothing until the caret moves");
     }
 }

@@ -31,6 +31,8 @@ const MAX_QUEUE: usize = 4096;
 const MAX_SLOT: u32 = 1023;
 /// the largest presence payload relayed and kept
 const MAX_PRESENCE: usize = 2048;
+/// A member's carets are relayed at most once per this many ms (20 a second; a client sends about 10).
+const PRESENCE_WINDOW_MS: u64 = 50;
 const LOG_AAD: &str = "steps.log";
 
 /// The envelope of one accepted group: who, when, where in the order. `steps` is the engine's payload, untouched.
@@ -132,6 +134,8 @@ pub struct Member {
     pub last_seen: u64,
     presence: Option<Box<RawValue>>,
     pres_ms: u64,
+    /// a caret came within the window after the last one relayed: the newest is relayed when the window ends (`flush_presence`)
+    pres_due: bool,
     win: (u64, u32),
     sent_upto: u64,
     order: u64,
@@ -828,6 +832,7 @@ impl Room {
             last_seen: r.now,
             presence: None,
             pres_ms: 0,
+            pres_due: false,
             win: (0, 0),
             sent_upto: synced,
             order: s.order,
@@ -942,7 +947,10 @@ impl Room {
         Some((s.base + s.recs.len() as u64, s.meta.snap_seq))
     }
 
-    pub fn presence(&self, sid: &str, data: Box<RawValue>, now: u64) {
+    /// A member's caret: relayed to the others at most once per `PRESENCE_WINDOW_MS`; one that comes sooner is not dropped but kept
+    /// (the newest wins) and relayed when the window ends, so the last caret of a burst always arrives (p9-web review: a dropped last
+    /// caret left the others with a stale one until the next move). Never logged; kept for the next joiner's `peers`.
+    pub fn presence(self: &Arc<Self>, sid: &str, data: Box<RawValue>, now: u64) {
         if data.get().len() > MAX_PRESENCE {
             return;
         }
@@ -950,14 +958,61 @@ impl Room {
         let Some(m) = s.members.get_mut(sid) else {
             return;
         };
-        if !m.edit || now.saturating_sub(m.pres_ms) < 50 {
-            return; // viewers have no id of their own; 20 a second at most, a client sends about 10
+        if !m.edit {
+            return; // viewers have no id of their own
+        }
+        m.presence = Some(data.clone());
+        let since = now.saturating_sub(m.pres_ms);
+        if since < PRESENCE_WINDOW_MS {
+            if !m.pres_due {
+                m.pres_due = true;
+                let (room, sid, wait) = (self.clone(), sid.to_string(), PRESENCE_WINDOW_MS - since);
+                let flush = move || room.flush_presence(&sid);
+                match tokio::runtime::Handle::try_current() {
+                    Ok(h) => {
+                        h.spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(wait)).await;
+                            flush();
+                        });
+                    }
+                    Err(_) => {
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(wait));
+                            flush();
+                        });
+                    }
+                }
+            }
+            return;
         }
         m.pres_ms = now;
-        let slot = m.slot;
-        m.presence = Some(data.clone());
+        m.pres_due = false;
         let line = format!(
-            "{{\"t\":\"presence\",\"client\":{slot},\"data\":{}}}",
+            "{{\"t\":\"presence\",\"client\":{},\"data\":{}}}",
+            m.slot,
+            data.get()
+        );
+        Self::broadcast(&s, Some(sid), &line);
+    }
+
+    /// The end of a member's presence window: its newest caret, if one waited, goes to the others now.
+    fn flush_presence(&self, sid: &str) {
+        let mut s = self.st();
+        let Some(m) = s.members.get_mut(sid) else {
+            return;
+        };
+        if !m.pres_due {
+            return; // a later caret after the window went out by itself
+        }
+        m.pres_due = false;
+        // the window is counted on the callers' clock (`now`), never mixed with this one
+        m.pres_ms = m.pres_ms.saturating_add(PRESENCE_WINDOW_MS);
+        let Some(data) = m.presence.clone() else {
+            return;
+        };
+        let line = format!(
+            "{{\"t\":\"presence\",\"client\":{},\"data\":{}}}",
+            m.slot,
             data.get()
         );
         Self::broadcast(&s, Some(sid), &line);
@@ -2295,8 +2350,18 @@ mod tests {
             (Some(1), json!({"sel": [1, 2]})),
             "the viewer before it took no slot"
         );
-        room.presence("a", raw(r#"{"sel":[3]}"#), 1010); // faster than 20 a second: dropped
-        assert!(b.quiet().iter().all(|m| m["t"] != "presence"));
+        // faster than 20 a second: kept, the newest relayed when the window ends (not dropped)
+        room.presence("a", raw(r#"{"sel":[3]}"#), 1010);
+        std::thread::sleep(Duration::from_millis(200));
+        let q: Vec<Value> = b
+            .quiet()
+            .into_iter()
+            .filter(|m| m["t"] == "presence")
+            .collect();
+        assert_eq!(
+            q.iter().map(|m| m["data"].clone()).collect::<Vec<_>>(),
+            [json!({"sel": [3]})]
+        );
         let mut c = Peer::join(&room, "c", false, 1).unwrap();
         let w = c.wait("welcome");
         assert_eq!(
@@ -2306,7 +2371,7 @@ mod tests {
                 .iter()
                 .find(|p| p["user"] == "user-a")
                 .unwrap()["presence"],
-            json!({"sel": [1, 2]})
+            json!({"sel": [3]})
         );
         assert_eq!(room.head(), 1);
         let _ = std::fs::remove_dir_all(&d);
@@ -2567,5 +2632,45 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    /// p9-web review: a burst of carets faster than the window reaches the others as its first and its last one; the last one is never
+    /// dropped (it was, and the others kept a stale caret until the next move).
+    #[test]
+    fn the_last_caret_of_a_burst_reaches_the_others() {
+        let d =
+            std::env::temp_dir().join(format!("docserver-presence-burst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let room = make(&d, lim());
+        let mut a = Peer::join(&room, "a", true, 0).unwrap();
+        let mut b = Peer::join(&room, "b", true, 0).unwrap();
+        a.wait("welcome");
+        b.wait("welcome");
+        for i in 0..10u64 {
+            room.presence("a", raw(&format!("{{\"n\":{i}}}")), 5000 + i * 4);
+        }
+        std::thread::sleep(Duration::from_millis(200)); // the window's end, with room for a loaded machine
+        let got: Vec<Value> = b
+            .quiet()
+            .into_iter()
+            .filter(|m| m["t"] == "presence")
+            .map(|m| m["data"]["n"].clone())
+            .collect();
+        assert_eq!(
+            got,
+            [json!(0), json!(9)],
+            "the first at once, the newest at the end of the window, none between"
+        );
+        // the window is counted from the last relayed one: a caret after it goes at once
+        room.presence("a", raw(r#"{"n":10}"#), 5100);
+        let got: Vec<Value> = b
+            .quiet()
+            .into_iter()
+            .filter(|m| m["t"] == "presence")
+            .map(|m| m["data"]["n"].clone())
+            .collect();
+        assert_eq!(got, [json!(10)]);
+        room.retire(9);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
