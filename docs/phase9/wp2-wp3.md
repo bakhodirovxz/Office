@@ -219,6 +219,13 @@ Each finding was checked against the code first; all were real. Tests are docser
 | N9 | `test-ours` ran the docs workspace with `coedit` on everywhere | **Fixed** in `ci.sh`: the docs domain runs without docs-cli and docs-coedit (feature off, as shipped; `cargo tree -e features` confirms no `coedit` then), then `-p docs-cli -p docs-coedit` with it. The job itself was not run here. |
 | Tests | H1 did not check the server; the real-room test had no refusal or reconnect | **Fixed**: the refusal test checks `DocsPolicy` refusing an unreadable payload (`bad_steps`) on the real room and includes a reconnect with offline typing; the order test covers compaction, restart and a resync. |
 
+Checks: docserver, fake-hrm and suite-serve tests and clippy `-D warnings` ok; `coedit` ok (docs-coedit lib, codec, suite, s0,
+review 9/9; 200 sessions: 0 diverged, 0 lost, 7 joins not applied); docs-coedit clippy clean; `queue` ok (290 patch files = 290
+rows); `deny`, `notices` ok; `lint` fails only on `upstream/deckcraft/crates/ui-egui/src/ribbon.rs` not being fmt-clean, which came
+with `phase-9` (deckcraft/0192 via the phase-6 forward merge), not from this round. Not run: `test wordcraft` (no patch changed),
+`sizes` (no input of docs-web changed since 48a5dead), the 10,000-session fuzz (the code under it did not change: the new
+`Client::welcomed` is not called there, `from_snapshot` is not on its path), `test-ours` with the N9 split.
+
 Found while fixing N2: a session's first version was the room's snapshot, which would have been a model snapshot (JSON) for a
 session that joined after one: its status 2 could have sent JSON to the host. The room now keeps the provider's file as
 `original.bin`, and a session's first version is always that file. Also `set_snapshot` is refused once the room is finishing.
