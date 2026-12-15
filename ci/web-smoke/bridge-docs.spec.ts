@@ -18,8 +18,8 @@ const QUIET_MS = 3_000; // autosave.rs QUIET_MS: the quiet time after the last e
 const MAX_MS = 30_000; // autosave.rs MAX_MS: the longest the first unsent edit waits during continuous editing
 const MIME: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.ico': 'image/x-icon' };
 
-const HOST = `<!doctype html><meta charset="utf-8"><body>
-<iframe id="ed" src="/index.html?host=parent" style="width:1100px;height:700px;border:0"></iframe>
+const HOST = (back: boolean) => `<!doctype html><meta charset="utf-8"><body>
+<iframe id="ed" src="/index.html?host=parent${back ? '&back=1' : ''}" style="width:1100px;height:700px;border:0"></iframe>
 <script>
   window.__msgs = [];
   addEventListener('message', (e) => {
@@ -37,7 +37,7 @@ let base: string;
 test.beforeAll(async () => {
   server = http.createServer((req, res) => {
     const url = new URL(req.url!, 'http://x');
-    if (url.pathname === '/host.html') return void res.writeHead(200, { 'content-type': 'text/html' }).end(HOST);
+    if (url.pathname === '/host.html') return void res.writeHead(200, { 'content-type': 'text/html' }).end(HOST(url.searchParams.get('back') === '1'));
     const file = path.join(DIST, url.pathname === '/' ? 'index.html' : url.pathname);
     if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return void res.writeHead(404).end();
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' }).end(fs.readFileSync(file));
@@ -487,4 +487,25 @@ test('18 a panic in the editor is answered with failed: the panic message and wh
   expect(error).toContain('test panic');
   expect(error).toMatch(/host\.rs:\d+:\d+/);
   expect(await count(page, 'wordcraft:opened')).toBe(0);
+});
+
+// Owner 2026-12-15: the Hoshiya shell has no row of its own over the editor, so Docs' title bar gets a Home icon (after the AutoSave switch) when the shell
+// opens it with back=1 (wordcraft/0198); it posts wordcraft:back. Without back=1 there is no such icon: the same spot is the Save button.
+const HOME_AT = { x: 113, y: 19 };
+test('21 back=1: the title bar Home icon posts wordcraft:back to the host', async ({ page }) => {
+  await page.goto(base + '/host.html?back=1');
+  await waitFor(page, 'wordcraft:ready');
+  await open(page);
+  await page.waitForTimeout(1500);
+  expect(await count(page, 'wordcraft:back')).toBe(0);
+  await canvas(page).click({ position: HOME_AT });
+  await waitFor(page, 'wordcraft:back', 1, 10_000);
+});
+
+test('22 without back=1 there is no Home icon: a click at its place never posts wordcraft:back', async ({ page }) => {
+  await open(page);
+  await page.waitForTimeout(1500);
+  await canvas(page).click({ position: HOME_AT });
+  await page.waitForTimeout(1500);
+  expect(await count(page, 'wordcraft:back')).toBe(0);
 });
