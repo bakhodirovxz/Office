@@ -1,6 +1,6 @@
 // Evidence for "no shell bar over the editors" (owner 2026-12-15): the editor opened from the shell's Home at 1280x800 (mouse) and 915x412 (touch, as a
 // Pixel 8 in landscape), before (old shell files) and after. With --after-steps also, per app at 1280x800: Ctrl+S shows "Saved" as a toast, Tab shows the
-// shell row while it has the focus, and a click on the editor's own Home control (--home app=x,y: frame pixels) returns to the Hoshiya home.
+// shell row while it has the focus, and a click on the editor's own Home control (--home app=x,y: frame pixels) returns to the shell home.
 //   node scripts/mobile/nobar-evidence.mjs --dist <dist root> --tag before|after --apps docs,sheets,slides,pdf [--out <dir>] [--after-steps]
 //     [--home docs=x,y;sheets=x,y;slides=x,y;pdf=x,y]
 import fs from 'node:fs';
@@ -59,7 +59,7 @@ try {
         const shown = await page.evaluate(() => { const r = document.querySelector('#back').getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)} at y=${Math.round(r.y)}`; });
         log.push(`${app} ${size}: Home button while focused ${shown}`);
         await page.mouse.click(box.x + box.w * 0.5, box.y + box.h * 0.6);
-        // the editor's own Home control returns to the Hoshiya home
+        // the editor's own Home control returns to the shell home
         if (homeAt[app]) {
           await page.mouse.move(box.x + homeAt[app][0], box.y + homeAt[app][1]);
           await page.waitForTimeout(600);

@@ -1,8 +1,8 @@
 From: office <office@localhost>
 Date: Tue, 15 Dec 2026 12:00:00 +0500
-Subject: [PATCH] deckcraft: Home (app.home) posts deckcraft:back to the Hoshiya shell
+Subject: [PATCH] deckcraft: Home (app.home) posts deckcraft:back to the suite shell
 
-Owner 2026-12-15: the Hoshiya shell's top row is gone, so the editor's own Home control is the way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server's wrapper does not send back=1): Home posts <prefix>:back to the parent instead of opening the app's own start screen. Without back=1 nothing changes.
+Owner 2026-12-15: the suite shell's top row is gone, so the editor's own Home control is the way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server's wrapper does not send back=1): Home posts <prefix>:back to the parent instead of opening the app's own start screen. Without back=1 nothing changes.
 - ui-egui lib.rs: SlideApp::host_home; app.home calls it instead of toggling the start screen; test home_goes_to_the_host_when_embedded.
 - deckcraft-web host.rs, web.rs: Bridge::home_fn posts deckcraft:back; set when the page has back=1.
 ---
@@ -30,7 +30,7 @@ index 29823cf4..a233c9a4 100644
  //!   `Uint8Array`, when the presentation has changes not handed over yet; `null` otherwise. The parent calls it as it ends the
  //!   session (its `pagehide` runs before this page's). It counts as a handover.
  //! - `deckcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
-+//! - `deckcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
++//! - `deckcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the suite shell).
  //! - `deckcraft:failed` (to the parent): `{ error }` when the app couldn't start, open or save.
  //! - `deckcraft:plugin*` (both ways, office overlay patch 0158, Phase 7 WP13): the plugin bridge of docs/plugins.md section 9,
  //!   handled by slides-plugins; this file only forwards the messages and posts the answers.
@@ -38,7 +38,7 @@ index 29823cf4..a233c9a4 100644
          }));
      }
  
-+    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
++    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the suite shell only).
 +    pub fn home_fn(&self) -> Box<dyn Fn()> {
 +        let bridge = self.clone();
 +        Box::new(move || {
@@ -57,7 +57,7 @@ index 3d506f75..ca6986ea 100644
  }
  
  pub struct SlideApp {
-+    /// Inside the Hoshiya shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
++    /// Inside the suite shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
 +    pub host_home: Option<Box<dyn Fn()>>,
      /// Table Design's border pen (`color`, `width`, `dash` for `table.borders`).
      pub table_pen: serde_json::Value,
@@ -86,7 +86,7 @@ index 3d506f75..ca6986ea 100644
          assert_eq!(harness.state().session.documents().len(), 2);
      }
  
-+    /// Inside the Hoshiya shell Home leaves for the shell's home page: it calls the host, and the start screen stays shut.
++    /// Inside the suite shell Home leaves for the shell's home page: it calls the host, and the start screen stays shut.
 +    #[test]
 +    fn home_goes_to_the_host_when_embedded() {
 +        let went = std::rc::Rc::new(std::cell::Cell::new(0));

@@ -862,7 +862,7 @@ mod tests {
         assert_eq!(MacTitleBar::around_lights(40.0, 10.0, 12.0), MacTitleBar::default());
     }
 
-    /// Inside the Hoshiya shell (`back=1`) the title bar has a Home icon that calls the host; without it there is none.
+    /// Inside the suite shell (`back=1`) the title bar has a Home icon that calls the host; without it there is none.
     #[test]
     fn title_bar_home_goes_to_the_host_only_when_embedded() {
         let run = |embedded: bool| {
