@@ -281,7 +281,7 @@ impl eframe::App for WebShell {
             }
         }
         if let Some(bridge) = &self.bridge {
-            bridge.sync(ctx, &mut self.app, self.warm.is_some());
+            sync(bridge, ctx, &mut self.app, self.warm.is_some());
         }
     }
 
@@ -778,4 +778,13 @@ fn mime_for(name: &str) -> &'static str {
         Some("xml") => "application/xml",
         _ => "application/octet-stream",
     }
+}
+
+/// office overlay (wordcraft/0175): the host bridge's frame and, in the co-edit build (`--features coedit`, docs/phase9/wp6-wp7.md),
+/// the co-editing bridge's after it. Kept at the end of the file so that no line above it moves in the default build.
+#[inline(always)]
+fn sync(bridge: &host::Bridge, ctx: &egui::Context, app: &mut WordApp, warming: bool) {
+    bridge.sync(ctx, app, warming);
+    #[cfg(feature = "coedit")]
+    docs_coedit_web::frame(ctx, app, warming);
 }

@@ -145,6 +145,11 @@ impl Client {
         self.pending.len()
     }
 
+    /// The text the pending groups carry (what this user would lose if they were never sent: shown before a resync, O6).
+    pub fn pending_text(&self) -> String {
+        self.pending.iter().flat_map(|p| p.steps.iter().map(Step::told)).collect()
+    }
+
     /// Diagnostics: each pending group's client seq and the base it was last sent with.
     pub fn pending_state(&self) -> Vec<(u64, Option<u64>)> {
         self.pending.iter().map(|p| (p.cseq, p.sent)).collect()

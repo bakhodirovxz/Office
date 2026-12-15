@@ -16,6 +16,9 @@ struct Domain {
     upstream: String,
     /// kind -> (upstream app dir name, our bin name, that app's own extension crates)
     apps: BTreeMap<String, (String, String, Vec<String>)>,
+    /// kind -> `[<kind>] features`: a cargo feature of that app that links our crates (Phase 9: `coedit` = the co-edit build of
+    /// the Docs web app, owner P9-O13); never a default feature
+    features: BTreeMap<String, Vec<(String, Vec<String>)>>,
     /// `[extensions] crates`: our crates under `domains/<d>/crates/` that every app links through the `office-ext` feature
     /// (the carried install hook, e.g. patches/wordcraft/0120, is `#[cfg(feature = "office-ext")]`).
     extensions: Vec<String>,
@@ -36,6 +39,7 @@ fn load_domain(root: &Path, name: &str) -> Res<Domain> {
         .ok_or("domain.toml: missing `upstream`")?
         .to_string();
     let mut apps = BTreeMap::new();
+    let mut features = BTreeMap::new();
     for kind in KINDS {
         let t = doc
             .get(kind)
@@ -59,6 +63,21 @@ fn load_domain(root: &Path, name: &str) -> Res<Domain> {
             })
             .unwrap_or_default();
         apps.insert(kind.to_string(), (src.to_string(), bin.to_string(), own));
+        let strs = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let feats = t
+            .get("features")
+            .and_then(Item::as_inline_table)
+            .map(|f| f.iter().map(|(k, v)| (k.to_string(), strs(v))).collect())
+            .unwrap_or_default();
+        features.insert(kind.to_string(), feats);
     }
     let extensions = doc
         .get("extensions")
@@ -74,6 +93,7 @@ fn load_domain(root: &Path, name: &str) -> Res<Domain> {
         name: name.to_string(),
         upstream,
         apps,
+        features,
         extensions,
     })
 }
@@ -313,6 +333,10 @@ fn gen_app(
         doc.insert("features", f.clone());
     }
     add_extensions(&mut doc, &[d.extensions.clone(), own.clone()].concat());
+    add_features(
+        &mut doc,
+        d.features.get(kind).map_or(&[][..], Vec::as_slice),
+    );
     let path = root
         .join("domains")
         .join(&d.name)
@@ -352,6 +376,38 @@ fn add_extensions(doc: &mut DocumentMut, crates: &[String]) {
     let mut default = Array::new();
     default.push("office-ext");
     features.insert("default", Item::Value(Value::Array(default)));
+    doc.insert("features", Item::Table(features));
+}
+
+/// `[<kind>] features = { name = [crates] }`: an optional path dependency per crate and the feature `name` switching them on (it
+/// replaces the upstream manifest's own `name = []`, as `office-ext` does). Not a default feature: the default build does not link
+/// them (Phase 9: `coedit`, owner P9-O13).
+fn add_features(doc: &mut DocumentMut, feats: &[(String, Vec<String>)]) {
+    if feats.is_empty() {
+        return;
+    }
+    let mut deps = doc
+        .get("dependencies")
+        .and_then(Item::as_table)
+        .cloned()
+        .unwrap_or_default();
+    let mut features = doc
+        .get("features")
+        .and_then(Item::as_table)
+        .cloned()
+        .unwrap_or_default();
+    for (name, crates) in feats {
+        let mut on = Array::new();
+        for c in crates {
+            let mut t = InlineTable::new();
+            t.insert("path", format!("../../crates/{c}").into());
+            t.insert("optional", true.into());
+            deps.insert(c, Item::Value(Value::InlineTable(t)));
+            on.push(format!("dep:{c}"));
+        }
+        features.insert(name, Item::Value(Value::Array(on)));
+    }
+    doc.insert("dependencies", Item::Table(deps));
     doc.insert("features", Item::Table(features));
 }
 
@@ -756,6 +812,46 @@ version = \"2.0.0\"
         .unwrap();
         assert!(lockdiff(&bad, &up).is_err());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn features_add_optional_path_dependencies_behind_a_non_default_feature() {
+        let mut doc: DocumentMut = "[package]
+name = \"x\"
+[dependencies]
+serde_json = \"1\"
+[features]
+coedit = []
+office-ext = [\"dep:docs-office\"]
+default = [\"office-ext\"]
+"
+        .parse()
+        .unwrap();
+        add_features(
+            &mut doc,
+            &[("coedit".to_string(), vec!["docs-coedit-web".to_string()])],
+        );
+        let t = doc.to_string();
+        assert!(
+            t.contains(
+                "docs-coedit-web = { path = \"../../crates/docs-coedit-web\", optional = true }"
+            ),
+            "{t}"
+        );
+        assert!(t.contains("coedit = [\"dep:docs-coedit-web\"]"), "{t}");
+        assert!(t.contains("default = [\"office-ext\"]"), "{t}");
+        let mut same: DocumentMut = "[package]
+name = \"x\"
+"
+        .parse()
+        .unwrap();
+        add_features(&mut same, &[]);
+        assert_eq!(
+            same.to_string(),
+            "[package]
+name = \"x\"
+"
+        );
     }
 
     #[test]
