@@ -16,6 +16,9 @@
 #   test-ours                root workspace tests + domain crates
 #   check <domain|all>       cargo check desktop + wasm32 web
 #   bind                     docs-bind (WP13, approach B binding layer): cargo check + test, native and wasm32
+#   coedit [sessions]        Docs co-editing layer (Phase 9 WP2/WP3, domains/docs/crates/docs-coedit, release): unit tests, codec and headless apply,
+#                            the capture property test over every mutating command (S0), C1-C14 + selective undo, and the M1 fuzz (default 200
+#                            sessions; nightly 10000): fails on any divergence, silent text loss, failed rebased step with text or capture miss
 #   build <domain|all> <desktop|web|cli|all>   release builds via scripts/build.sh
 #   sizes [--baseline] [--measure-base]        brotli/gzip of dist/<domain>-web vs web/budgets.toml
 #   shell                    web shell (Phase 4 WP7): suite-serve tests, shell-dist.sh (.br files), the shell Playwright spec, sizes
@@ -61,7 +64,7 @@ cd "$OFFICE_ROOT" || exit 2
 
 DOMAINS="docs sheets slides pdf"
 APPS="wordcraft gridcraft deckcraft pdfcraft"
-JOBS="queue lint gen-check deny notices brand i18n disk-guard desktop msi test test-ours check bind build sizes translit-npm translit-preserve hrm-bookmarks translit-perf plugins web-smoke actionlint release-tests fidelity xlsx-bench sync-dry-run convert convert-e2e convert-ui shell docserver sidecars fidelity-directions msvc"
+JOBS="queue lint gen-check deny notices brand i18n disk-guard desktop msi test test-ours check bind coedit build sizes translit-npm translit-preserve hrm-bookmarks translit-perf plugins web-smoke actionlint release-tests fidelity xlsx-bench sync-dry-run convert convert-e2e convert-ui shell docserver sidecars fidelity-directions msvc"
 
 NO_BUILD="${CI_NO_BUILD:-0}"
 RUN_ID="${CI_RUN:-$(date +%Y%m%d-%H%M%S)}"
@@ -404,6 +407,15 @@ job_bind() {
   bstep bind-check-wasm32 env -u RUSTC_WRAPPER CARGO_TARGET_DIR="$t" cargo check --locked -j 6 --manifest-path "$m" -p docs-bind --target wasm32-unknown-unknown || rc=1
   bstep bind-build-wasm32 env -u RUSTC_WRAPPER CARGO_TARGET_DIR="$t" cargo build --locked -j 6 --manifest-path "$m" -p docs-bind --target wasm32-unknown-unknown || rc=1
   bstep bind-test-wasm32-compile env -u RUSTC_WRAPPER CARGO_TARGET_DIR="$t" cargo test --locked -j 6 --manifest-path "$m" -p docs-bind --target wasm32-unknown-unknown --no-run || rc=1
+  return $rc
+}
+
+# Phase 9 WP2/WP3: the Docs co-editing layer. Release (the fuzz runs the real engine through Session::run thousands of times). The
+# crate is never linked into docs-web (owner P9-O13 = a): `sizes` measures the Docs wasm without it.
+job_coedit() {
+  local rc=0 m=domains/docs/Cargo.toml t n="${1:-${COEDIT_FUZZ_SESSIONS:-200}}"; t="$(target_dir_domain docs)"
+  bstep coedit-tests env CARGO_TARGET_DIR="$t" cargo test --release --locked -j 6 --manifest-path "$m" -p docs-coedit --lib --test codec --test suite --test s0 --test review -- --nocapture || rc=1
+  bstep "coedit-fuzz-$n" env CARGO_TARGET_DIR="$t" COEDIT_FUZZ_SESSIONS="$n" COEDIT_FUZZ_THREADS="${COEDIT_FUZZ_THREADS:-4}" COEDIT_FUZZ_XML=1 cargo test --release --locked -j 6 --manifest-path "$m" -p docs-coedit --test fuzz || rc=1
   return $rc
 }
 
@@ -843,14 +855,15 @@ profile_jobs() { # prints "job args" lines
            diff_has '^sidecars/' && echo sidecars
            diff_has '^(i18n/converter\.tsv|services/convert-api/ui/)' && echo convert-ui
            diff_has '^(web/shell/|web/plugins/|services/suite-serve/|scripts/shell-dist\.sh)' && echo shell
+           diff_has '^(domains/docs/crates/docs-coedit/|patches/wordcraft/017[0-4]-|domains/docs/domain\.toml)' && echo coedit
            diff_has '^(crates/plugin-|plugins/|ci/plugins/|scripts/plugins/|web/plugins/|domains/docs/crates/docs-(plugins|translit)/|domains/(sheets|slides)/crates/[a-z]+-plugins/|xtask/src/plugin\.rs)' && echo plugins
-           diff_has '^(services/(docserver|fake-hrm|suite-serve)/|ci/web-smoke/(playwright\.(docserver|bridge-(docs|sheets|slides|pdf))|docserver\.spec|bridge-(docs|sheets|slides|pdf)\.spec)|packaging/docserver/)' && echo docserver;;
+           diff_has '^(services/(docserver|fake-hrm|suite-serve)/|domains/docs/crates/docs-coedit/|ci/web-smoke/(playwright\.(docserver|bridge-(docs|sheets|slides|pdf))|docserver\.spec|bridge-(docs|sheets|slides|pdf)\.spec)|packaging/docserver/)' && echo docserver;;
     full|nightly)
       echo "test-ours"; echo notices
       for a in $APPS; do echo "test $a"; done
       for d in $DOMAINS; do echo "check $d"; done
       for d in $DOMAINS; do echo "build $d all"; done   # before shell/docserver/web-smoke/sizes: they read $OFFICE_TARGET/dist
-      echo bind; echo convert; echo convert-e2e; echo shell; echo docserver; echo plugins
+      echo bind; if [ "$p" = nightly ]; then echo "coedit 10000"; else echo coedit; fi; echo convert; echo convert-e2e; echo shell; echo docserver; echo plugins
       echo translit-npm; echo translit-preserve; echo sizes; echo brand; echo web-smoke; echo actionlint   # brand again: scan the binaries this run built
       if [ "$p" = nightly ]; then echo translit-perf; echo release-tests; echo sidecars; echo fidelity-directions; echo fidelity; echo xlsx-bench; fi;;
   esac
@@ -870,6 +883,7 @@ dispatch() { # <job> [args]
     test-ours) run_job test-ours job_test_ours;;
     check) run_job "check${1:+ $1}" job_check "$@";;
     bind) run_job bind job_bind;;
+    coedit) run_job "coedit${1:+ $1}" job_coedit "$@";;
     build) run_job "build${1:+ $1}" job_build "$@";;
     sizes) run_job sizes job_sizes "$@";;
     translit-npm) run_job translit-npm job_translit_npm;;

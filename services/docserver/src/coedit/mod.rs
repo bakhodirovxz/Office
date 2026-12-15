@@ -82,7 +82,7 @@ impl Coedit {
             cfg,
             rooms: Mutex::new(HashMap::new()),
             headless: Mutex::new(None),
-            policy: Mutex::new(Arc::new(room::EditOnly)),
+            policy: Mutex::new(Arc::new(DocsPolicy)),
             open: Mutex::new(()),
             queue: Mutex::new(None),
         }
@@ -125,7 +125,7 @@ impl Coedit {
     }
 
     /// Waits until everything queued so far has run (a slow host holds it up to its callback timeout).
-    fn drain(&self) {
+    pub(crate) fn drain(&self) {
         let (tx, rx) = mpsc::channel();
         self.enqueue(Box::new(move || {
             let _ = tx.send(());
@@ -286,7 +286,8 @@ impl Docserver {
         Ok(Some(r))
     }
 
-    /// For the document route: the live room's snapshot and the seq it holds, when this key has a room.
+    /// For the document route: the live room's snapshot and the seq it holds, when this key has a room. The snapshot is the provider's
+    /// file at seq 0, else the model snapshot a client uploaded (`is_model_snapshot`, steps.md 4).
     pub(crate) fn coedit_document(
         &self,
         rec: &SessionRecord,
@@ -560,7 +561,9 @@ impl Docserver {
             return (None, "none"); // nobody typed
         }
         let base = room.snapshot();
-        if snap == head {
+        // a model snapshot (steps.md 4) is never a file for the host: only the engine tool turns it into one
+        let model = base.as_deref().is_some_and(is_model_snapshot);
+        if snap == head && !model {
             return (base, "snapshot");
         }
         if let (Some(h), Some(base)) = (self.coedit.headless(), &base) {
@@ -587,6 +590,7 @@ impl Docserver {
             _ if self.load_session(sid).is_some_and(|r| r.autosave.is_some()) => {
                 (None, "recovery_copy")
             }
+            _ if model => (None, "stale_snapshot"),
             _ => (base, "stale_snapshot"),
         }
     }
@@ -649,5 +653,37 @@ impl Docserver {
         actions: Vec<Value>,
     ) -> Cb {
         self.send_callback_ex(rec, status, None, Some((users, actions)))
+    }
+}
+
+/// A room snapshot is either the provider's file (seq 0) or a client's model snapshot, `{"v":1,"doc":...}` (steps.md 4): the
+/// latter never goes to the host as a document.
+pub fn is_model_snapshot(b: &[u8]) -> bool {
+    b.first() == Some(&b'{')
+}
+
+/// The engine layer's step check (PLAN 10.2), the server's default: an edit session's payload must be a group every replica can
+/// read (`docs_coedit::decode`: one unreadable group would leave the editors and the headless apply out of step, review H1), and
+/// may not plant passthrough parts (a macro project in a .docm, for one) that the editor's UI never makes.
+pub struct DocsPolicy;
+
+impl StepPolicy for DocsPolicy {
+    fn admit(
+        &self,
+        perms: &crate::sessions::Perms,
+        _user: &str,
+        steps: &serde_json::value::RawValue,
+    ) -> Result<(), &'static str> {
+        if !perms.edit {
+            return Err("read_only");
+        }
+        let steps = docs_coedit::decode(steps.get().as_bytes()).map_err(|_| "bad_steps")?;
+        if steps
+            .iter()
+            .any(|s| matches!(s, docs_coedit::Step::MediaSet { pass: true, .. }))
+        {
+            return Err("passthrough");
+        }
+        Ok(())
     }
 }

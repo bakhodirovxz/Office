@@ -28,6 +28,10 @@ regex-automata = { workspace = true }
 image = { workspace = true }
 zeroize = { workspace = true }
 
+[features]
+# office overlay (wordcraft/0171): the co-editing room seam (Session::coedit), for co-editing builds only
+coedit = ["wordcraft-doc/coedit"]
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser clock for `now_iso` (`SystemTime::now()` panics on wasm32).
 js-sys = "0.3"

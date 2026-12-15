@@ -1,0 +1,193 @@
+From: office <office@localhost>
+Date: Mon, 14 Dec 2026 12:00:00 +0500
+Subject: [PATCH] doc, engine: new ids from a co-editing room member's own range
+
+office overlay, Phase 9 WP2 (docs/phase9/PLAN.md D8, 5.4): two members of a co-editing room adding a comment, a part (note,
+header, comment text), a list or a revision at the same time must not pick the same id, and two pictures must not get the
+same media name. `wordcraft_doc::ids`: a per-thread space (0 = none, upstream's behaviour) that `free_id` and `add_media`
+follow; the engine sets it around each command of a session in a room (wordcraft/0171). The list ids that paste and
+templates computed as max + 1 now go through `free_id`. Ids stay below 2^31 (OOXML w:id).
+---
+diff --git a/crates/doc/src/ids.rs b/crates/doc/src/ids.rs
+new file mode 100644
+index 00000000..c6ce0d70
+--- /dev/null
++++ b/crates/doc/src/ids.rs
+@@ -0,0 +1,94 @@
++//! office overlay (wordcraft/0170): where new ids come from. Outside a co-editing room (the default) a new comment, part,
++//! list or revision id is one past the largest in use, as before. In a room every member allocates from its own range
++//! `space << 21 .. (space + 1) << 21` (`space` 1..=1023, so every id stays a positive 32-bit decimal, as OOXML `w:id`
++//! needs), so two members adding a comment at the same time never pick the same id. The engine sets the space around each
++//! command of a session in a room ([`with_space`]); it is per thread and never part of the document.
++use std::cell::Cell;
++
++/// Bits of an id below the member's space.
++pub const SPACE_BITS: u32 = 21;
++/// The largest space: `(MAX_SPACE + 1) << SPACE_BITS` is `2^31`.
++pub const MAX_SPACE: u32 = (1 << (31 - SPACE_BITS)) - 1;
++
++thread_local! {
++    static SPACE: Cell<u32> = const { Cell::new(0) };
++}
++
++/// The current space (0 = none).
++pub fn space() -> u32 {
++    SPACE.with(Cell::get)
++}
++
++/// Run `f` with new ids taken from `space` (0 = none; above [`MAX_SPACE`] counts as none); the previous space comes back after.
++pub fn with_space<T>(space: u32, f: impl FnOnce() -> T) -> T {
++    let before = set_space(space);
++    let out = f();
++    set_space(before);
++    out
++}
++
++/// Set the space (0 = none; above [`MAX_SPACE`] counts as none) and return the one before.
++pub fn set_space(space: u32) -> u32 {
++    SPACE.with(|c| c.replace(if space > MAX_SPACE { 0 } else { space }))
++}
++
++/// A free id at least `min` in `space`'s range: one past the largest used there, else the lowest free one in it.
++pub(crate) fn free_in(space: u32, used: impl Iterator<Item = u32>, min: u32) -> Option<u32> {
++    let lo = (space << SPACE_BITS).max(min);
++    let hi = (space << SPACE_BITS) | ((1 << SPACE_BITS) - 1);
++    if lo > hi {
++        return None;
++    }
++    let mut ids: Vec<u32> = used.filter(|&i| i >= lo && i <= hi).collect();
++    match ids.iter().max() {
++        None => return Some(lo),
++        Some(&m) if m < hi => return Some(m + 1),
++        Some(_) => {}
++    }
++    ids.sort_unstable();
++    ids.dedup();
++    let mut want = lo;
++    for i in ids {
++        if i > want {
++            break;
++        }
++        want = want.checked_add(1)?;
++    }
++    (want <= hi).then_some(want)
++}
++
++/// A name prefix for keys a room member makes (media names): empty outside a room.
++pub fn key_prefix() -> String {
++    match space() {
++        0 => String::new(),
++        s => format!("c{s}-"),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_room_member_takes_ids_from_its_own_range() {
++        assert_eq!(space(), 0);
++        assert_eq!(crate::free_id(Some(7), [3, 7].into_iter(), 1), Some(8), "outside a room: one past the largest");
++        with_space(2, || {
++            assert_eq!(crate::free_id(Some(7), [3, 7].into_iter(), 1), Some(2 << SPACE_BITS));
++            let mine = (2 << SPACE_BITS) + 4;
++            assert_eq!(
++                crate::free_id(Some((3 << SPACE_BITS) + 9), [7, mine, (3 << SPACE_BITS) + 9].into_iter(), 1),
++                Some(mine + 1),
++                "other members' ids are not in the way"
++            );
++            assert_eq!(key_prefix(), "c2-");
++            with_space(MAX_SPACE + 1, || assert_eq!(space(), 0));
++            assert_eq!(space(), 2);
++        });
++        assert_eq!(space(), 0);
++        let top = (MAX_SPACE << SPACE_BITS) | ((1 << SPACE_BITS) - 1);
++        assert!(top <= i32::MAX as u32, "every id is a positive 32-bit decimal");
++        assert_eq!(free_in(MAX_SPACE, [top].into_iter(), 0), Some(MAX_SPACE << SPACE_BITS), "a full range reuses a gap");
++        assert_eq!(free_in(1, 1 << SPACE_BITS..2 << SPACE_BITS, 0), None, "a range with no gap gives none");
++    }
++}
+diff --git a/crates/doc/src/lib.rs b/crates/doc/src/lib.rs
+index 9dd824a4..916c71b8 100644
+--- a/crates/doc/src/lib.rs
++++ b/crates/doc/src/lib.rs
+@@ -24,6 +24,7 @@ pub mod eq;
+ pub mod fields;
+ pub mod freeform;
+ pub mod graphic;
++pub mod ids;
+ pub mod legacy_form;
+ pub mod line_dash;
+ pub mod link;
+@@ -77,6 +78,11 @@ pub type Result<T> = std::result::Result<T, DocError>;
+ /// largest id in use, so ids keep growing; once that would pass `u32::MAX` (a file can use any id),
+ /// the lowest one `used` (every id in use) doesn't hold. `None` when every id from `min` up is taken.
+ pub fn free_id(largest: Option<u32>, used: impl Iterator<Item = u32>, min: u32) -> Option<u32> {
++    // office overlay (wordcraft/0170): in a co-editing room, from the member's own range.
++    let space = ids::space();
++    if space != 0 {
++        return ids::free_in(space, used, min);
++    }
+     let Some(largest) = largest else { return Some(min) };
+     if let Some(next) = largest.checked_add(1) {
+         return Some(next.max(min));
+@@ -1335,11 +1341,13 @@ impl Document {
+             return k.clone();
+         }
+         let n = self.media.len() + 1;
+-        let mut key = format!("image{n}.{ext}");
++        // office overlay (wordcraft/0170): a co-editing room member's names never meet another member's.
++        let pre = ids::key_prefix();
++        let mut key = format!("{pre}image{n}.{ext}");
+         let mut i = n;
+         while self.media.contains_key(&key) {
+             i += 1;
+-            key = format!("image{i}.{ext}");
++            key = format!("{pre}image{i}.{ext}");
+         }
+         self.media.insert(key.clone(), Arc::new(bytes));
+         key
+diff --git a/crates/engine/src/cmd/paste.rs b/crates/engine/src/cmd/paste.rs
+index b4353ac0..7bb84f0a 100644
+--- a/crates/engine/src/cmd/paste.rs
++++ b/crates/engine/src/cmd/paste.rs
+@@ -451,14 +451,17 @@ fn adopt(s: &mut Session, src: Document) -> Fragment {
+         let ext = key.rsplit_once('.').map(|(_, e)| e).unwrap_or("png");
+         media.insert(key.clone(), s.doc.add_media(data.to_vec(), ext));
+     }
+-    let next_abs = s.doc.numbering.abstracts.iter().map(|a| a.id.saturating_add(1)).max().unwrap_or(0);
++    // office overlay (wordcraft/0170): `free_id`, so a co-editing room member takes ids from its own range
++    let abs_ids = || s.doc.numbering.abstracts.iter().map(|a| a.id);
++    let next_abs = wordcraft_doc::free_id(abs_ids().max(), abs_ids(), 0).unwrap_or(0);
+     let mut abs_map = BTreeMap::new();
+     for (i, a) in src.numbering.abstracts.iter().enumerate() {
+         let id = next_abs.saturating_add(i as u32);
+         abs_map.insert(a.id, id);
+         s.doc.numbering.abstracts.push(wordcraft_doc::numbering::AbstractNum { id, ..a.clone() });
+     }
+-    let next_num = s.doc.numbering.nums.iter().map(|n| n.id.saturating_add(1)).max().unwrap_or(1).max(1);
++    let num_ids = || s.doc.numbering.nums.iter().map(|n| n.id);
++    let next_num = wordcraft_doc::free_id(num_ids().max(), num_ids(), 1).unwrap_or(1);
+     let mut num_map = BTreeMap::new();
+     for (i, n) in src.numbering.nums.iter().enumerate() {
+         let id = next_num.saturating_add(i as u32);
+diff --git a/crates/engine/src/cmd/templates.rs b/crates/engine/src/cmd/templates.rs
+index 8cbde64b..56c0b2a4 100644
+--- a/crates/engine/src/cmd/templates.rs
++++ b/crates/engine/src/cmd/templates.rs
+@@ -362,8 +362,9 @@ fn import_num(doc: &mut Document, src: &Document, num: u32, map: &HashMap<String
+     }
+     let n = src.numbering.nums.iter().find(|n| n.id == num)?;
+     let abs = src.numbering.abstracts.iter().find(|a| a.id == n.abstract_id)?;
+-    let new_abs = doc.numbering.abstracts.iter().map(|a| a.id).max().map_or(Some(0), |m| m.checked_add(1))?;
+-    let new_num = doc.numbering.nums.iter().map(|n| n.id).max().map_or(Some(1), |m| m.checked_add(1))?;
++    // office overlay (wordcraft/0170): `free_id`, so a co-editing room member takes ids from its own range
++    let new_abs = wordcraft_doc::free_id(doc.numbering.abstracts.iter().map(|a| a.id).max(), doc.numbering.abstracts.iter().map(|a| a.id), 0)?;
++    let new_num = wordcraft_doc::free_id(doc.numbering.nums.iter().map(|n| n.id).max(), doc.numbering.nums.iter().map(|n| n.id), 1)?;
+     let mut levels = abs.levels.clone();
+     for l in &mut levels {
+         l.style = l.style.as_deref().and_then(|s| map.get(s).cloned().or_else(|| doc.styles.get(s).map(|x| x.id.clone())));
+-- 
+2.47.0
+

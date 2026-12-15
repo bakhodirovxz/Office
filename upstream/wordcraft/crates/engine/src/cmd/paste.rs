@@ -451,17 +451,18 @@ fn adopt(s: &mut Session, src: Document) -> Fragment {
         let ext = key.rsplit_once('.').map(|(_, e)| e).unwrap_or("png");
         media.insert(key.clone(), s.doc.add_media(data.to_vec(), ext));
     }
-    let next_abs = s.doc.numbering.abstracts.iter().map(|a| a.id.saturating_add(1)).max().unwrap_or(0);
+    // office overlay (wordcraft/0170): each id from `free_id`, so a co-editing room member takes ids from its own range
     let mut abs_map = BTreeMap::new();
-    for (i, a) in src.numbering.abstracts.iter().enumerate() {
-        let id = next_abs.saturating_add(i as u32);
+    for a in &src.numbering.abstracts {
+        let abs_ids = || s.doc.numbering.abstracts.iter().map(|a| a.id);
+        let id = wordcraft_doc::free_id(abs_ids().max(), abs_ids(), 0).unwrap_or(0);
         abs_map.insert(a.id, id);
         s.doc.numbering.abstracts.push(wordcraft_doc::numbering::AbstractNum { id, ..a.clone() });
     }
-    let next_num = s.doc.numbering.nums.iter().map(|n| n.id.saturating_add(1)).max().unwrap_or(1).max(1);
     let mut num_map = BTreeMap::new();
-    for (i, n) in src.numbering.nums.iter().enumerate() {
-        let id = next_num.saturating_add(i as u32);
+    for n in &src.numbering.nums {
+        let num_ids = || s.doc.numbering.nums.iter().map(|n| n.id);
+        let id = wordcraft_doc::free_id(num_ids().max(), num_ids(), 1).unwrap_or(1);
         num_map.insert(n.id, id);
         let abstract_id = abs_map.get(&n.abstract_id).copied().unwrap_or(n.abstract_id);
         s.doc.numbering.nums.push(wordcraft_doc::numbering::Num { id, abstract_id, ..n.clone() });
@@ -473,11 +474,10 @@ fn adopt(s: &mut Session, src: Document) -> Fragment {
     }
     // Tracked changes the source carries (RTF revisions) point at its own revisions: add them
     // after ours and renumber.
-    let rev_base = u32::try_from(s.doc.revisions.len()).unwrap_or(u32::MAX);
-    let src_revs = src.revisions.len();
-    s.doc.revisions.extend(src.revisions.iter().cloned());
+    // office overlay (wordcraft/0172): each gets a new id of ours (revision ids are stable, not positions).
+    let rev_map: BTreeMap<u32, u32> = src.revisions.ids().map(|(id, r)| (id, s.doc.revisions.push(r.clone()))).collect();
     let rev = |i: &mut Option<u32>| {
-        *i = i.filter(|v| (*v as usize) < src_revs).and_then(|v| rev_base.checked_add(v));
+        *i = i.and_then(|v| rev_map.get(&v).copied());
     };
     let mut blocks: Vec<Block> = src.body.iter().map(|b| (**b).clone()).collect();
     // Pasted pictures fit our text width, like Insert › Pictures (layout keeps their size).

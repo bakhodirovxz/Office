@@ -15,5 +15,9 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 unicode-segmentation = { workspace = true }
 
+[features]
+# office overlay (wordcraft/0170, 0172): stable revision ids and per-member id spaces, for co-editing builds only
+coedit = []
+
 [dev-dependencies]
 proptest = { workspace = true }

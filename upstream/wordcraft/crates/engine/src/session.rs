@@ -349,6 +349,23 @@ impl EditSnapshot {
     }
 }
 
+#[cfg(feature = "coedit")]
+/// office overlay (wordcraft/0170): a real-time co-editing room the session is in (Phase 9; the room is our `docs-coedit`
+/// crate, installed by the web bridge only while a room is open). While it is set, every change a command makes to the
+/// document is reported to it, commands allocate new ids in its namespace, and Undo/Redo ask it (selective undo of this
+/// user's own changes) instead of the snapshot stacks. `None` in every other session: nothing changes.
+pub trait Coedit: std::any::Any + Send {
+    /// The document may have changed since the last call; `new_unit` = the change started a new undo step. The room may
+    /// put the document to what every replica will hold.
+    fn changed(&mut self, doc: &mut Document, new_unit: bool);
+    /// Undo (`redo`: Redo) this user's own last change in `doc`; `false` when there is nothing to undo.
+    fn undo(&mut self, doc: &mut Document, redo: bool) -> bool;
+    fn can_undo(&self, redo: bool) -> bool;
+    /// The id namespace new ids come from while a command runs (`wordcraft_doc::ids`).
+    fn id_space(&self) -> u32;
+    fn as_any(&mut self) -> &mut dyn std::any::Any;
+}
+
 /// An editing session.
 pub struct Session {
     pub doc: Document,
@@ -498,6 +515,12 @@ pub struct Session {
     edit_marks: Vec<Pos>,
     /// How many Go Back presses since the last edit (which place comes next).
     go_back_step: usize,
+    /// office overlay (wordcraft/0170): the co-editing room, if the session is in one (see [`Coedit`]; `coedit` feature only).
+    #[cfg(feature = "coedit")]
+    pub coedit: Option<Box<dyn Coedit>>,
+    /// Commands running inside other commands: only the outermost one reports its change to the room.
+    #[cfg(feature = "coedit")]
+    coedit_nest: u32,
 }
 
 /// The number of edit locations Go Back cycles through (Word: four).
@@ -696,6 +719,10 @@ impl Session {
             widened: None,
             edit_marks: Vec::new(),
             go_back_step: 0,
+            #[cfg(feature = "coedit")]
+            coedit: None,
+            #[cfg(feature = "coedit")]
+            coedit_nest: 0,
         }
     }
 
@@ -1027,10 +1054,46 @@ impl Session {
         self.typing_open = false;
     }
     pub fn can_undo(&self) -> bool {
+        #[cfg(feature = "coedit")]
+        if let Some(c) = &self.coedit {
+            return c.can_undo(false);
+        }
         !self.history.is_empty()
     }
     pub fn can_redo(&self) -> bool {
+        #[cfg(feature = "coedit")]
+        if let Some(c) = &self.coedit {
+            return c.can_undo(true);
+        }
         !self.redo.is_empty()
+    }
+    /// office overlay (wordcraft/0170): Undo or Redo in a co-editing room (only this user's own changes).
+    #[cfg(feature = "coedit")]
+    fn coedit_undo(&mut self, redo: bool) -> Option<bool> {
+        let mut c = self.coedit.take()?;
+        let done = c.undo(&mut self.doc, redo);
+        self.coedit = Some(c);
+        self.typing_open = false;
+        if done {
+            self.touch();
+            self.clamp_selection();
+        }
+        Some(done)
+    }
+    /// office overlay (wordcraft/0170): tell the co-editing room the document may have changed outside a command (a host
+    /// that edits `doc` directly calls this afterwards). Nothing outside a room.
+    #[cfg(feature = "coedit")]
+    pub fn coedit_sync(&mut self) {
+        self.coedit_changed(true);
+    }
+    #[cfg(feature = "coedit")]
+    fn coedit_changed(&mut self, new_unit: bool) {
+        if let Some(mut c) = self.coedit.take() {
+            c.changed(&mut self.doc, new_unit);
+            self.coedit = Some(c);
+            // the room may have put the document to what every replica holds
+            self.clamp_selection();
+        }
     }
     pub fn undo_label(&self) -> Option<&str> {
         self.history.last().map(|u| u.label.as_str())
@@ -1065,6 +1128,10 @@ impl Session {
         done
     }
     pub fn undo(&mut self) -> bool {
+        #[cfg(feature = "coedit")]
+        if let Some(done) = self.coedit_undo(false) {
+            return done;
+        }
         self.typing_open = false;
         // Undoing the automatic capitalisation's own step makes its word an exception; any
         // other Undo forgets the capital.
@@ -1090,6 +1157,10 @@ impl Session {
         next.is_some_and(|u| crate::cmd::protect::protection_lifted(&self.doc, &u.doc))
     }
     pub fn redo(&mut self) -> bool {
+        #[cfg(feature = "coedit")]
+        if let Some(done) = self.coedit_undo(true) {
+            return done;
+        }
         self.typing_open = false;
         let Some(u) = self.redo.pop().map(Arc::unwrap_or_clone) else { return false };
         let cur = Undo {
@@ -1261,6 +1332,11 @@ impl Session {
             // Go Back's places, like the caret history: not part of the document.
             edit_marks: _,
             go_back_step: _,
+            // The co-editing room is host wiring, like the file path: it sees the restored document as a change.
+            #[cfg(feature = "coedit")]
+                coedit: _,
+            #[cfg(feature = "coedit")]
+                coedit_nest: _,
         } = self;
         let head = if history.len() + SNAPSHOT_HEAD > MAX_UNDO { history.iter().take(SNAPSHOT_HEAD).cloned().collect() } else { Vec::new() };
         EditSnapshot {
@@ -1377,6 +1453,9 @@ impl Session {
         } else {
             None
         };
+        // office overlay (wordcraft/0170): a change that adds an undo step starts a new undo unit in a co-editing room.
+        #[cfg(feature = "coedit")]
+        let steps_before = self.undo_steps_so_far();
         let typing = spec.id == "text.insert" || spec.id == "equation.type";
         if spec.mutates && !typing {
             self.typing_open = false;
@@ -1399,7 +1478,20 @@ impl Session {
         let sel_before = self.sel.clone();
         let run = spec.run;
         let mutates = spec.mutates;
+        // office overlay (wordcraft/0170): in a co-editing room new ids come from the room's namespace, and only the
+        // outermost command reports its change.
+        #[cfg(feature = "coedit")]
+        let (outer, space_before) = {
+            let space = self.coedit.as_ref().map_or(0, |c| c.id_space());
+            self.coedit_nest += 1;
+            (self.coedit_nest == 1, wordcraft_doc::ids::set_space(space))
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::cmd::column::dispatch(self, id, mutates, run, params)));
+        #[cfg(feature = "coedit")]
+        {
+            wordcraft_doc::ids::set_space(space_before);
+            self.coedit_nest -= 1;
+        }
         let mut result = match result {
             Ok(r) => r,
             Err(p) => {
@@ -1446,6 +1538,11 @@ impl Session {
                     self.also_selected.clear();
                 }
                 self.note_typing(id, before_doc.as_ref().map(|b| &b.0), &sel_before);
+                #[cfg(feature = "coedit")]
+                if spec.mutates && outer {
+                    let new_unit = self.undo_steps_so_far() != steps_before;
+                    self.coedit_changed(new_unit);
+                }
             }
             Err(e) => {
                 self.autocap = None;

@@ -606,6 +606,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "docs-coedit"
+version = "0.1.0"
+dependencies = [
+ "seq-diff",
+ "serde",
+ "serde_json",
+ "wordcraft-doc",
+]
+
+[[package]]
 name = "docserver"
 version = "0.1.0"
 dependencies = [
@@ -614,6 +624,7 @@ dependencies = [
  "base64 0.22.1",
  "convert",
  "convert-api",
+ "docs-coedit",
  "fake-hrm",
  "futures-util",
  "getrandom 0.2.17",
@@ -628,6 +639,7 @@ dependencies = [
  "toml 1.1.8+spec-1.1.0",
  "tower",
  "ureq",
+ "wordcraft-doc",
  "xdfu-core",
  "zip",
 ]
@@ -2453,6 +2465,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
+name = "seq-diff"
+version = "0.1.0"
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3970,6 +3986,24 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wordcraft-doc"
+version = "0.9.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "unicode-segmentation",
+ "wordcraft-geom",
+]
+
+[[package]]
+name = "wordcraft-geom"
+version = "0.9.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "writeable"

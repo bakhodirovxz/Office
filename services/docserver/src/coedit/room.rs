@@ -135,6 +135,8 @@ pub struct Member {
     win: (u64, u32),
     sent_upto: u64,
     order: u64,
+    /// rejects waiting for the records that made them (cseq, head): a reject never overtakes them (steps.md 3)
+    rejects: Vec<(u64, u64)>,
 }
 
 pub struct JoinReq {
@@ -731,6 +733,7 @@ impl Room {
             win: (0, 0),
             sent_upto: synced,
             order: s.order,
+            rejects: Vec::new(),
         };
         let peers: Vec<String> = s.members.values().map(Self::peer_json).collect();
         let tail: Vec<String> = s
@@ -859,13 +862,29 @@ impl Room {
         Self::broadcast(&s, Some(sid), &line);
     }
 
-    /// One group of steps from `sid`. Ok means taken in (its ack follows after the sync) or dropped as a repeat; a `Refuse` is answered to
-    /// the member by the caller.
+    /// [`Room::submit_ordered`] without the sender's `prev`.
     pub fn submit(
         &self,
         sid: &str,
         base: u64,
         cseq: u64,
+        steps: Box<RawValue>,
+        now: u64,
+    ) -> Result<(), Refuse> {
+        self.submit_ordered(sid, base, cseq, None, steps, now)
+    }
+
+    /// One group of steps from `sid` (steps.md 3). Taken when every record after `base` is the sender's own (a client may send a batch
+    /// of groups on one base) and `prev`, when given, is the sender's last group in the log (a group whose predecessor was not taken is
+    /// refused `out_of_order`, so one client's groups never enter the log out of their order). A stale one is answered `reject` once the
+    /// records after its base have reached the sender. Ok means taken in (its ack follows after the sync), dropped as a repeat, or
+    /// rejected; a `Refuse` is answered to the member by the caller.
+    pub fn submit_ordered(
+        &self,
+        sid: &str,
+        base: u64,
+        cseq: u64,
+        prev: Option<u64>,
         steps: Box<RawValue>,
         now: u64,
     ) -> Result<(), Refuse> {
@@ -917,10 +936,27 @@ impl Room {
             }
             return Ok(());
         }
-        if base != head {
-            let m = &s.members[sid];
-            m.out
-                .push(msg("reject", &format!("\"head\":{head},\"cseq\":{cseq}")));
+        // (a slot with no record since the last restart and compaction is not checked: its last group is in the archive)
+        if let (Some(p), Some(&(last, _))) = (prev, s.last.get(&slot))
+            && p != last
+        {
+            return Err(Refuse::Reason("out_of_order"));
+        }
+        let own_after = base <= head
+            && base >= s.base
+            && s.recs[(base - s.base) as usize..]
+                .iter()
+                .all(|r| r.client == slot);
+        if !own_after {
+            let Some(m) = s.members.get_mut(sid) else {
+                return Err(Refuse::Reason("not_joined"));
+            };
+            if head <= m.sent_upto {
+                m.out
+                    .push(msg("reject", &format!("\"head\":{head},\"cseq\":{cseq}")));
+            } else {
+                m.rejects.push((cseq, head));
+            }
             return Ok(());
         }
         let rec = Record {
@@ -969,12 +1005,24 @@ impl Room {
             .map(|r| (r.seq, r.client, r.cseq, rec_json(r)))
             .collect();
         for m in s.members.values_mut() {
-            let mut remote = vec![];
+            // in log order: a run of other members' records is one `remote`, flushed before each own `ack` (an ack overtaking an
+            // earlier record would leave the client with a gap, review H2)
+            let mut remote: Vec<&str> = vec![];
+            let flush = |remote: &mut Vec<&str>, out: &Outbox| {
+                if !remote.is_empty() {
+                    out.push(msg(
+                        "remote",
+                        &format!("\"records\":[{}]", remote.join(",")),
+                    ));
+                    remote.clear();
+                }
+            };
             for (seq, client, cseq, json) in &lines {
                 if *seq <= m.sent_upto {
                     continue;
                 }
                 if *client == m.slot && m.slot != 0 {
+                    flush(&mut remote, &m.out);
                     m.out
                         .push(msg("ack", &format!("\"seq\":{seq},\"cseq\":{cseq}")));
                 } else {
@@ -982,11 +1030,18 @@ impl Room {
                 }
             }
             m.sent_upto = last.seq;
-            if !remote.is_empty() {
-                m.out.push(msg(
-                    "remote",
-                    &format!("\"records\":[{}]", remote.join(",")),
-                ));
+            flush(&mut remote, &m.out);
+            let upto = m.sent_upto;
+            let due: Vec<(u64, u64)> = m
+                .rejects
+                .iter()
+                .copied()
+                .filter(|&(_, h)| h <= upto)
+                .collect();
+            m.rejects.retain(|&(_, h)| h > upto);
+            for (cseq, head) in due {
+                m.out
+                    .push(msg("reject", &format!("\"head\":{head},\"cseq\":{cseq}")));
             }
         }
     }
@@ -1357,6 +1412,218 @@ mod tests {
 
     fn raw(s: &str) -> Box<RawValue> {
         RawValue::from_string(s.into()).unwrap()
+    }
+
+    /// Review H2: the steps.md rule on the real room, with the log's sync held 40 ms: three engine clients (`docs_coedit::Client`)
+    /// send whole batches on one base. A batch of a client's own groups is taken without rejects, a reject never reaches a client
+    /// before the records that caused it, and every client ends with the server's log.
+    #[test]
+    fn three_clients_with_batches_converge_on_the_real_room() {
+        use docs_coedit::client::{Client, Entry};
+        use docs_coedit::{Step, apply_group, decode};
+        use wordcraft_doc::{Document, Run, StoryRef};
+        let d = dir("batches");
+        let mut l = lim();
+        l.max_step_bytes = 64 << 10;
+        l.fsync_ms = 40;
+        let room = make(&d, l);
+        let base = Document::from_text("hello world\nsecond line\nthird");
+        let names = ["a", "b", "c"];
+        let mut peers: Vec<Peer> = names
+            .iter()
+            .map(|n| Peer::join(&room, n, true, 0).unwrap())
+            .collect();
+        for p in &mut peers {
+            p.wait("welcome");
+        }
+        let mut cl: Vec<(Client, Document)> = (0..3)
+            .map(|i| (Client::new(base.clone(), 0, i as u32 + 1), base.clone()))
+            .collect();
+        let (mut rejects, mut groups) = (0u64, 0u64);
+        let mut seed = 11u64;
+        let mut rnd = |n: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n.max(1)
+        };
+        let (mut solo_rejects, mut solo_batch) = (None, 0);
+        for round in 0..50 {
+            if round == 10 {
+                solo_rejects = Some(rejects);
+            }
+            for (i, (c, local)) in cl.iter_mut().enumerate() {
+                // a few keystrokes (groups) per client per round; the first 10 rounds only client 0 types
+                for _ in 0..if round < 10 && i > 0 { 0 } else { 1 + rnd(4) } {
+                    let p = rnd(3) as u32;
+                    let len = local.body[p as usize].as_para().map_or(0, |x| x.text.len());
+                    let off = rnd(len + 1);
+                    let t = ["x", "y", "z"][i].to_string();
+                    let st = Step::TextIns {
+                        s: StoryRef::Body,
+                        p: vec![p],
+                        off,
+                        text: t,
+                        runs: vec![Run {
+                            len: 1,
+                            props: Default::default(),
+                        }],
+                        objs: vec![],
+                    };
+                    apply_group(local, std::slice::from_ref(&st));
+                    c.local(vec![st], true);
+                    groups += 1;
+                }
+                let out = c.outgoing();
+                if round < 10 {
+                    solo_batch = solo_batch.max(out.len());
+                }
+                for g in out {
+                    let payload = String::from_utf8(g.payload).unwrap();
+                    if let Err(Refuse::Reason(r)) = room.submit_ordered(
+                        names[i],
+                        g.base,
+                        g.cseq,
+                        Some(g.prev),
+                        raw(&payload),
+                        1000 + round,
+                    ) {
+                        c.on_refused(g.cseq, r, local);
+                    }
+                }
+            }
+            // what reached each client so far
+            for (i, p) in peers.iter_mut().enumerate() {
+                let (c, local) = &mut cl[i];
+                for m in p.quiet() {
+                    match m["t"].as_str() {
+                        Some("ack") => {
+                            let e = Entry {
+                                seq: m["seq"].as_u64().unwrap(),
+                                mine: m["cseq"].as_u64(),
+                                payload: vec![],
+                            };
+                            c.on_entries(&[e], local);
+                        }
+                        Some("remote") => {
+                            let es: Vec<Entry> = m["records"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|r| Entry {
+                                    seq: r["seq"].as_u64().unwrap(),
+                                    mine: None,
+                                    payload: r["steps"].to_string().into_bytes(),
+                                })
+                                .collect();
+                            c.on_entries(&es, local);
+                        }
+                        Some("reject") => {
+                            rejects += 1;
+                            let head = m["head"].as_u64().unwrap();
+                            assert!(
+                                c.seq >= head,
+                                "a reject for head {head} overtook its records (client at {})",
+                                c.seq
+                            );
+                            c.on_reject(m["cseq"].as_u64().unwrap(), head);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // settle: no new typing, deliver until every client is idle
+        for _ in 0..200 {
+            if cl.iter().all(|(c, _)| c.idle() && c.seq == room.head()) {
+                break;
+            }
+            for (i, (c, local)) in cl.iter_mut().enumerate() {
+                for g in c.outgoing() {
+                    let payload = String::from_utf8(g.payload).unwrap();
+                    if let Err(Refuse::Reason(r)) = room.submit_ordered(
+                        names[i],
+                        g.base,
+                        g.cseq,
+                        Some(g.prev),
+                        raw(&payload),
+                        5000,
+                    ) {
+                        c.on_refused(g.cseq, r, local);
+                    }
+                }
+                for m in peers[i].quiet() {
+                    match m["t"].as_str() {
+                        Some("ack") => {
+                            c.on_entries(
+                                &[Entry {
+                                    seq: m["seq"].as_u64().unwrap(),
+                                    mine: m["cseq"].as_u64(),
+                                    payload: vec![],
+                                }],
+                                local,
+                            );
+                        }
+                        Some("remote") => {
+                            let es: Vec<Entry> = m["records"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|r| Entry {
+                                    seq: r["seq"].as_u64().unwrap(),
+                                    mine: None,
+                                    payload: r["steps"].to_string().into_bytes(),
+                                })
+                                .collect();
+                            c.on_entries(&es, local);
+                        }
+                        Some("reject") => {
+                            rejects += 1;
+                            let head = m["head"].as_u64().unwrap();
+                            assert!(c.seq >= head);
+                            c.on_reject(m["cseq"].as_u64().unwrap(), head);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(
+            cl.iter().all(|(c, _)| c.idle() && c.seq == room.head()),
+            "every client idle and at the head"
+        );
+        let mut want = base.clone();
+        for p in room.steps_after(0) {
+            apply_group(&mut want, &decode(p.get().as_bytes()).unwrap());
+        }
+        let txt = |d: &Document| {
+            d.body
+                .iter()
+                .filter_map(|b| b.as_para().map(|p| p.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        for (i, (c, local)) in cl.iter().enumerate() {
+            assert!(
+                c.confirmed == want,
+                "client {i} confirmed at {}: {:?} vs log {:?} ({} groups logged, stats {:?})",
+                c.seq,
+                txt(&c.confirmed),
+                txt(&want),
+                room.head(),
+                c.stats
+            );
+            assert!(*local == want, "client {i} editor: {:?}", txt(local));
+        }
+        assert_eq!(room.head(), groups, "every keystroke in the log once");
+        // alone, a client's batches on one base are taken whole (the old base == head rule rejected all but the first of each)
+        assert!(solo_batch > 1, "the solo part sent batches");
+        assert_eq!(
+            solo_rejects,
+            Some(0),
+            "rejects while one client typed alone"
+        );
+        assert!(rejects > 0, "the concurrent part had real conflicts");
+        room.retire(9);
     }
 
     #[test]

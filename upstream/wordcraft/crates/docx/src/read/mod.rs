@@ -619,8 +619,7 @@ impl Reader<'_> {
         if let Some(i) = self.revs.get(&key) {
             return *i;
         }
-        let i = self.doc.revisions.len() as u32;
-        self.doc.revisions.push(Revision { kind, author, date, move_name });
+        let i = self.doc.revisions.push(Revision { kind, author, date, move_name });
         self.revs.insert(key, i);
         i
     }

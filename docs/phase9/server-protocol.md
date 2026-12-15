@@ -4,8 +4,8 @@ What the web client (WP6) talks to. Code: `services/docserver/src/coedit/` (`roo
 `mod.rs` the callbacks and closing, `headless.rs` the engine subprocess). Plan: `PLAN.md` 6.1-6.5, 10. Tests:
 `services/docserver/tests/coedit.rs` and the unit tests in `room.rs`.
 
-The server never looks inside a step: `steps` is the engine layer's payload (`steps.md`, stream A), any JSON value, stored and relayed
-byte for byte. The server only orders, stamps, stores and relays.
+The server stores and relays `steps`, the engine layer's payload (`steps.md`, stream A), byte for byte; its default step check
+(`DocsPolicy`) decodes it with `docs_coedit` (model and codec only, no engine) to refuse a group no replica could read. The server only orders, stamps, stores and relays.
 
 ## Opening
 
@@ -13,8 +13,9 @@ byte for byte. The server only orders, stamps, stores and relays.
    `coedit_types`) and the switch is on.
 2. `GET /ds/session/{sid}/document` as today. Two additions: the header **`X-Coedit-Seq`** is the log position the returned bytes
    already contain. When the key has a live room the bytes are the room's snapshot and the header says which seq it holds (so a second
-   user never gets a private copy from the host, and a reload starts from the newest saved state). Without a room the header is `0`
-   for the provider's own bytes (`versions == 1`) and absent otherwise.
+   user never gets a private copy from the host): the room's file at seq 0 (`X-Coedit-Snapshot: file`), else the keeper's newest model
+   snapshot (`X-Coedit-Snapshot: model`, `application/json`, `docs_coedit::from_snapshot`; steps.md 4). Without a room the header is
+   `0` for the provider's own bytes (`versions == 1`) and absent otherwise.
 3. Connect, send `hello` with that seq, apply `welcome.records` (everything after it), then go live.
 
 ## Transport
@@ -37,14 +38,17 @@ passes). The session token is **not** in the URL: the first text frame is
 | `t` | Fields | Meaning |
 |---|---|---|
 | `hello` | `token` (WebSocket only), `seq` | join with the document at log position `seq` |
-| `steps` | `base`, `cseq`, `steps` | one user action's steps, based on log position `base`; `cseq` counts the sender's groups from 1 |
+| `steps` | `base`, `cseq`, `prev`, `steps` | one user action's steps, based on log position `base`; `cseq` counts the sender's groups from 1; `prev` = the sender's last group that must already be in the log (0 = none; absent = not checked) |
 | `presence` | `data` | caret and selection, any JSON; at most about 20 a second (the rest are dropped), relayed, never logged |
 | `renew` | `token` | a fresh session token |
 | `bye` | | leave (the session stays open; the close request ends it) |
 
-`steps` is taken only when `base` equals the head (the sequencer rule). If not, the server answers `reject` with the head; the
-records you lack have been or are being sent: apply them, rebase your unsent groups, send again. A resend of an already taken `cseq` is
-answered with its `ack` (no duplicate in the log). Send groups one at a time and wait for their `ack` or `reject`.
+`steps` is taken when every record after `base` is the sender's own and `prev` is the sender's last group in the log (steps.md 3,
+the same rule as `docs_coedit::sequencer`): a client may send a batch of groups on one base. A stale one is answered `reject` with
+the head, **after** the records up to that head have reached the sender (the server holds the reject until the log's sync relayed
+them): apply them, rebase your unsent groups, send again. A group whose `prev` is not the sender's last is refused `out_of_order`.
+A resend of an already taken `cseq` is answered with its `ack` (no duplicate in the log). The default step check (`DocsPolicy`) refuses
+a payload no replica can read (`bad_steps`) and a passthrough `mediaSet` (`passthrough`).
 
 ## Server to client
 
@@ -71,8 +75,12 @@ them by `(client, cseq)` and treat them as acknowledged.
 
 All tagged with the seq the sent bytes contain, as `?seq=N`:
 - Only an **editing member of the room** may send a copy. A viewer, a later joiner of a protected document, and an edit session that never opened the live channel while a room exists get 403 or 409, and every copy must name its seq (a missing `?seq=` is 409). The seq of an autosave must be on disk already.
-- **Autosave** `POST /ds/session/{sid}/autosave?seq=N`: only the **keeper** sends it (about every 30 s while there is activity). A seq
-  past the room's snapshot becomes the new snapshot (`"snapshot": true` in the answer, `snapshot` message to everyone).
+- **Snapshot** `POST /ds/session/{sid}/snapshot?seq=N`: only the **keeper** sends it (about every 30 s while there is activity), the
+  room's model at `N` (`docs_coedit::snapshot`, at most 4 times the document cap). A seq past the room's snapshot becomes the new
+  snapshot (`"snapshot": true` in the answer, `snapshot` message to everyone); a body that is not a model snapshot is 400
+  `bad_snapshot`. **A .docx never becomes the room's snapshot** (review C1: a .docx round trip renumbers tracked-change revisions).
+- **Autosave** `POST /ds/session/{sid}/autosave?seq=N`: the recovery copy (a .docx), as outside a room; it no longer moves the room's
+  snapshot (`"snapshot": false`).
 - **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: taken only when `N` equals the head, else **409 `catch_up`**: apply the
   tail and send again. Callback status 6 with `users` = you and `actions` `[{type:2}]`.
 - **Close** `POST /ds/session/{sid}/close?seq=N` with the final copy as the body (as today): used as the room's final file when `N` is
@@ -84,13 +92,14 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
 ## Limits and refusals (config keys, `packaging/docserver/README.md`)
 
 `coedit_max_users` per room, `coedit_max_step_kb` per message, `coedit_max_msgs_per_s` per member, `coedit_max_log_mb` per room (the log since the last snapshot; one editor may use a quarter; a snapshot moves the older frames to `steps.archive` and the live log shrinks), `coedit_fsync_ms` and 64 records per
-sync. A view session receives records and presence and sends none. A comment or review session is refused steps until the engine layer
-supplies its `StepPolicy` (`coedit::room::StepPolicy`, `Coedit::set_policy`): the server cannot read step kinds. The protection rule
+sync. A view session receives records and presence and sends none. A comment or review session is refused steps (`read_only`) until WP8 extends
+`DocsPolicy` (`coedit::DocsPolicy`, which already reads the step kinds) with the comment and review rules. The protection rule
 (PLAN 10.3) is by the document: `w:documentProtection` with enforcement on makes the first editor the only one who may type.
 
 ## Open ends for stream A / WP6
 
 - `docs-cli coedit-apply <base> <steps.jsonl> -o <out>` (one `steps` payload per line, log order) is the command the server runs; if
   steps.md fixes another shape, change `headless.rs` only.
-- Server stamping of comment and revision `author` and `date` (PLAN 10.2) needs a `StepPolicy` that can read the payload.
+- Server stamping of comment and revision `author` and `date` (PLAN 10.2): `DocsPolicy` reads the payload now (`docs_coedit::decode`);
+  the stamping itself is WP8.
 - The keeper's autosave timer, the seq bookkeeping, rebase and the presence throttle (10 Hz) are the client's.

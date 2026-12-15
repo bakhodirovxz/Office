@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use wordcraft_doc::props::{CellProps, CharProps, ParaProps, PropChange, RowProps, TableProps};
 use wordcraft_doc::section::SectionProps;
 use wordcraft_doc::table::{Cell, Row, Table};
-use wordcraft_doc::{Block, Blocks, Document, Paragraph, Revision, RevisionKind};
+use wordcraft_doc::{Block, Blocks, Document, Paragraph, Revision, RevisionKind, Revisions};
 
 use crate::Session;
 
@@ -34,8 +34,8 @@ const MAX_DEPTH: usize = 16;
 struct Recorder<'a> {
     author: String,
     date: String,
-    before: &'a [Revision],
-    revisions: &'a mut Vec<Revision>,
+    before: &'a Revisions,
+    revisions: &'a mut Revisions,
     rid: Option<u32>,
 }
 
@@ -45,12 +45,11 @@ impl Recorder<'_> {
         if let Some(r) = self.rid {
             return r;
         }
-        let found = self.revisions.iter().rposition(|r| r.kind == RevisionKind::Format && r.author == self.author && r.date == self.date);
+        let found = self.revisions.ids().rev().find(|(_, r)| r.kind == RevisionKind::Format && r.author == self.author && r.date == self.date);
         let r = match found {
-            Some(i) => i as u32,
+            Some((i, _)) => i,
             None => {
-                self.revisions.push(Revision { kind: RevisionKind::Format, author: self.author.clone(), date: self.date.clone(), move_name: None });
-                self.revisions.len().saturating_sub(1) as u32
+                self.revisions.push(Revision { kind: RevisionKind::Format, author: self.author.clone(), date: self.date.clone(), move_name: None })
             }
         };
         self.rid = Some(r);
@@ -184,8 +183,9 @@ pub(crate) fn record(s: &mut Session, id: &str, before: &Document) {
 
 /// Compare Documents: record how paragraph `new` (the revised version, same text) is formatted
 /// differently from `old` as tracked formatting changes by `author`.
-pub(crate) fn compare_formatting(old: &Paragraph, new: &mut Paragraph, revisions: &mut Vec<Revision>, author: &str, date: &str) {
-    let mut r = Recorder { author: author.to_string(), date: date.to_string(), before: &[], revisions, rid: None };
+pub(crate) fn compare_formatting(old: &Paragraph, new: &mut Paragraph, revisions: &mut Revisions, author: &str, date: &str) {
+    let none = Revisions::new();
+    let mut r = Recorder { author: author.to_string(), date: date.to_string(), before: &none, revisions, rid: None };
     r.para(old, new);
 }
 

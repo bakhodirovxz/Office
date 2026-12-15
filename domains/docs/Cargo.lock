@@ -1221,6 +1221,7 @@ dependencies = [
 name = "docs-cli"
 version = "0.1.0"
 dependencies = [
+ "docs-coedit",
  "docs-office",
  "docs-translit",
  "serde_json",
@@ -1230,6 +1231,19 @@ dependencies = [
  "wordcraft-mcp",
  "wordcraft-render",
  "wordcraft-zotero",
+]
+
+[[package]]
+name = "docs-coedit"
+version = "0.1.0"
+dependencies = [
+ "seq-diff",
+ "serde",
+ "serde_json",
+ "wordcraft-doc",
+ "wordcraft-docx",
+ "wordcraft-engine",
+ "zip",
 ]
 
 [[package]]

@@ -1,0 +1,35 @@
+# Phase 9 WP2/WP3: the Docs co-editing step layer (docs/phase9/PLAN.md sections 5.1-5.5, docs/phase9/steps.md): steps and their
+# codec, capture by model diff, deterministic apply, rebase, selective undo, the client state machine, the reference sequencer,
+# the Session seam (wordcraft/0170) and `docs-cli coedit-apply`.
+# Owner P9-O13 = (a): never a dependency of docs-web; only docs-cli (domain.toml [cli] extensions) and WP6's co-edit module link it.
+[package]
+name = "docs-coedit"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+description = "Docs co-editing: steps, capture, apply, rebase, selective undo, room client"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["engine"]
+# the Session seam (room.rs) and the headless apply (cli.rs)
+engine = ["dep:wordcraft-engine"]
+
+[dependencies]
+wordcraft-doc = { path = "../../../../upstream/wordcraft/crates/doc", features = ["coedit"] }
+wordcraft-engine = { path = "../../../../upstream/wordcraft/crates/engine", optional = true, features = ["coedit"] }
+seq-diff = { path = "../../../../crates/seq-diff" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+wordcraft-docx = { path = "../../../../upstream/wordcraft/crates/docx" }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[[test]]
+name = "fuzz"
+harness = false
