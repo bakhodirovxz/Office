@@ -13,6 +13,7 @@ use crate::plan::{self, Expand, Options, PlanError, Step, Target, ToolId};
 use crate::report::{self, SCHEMA};
 pub use crate::report::{FileReport, Warning};
 use crate::scan;
+use serde_json::json;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
@@ -317,6 +318,110 @@ fn letters_missing(pdf: usize, docx: usize) -> Option<usize> {
     (missing >= MIN_MISSING_LETTERS && missing * 100 > pdf * MAX_MISSING_PERCENT).then_some(missing)
 }
 
+/// The native export wrote the Word-made table of `p2d_widths` as paragraphs and kept every letter, so the letter count said
+/// nothing; a positioned page (text over a stamp) has no tables at all. A page of the PDF that is laid out as a grid (at least
+/// `GRID_ROWS` rows with `GRID_COLS` columns side by side, each column a left edge shared by `GRID_ROWS` cell-sized blocks, the
+/// engine's own rule for a table) must come back with a `w:tbl`: the grids of the first `GRID_PAGES` pages are counted against
+/// the docx's tables.
+const GRID_PAGES: u32 = 20;
+const GRID_ROWS: usize = 3;
+const GRID_COLS: usize = 2;
+const GRID_EDGE_TOL: f64 = 4.0;
+/// A block taller than this many times its font size is body text, not a cell.
+const CELL_LINES: f64 = 5.0;
+
+/// Pages (each a list of block boxes `[x0, top, x1, bottom]`, y down) laid out as a grid.
+fn grid_pages(pages: &[Vec<[f64; 4]>]) -> usize {
+    let same_line = |a: &[f64; 4], b: &[f64; 4]| {
+        a[3].min(b[3]) - a[1].max(b[1]) > 0.5 * (a[3] - a[1]).min(b[3] - b[1])
+    };
+    pages
+        .iter()
+        .filter(|blocks| {
+            // columns: left edges within the tolerance, kept when GRID_ROWS blocks share them
+            let mut xs: Vec<f64> = blocks.iter().map(|b| b[0]).collect();
+            xs.sort_by(f64::total_cmp);
+            let mut edges: Vec<(f64, usize)> = vec![];
+            for x in xs {
+                match edges.last_mut() {
+                    Some((e, n)) if x - *e <= GRID_EDGE_TOL => {
+                        *e = (*e * *n as f64 + x) / (*n + 1) as f64;
+                        *n += 1;
+                    }
+                    _ => edges.push((x, 1)),
+                }
+            }
+            edges.retain(|(_, n)| *n >= GRID_ROWS);
+            let column = |b: &[f64; 4]| {
+                edges
+                    .iter()
+                    .position(|(e, _)| (e - b[0]).abs() <= GRID_EDGE_TOL)
+            };
+            // rows: blocks on one line, top to bottom (the first block of a row anchors it, as a tall cell may)
+            let mut sorted: Vec<&[f64; 4]> = blocks.iter().collect();
+            sorted.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            let mut rows: Vec<Vec<&[f64; 4]>> = vec![];
+            for b in sorted {
+                match rows.last_mut() {
+                    Some(r) if same_line(r[0], b) => r.push(b),
+                    _ => rows.push(vec![b]),
+                }
+            }
+            rows.iter()
+                .filter(|r| {
+                    let mut cols: Vec<usize> = r.iter().filter_map(|b| column(b)).collect();
+                    cols.sort_unstable();
+                    cols.dedup();
+                    cols.len() >= GRID_COLS
+                })
+                .count()
+                >= GRID_ROWS
+        })
+        .count()
+}
+
+/// The cell-sized block boxes per page out of the stream of JSON objects `pdf-cli run` prints for `text_paragraphs` steps.
+fn paragraph_boxes(out: &[u8]) -> Vec<Vec<[f64; 4]>> {
+    serde_json::Deserializer::from_slice(out)
+        .into_iter::<serde_json::Value>()
+        .map_while(Result::ok)
+        .filter_map(|v| {
+            let ps = v.get("paragraphs")?.as_array()?;
+            Some(
+                ps.iter()
+                    .filter_map(|p| {
+                        let r = p.get("rect")?.as_array()?;
+                        let n = |i: usize| r.get(i).and_then(serde_json::Value::as_f64);
+                        let b = [n(0)?, n(1)?, n(2)?, n(3)?];
+                        let size = p.get("size").and_then(serde_json::Value::as_f64)?;
+                        (b[3] - b[1] <= CELL_LINES * size).then_some(b)
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// Tables in the docx's body: `<w:tbl>`, not `<w:tblPr>` or `<w:tblGrid>`. `None` when the file cannot be read.
+fn docx_tables(path: &Path) -> Option<usize> {
+    let parts = docx_parts(path, |n| n == "word/document.xml")?;
+    Some(
+        parts
+            .iter()
+            .map(|x| {
+                x.match_indices("<w:tbl")
+                    .filter(|(i, _)| matches!(x.as_bytes().get(i + 6), Some(b'>' | b' ' | b'/')))
+                    .count()
+            })
+            .sum(),
+    )
+}
+
+/// Grids of the PDF that came back with no table of their own: `Some(missing)` when the docx has fewer tables than the PDF has grids.
+fn tables_missing(grids: usize, docx: usize) -> Option<usize> {
+    grids.checked_sub(docx).filter(|m| *m > 0)
+}
+
 /// The `PdfTextGuard` step: compare the PDF text layer with the docx the native engine wrote. Short by more than the threshold: redo
 /// the job with the sidecar when it is configured and answers (`pdf_docx_fallback`), else keep the native file (`pdf_text_missing`).
 fn guard_pdf_text(
@@ -361,24 +466,43 @@ fn guard_pdf_text(
     let Some(have) = docx_letters(&docx) else {
         return Ok(());
     };
-    let Some(missing) = letters_missing(pdf_letters, have) else {
+    let missing = letters_missing(pdf_letters, have);
+    // the grids of the PDF against the tables of the docx: the letters are all there when a table is written as paragraphs
+    let grids = pdf_grids(cfg, ctl, job, g, input_mb, pages);
+    let lost_tables = docx_tables(&docx).and_then(|t| tables_missing(grids, t));
+    if missing.is_none() && lost_tables.is_none() {
         return Ok(());
-    };
-    let warn_missing = |p: &mut Progress, missing: usize| {
-        p.warnings.push(Warning {
-            code: "pdf_text_missing".into(),
-            count: missing as u32,
-            text: report::text_with(
-                "pdf_text_missing",
-                &[
-                    ("missing", &missing.to_string()),
-                    ("total", &pdf_letters.to_string()),
-                ],
-            ),
-        })
+    }
+    let warn_lost = |p: &mut Progress, missing: Option<usize>, tables: Option<usize>| {
+        if let Some(missing) = missing {
+            p.warnings.push(Warning {
+                code: "pdf_text_missing".into(),
+                count: missing as u32,
+                text: report::text_with(
+                    "pdf_text_missing",
+                    &[
+                        ("missing", &missing.to_string()),
+                        ("total", &pdf_letters.to_string()),
+                    ],
+                ),
+            })
+        }
+        if let Some(missing) = tables {
+            p.warnings.push(Warning {
+                code: "pdf_table_missing".into(),
+                count: missing as u32,
+                text: report::text_with(
+                    "pdf_table_missing",
+                    &[
+                        ("missing", &missing.to_string()),
+                        ("total", &grids.to_string()),
+                    ],
+                ),
+            })
+        }
     };
     if cfg.pdf2docx_url.is_none() || !cfg.pdf_fallback || p.xdfu {
-        warn_missing(p, missing);
+        warn_lost(p, missing, lost_tables);
         return Ok(());
     }
     let native = job.join("mid/native.docx");
@@ -390,9 +514,11 @@ fn guard_pdf_text(
         Ok(rep) => {
             p.sidecar(rep);
             p.warn("pdf_docx_fallback", 1);
-            if let Some(m) = docx_letters(&docx).and_then(|h| letters_missing(pdf_letters, h)) {
-                warn_missing(p, m);
-            }
+            warn_lost(
+                p,
+                docx_letters(&docx).and_then(|h| letters_missing(pdf_letters, h)),
+                docx_tables(&docx).and_then(|t| tables_missing(grids, t)),
+            );
         }
         Err(_) => {
             ctl.check()?;
@@ -401,10 +527,53 @@ fn guard_pdf_text(
                 exit: Exit::ToolError,
                 msg: format!("cannot restore the native docx: {e}"),
             })?;
-            warn_missing(p, missing);
+            warn_lost(p, missing, lost_tables);
         }
     }
     Ok(())
+}
+
+/// How many of the PDF's first pages are laid out as a grid (`pdf-cli run` with one `text_paragraphs` step per page). Best effort:
+/// a probe that cannot run or read counts none, and the letters check stands alone.
+fn pdf_grids(
+    cfg: &Config,
+    ctl: &Ctl,
+    job: &Path,
+    g: &plan::PdfTextGuard,
+    input_mb: f64,
+    pages: u32,
+) -> usize {
+    let n = pages.clamp(1, GRID_PAGES);
+    let mut script = vec![json!({"tool": "doc_open", "args": {"path": g.pdf}})];
+    script.extend(
+        (1..=n).map(|page| json!({"tool": "text_paragraphs", "args": {"doc": 1, "page": page}})),
+    );
+    let (src, sink) = (job.join("mid/pdf-grid.json"), job.join("mid/pdf-grid.out"));
+    if fs::write(&src, json!(script).to_string()).is_err() {
+        return 0;
+    }
+    let mut probe = vec![];
+    let argv = [
+        "run".into(),
+        "--script".into(),
+        "mid/pdf-grid.json".into(),
+        "--root".into(),
+        ".".into(),
+    ];
+    match run_tool(
+        cfg,
+        ctl,
+        ToolId::Pdf,
+        &argv,
+        job,
+        Some(&sink),
+        input_mb,
+        pages,
+        &mut probe,
+    ) {
+        Ok(_) => fs::read(&sink).map_or(0, |b| grid_pages(&paragraph_boxes(&b))),
+        Err(_) => 0,
+    }
 }
 
 /// The regular files of `out/`. A symlink, a directory or anything else is reported by name.
@@ -1434,5 +1603,95 @@ mod tests {
         for p in [yes, preserved, no] {
             let _ = fs::remove_file(p);
         }
+    }
+
+    /// Most `[x0, top, x1, bottom]` boxes of `p2d_widths` page 1 (a 5-column table: the first column's cells are tall, text
+    /// wrapped under the next column), as `text_paragraphs` reports them.
+    const WIDTHS: [[f64; 4]; 28] = [
+        [90.62, 93.73, 105.74, 203.61],
+        [114.62, 93.73, 214.85, 120.81],
+        [334.75, 93.73, 423.43, 107.01],
+        [444.7, 93.73, 488.75, 134.61],
+        [90.62, 204.61, 103.06, 328.32],
+        [114.62, 204.61, 168.64, 245.49],
+        [184.7, 204.61, 273.41, 217.89],
+        [334.75, 204.61, 462.7, 217.89],
+        [444.7, 218.41, 491.38, 245.49],
+        [90.62, 329.32, 103.48, 466.82],
+        [114.62, 329.32, 162.39, 370.2],
+        [184.7, 329.32, 279.05, 342.6],
+        [334.75, 329.32, 436.62, 356.4],
+        [334.75, 356.92, 360.43, 370.2],
+        [444.7, 329.32, 493.17, 370.2],
+        [90.62, 467.82, 105.29, 577.7],
+        [114.62, 467.82, 166.81, 508.7],
+        [184.7, 467.82, 276.65, 481.1],
+        [444.7, 467.82, 490.06, 508.7],
+        [90.62, 578.7, 103.04, 702.41],
+        [114.62, 578.7, 161.3, 619.58],
+        [184.7, 578.7, 276.89, 591.98],
+        [334.75, 578.7, 462.7, 591.98],
+        [444.7, 592.5, 492.47, 619.58],
+        [90.62, 703.41, 103.04, 771.89],
+        [114.62, 703.41, 163.09, 744.29],
+        [184.7, 703.41, 284.93, 716.69],
+        [334.75, 703.41, 423.43, 716.69],
+    ];
+
+    #[test]
+    fn a_wrapped_table_and_a_numbered_list_are_grids_and_prose_is_not() {
+        assert_eq!(grid_pages(&[WIDTHS.to_vec()]), 1);
+        // paragraphs, a heading and an indented list: one or two left edges, one block to a line
+        let prose: Vec<[f64; 4]> = (0..30)
+            .map(|i| {
+                let top = 60.0 + 20.0 * f64::from(i);
+                [
+                    if i % 5 == 3 { 100.0 } else { 72.0 },
+                    top,
+                    520.0,
+                    top + 14.0,
+                ]
+            })
+            .collect();
+        assert_eq!(grid_pages(&[prose.clone(), vec![], WIDTHS.to_vec()]), 1);
+        // a numbered list in two columns (number, text): the engine makes it a table from three rows, and so does the probe
+        let list = |n: u32| -> Vec<[f64; 4]> {
+            (0..n)
+                .flat_map(|i| {
+                    let top = 94.0 + 14.0 * f64::from(i);
+                    [
+                        [91.0, top, 100.0, top + 13.0],
+                        [121.0, top, 220.0, top + 13.0],
+                    ]
+                })
+                .collect()
+        };
+        assert_eq!(grid_pages(&[list(11), list(2)]), 1);
+        assert_eq!(grid_pages(&[prose]), 0);
+    }
+
+    #[test]
+    fn the_paragraph_boxes_come_out_of_the_cli_stream() {
+        let out = br#"{"doc": 1, "pages": 2}
+{"count": 3, "page": 1, "paragraphs": [{"rect": [1.0, 2.0, 3.0, 14.0], "size": 12.0, "text": "a"}, {"text": "no rect"}, {"rect": [1.0, 20.0, 3.0, 220.0], "size": 12.0, "text": "a column of body text"}]}
+{"count": 0, "page": 2, "paragraphs": []}"#;
+        assert_eq!(
+            paragraph_boxes(out),
+            vec![vec![[1.0, 2.0, 3.0, 14.0]], vec![]]
+        );
+        assert!(paragraph_boxes(b"not json").is_empty());
+    }
+
+    #[test]
+    fn tables_are_counted_against_grids() {
+        let d = docx(
+            "tbl",
+            "<w:body><w:tbl><w:tblPr/><w:tblGrid/><w:tr/></w:tbl><w:p/><w:tbl ><w:tr/></w:tbl></w:body>",
+        );
+        assert_eq!(docx_tables(&d), Some(2));
+        assert_eq!(tables_missing(1, 0), Some(1));
+        assert_eq!(tables_missing(2, 2), None);
+        assert_eq!(tables_missing(0, 0), None);
+        let _ = fs::remove_file(d);
     }
 }

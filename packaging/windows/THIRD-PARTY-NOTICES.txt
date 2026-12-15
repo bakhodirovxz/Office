@@ -3828,7 +3828,7 @@ DEALINGS IN THE SOFTWARE.
 ==============================================================================
 
 Licence: MIT
-Used by: crypto-bigint 0.7.6, ripemd 0.2.0, sec1 0.8.1, spki 0.8.0
+Used by: crypto-bigint 0.7.12, ripemd 0.2.0, sec1 0.8.1, spki 0.8.0
 
 Copyright (c) 2021-2026 The RustCrypto Project Developers
 
@@ -3934,7 +3934,7 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 ==============================================================================
 
 Licence: MIT
-Used by: ctutils 0.4.4, ctutils 0.4.5
+Used by: ctutils 0.4.4, ctutils 0.4.9
 
 Copyright (c) 2025-2026 The RustCrypto Project Developers
 
@@ -4247,7 +4247,7 @@ DEALINGS IN THE SOFTWARE.
 ==============================================================================
 
 Licence: MIT
-Used by: ecdsa 0.17.0, ed25519 3.0.0, rfc6979 0.6.0, signature 3.0.0
+Used by: ecdsa 0.17.1, ed25519 3.0.0, rfc6979 0.6.0, signature 3.0.0
 
 Copyright (c) 2018-2026 RustCrypto Developers
 
@@ -4340,7 +4340,7 @@ DEALINGS IN THE SOFTWARE.
 ==============================================================================
 
 Licence: MIT
-Used by: elliptic-curve 0.14.1, p256 0.14.0, p521 0.14.0
+Used by: elliptic-curve 0.14.3, p256 0.14.0, p521 0.14.1
 
 Copyright (c) 2020-2026 RustCrypto Developers
 

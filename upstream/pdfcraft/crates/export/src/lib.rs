@@ -328,9 +328,14 @@ pub(crate) fn tables(blocks: &[Block]) -> (Vec<Table>, Vec<bool>) {
             // A block that continues another adds no column of its own, and the cells of a table row
             // sit side by side: blocks that overlap are a paragraph's lines, not cells (#2806).
             let cells: Vec<(usize, usize)> = row.iter().copied().filter(|(_, bi)| !cont.get(*bi).copied().unwrap_or(false)).collect();
-            let mut spans: Vec<[f64; 2]> = cells.iter().filter_map(|(_, bi)| blocks.get(*bi)).map(|b| [b.rect[0], b.rect[2]]).collect();
-            spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            let apart = spans.windows(2).all(|w| w[1][0] >= w[0][1] - COL_TOL);
+            let mut spans: Vec<&Block> = cells.iter().filter_map(|(_, bi)| blocks.get(*bi)).collect();
+            spans.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+            // Only blocks on the same line can be one line of running text: a wrapped cell may run under its neighbour's edge.
+            let apart = spans.windows(2).all(|w| {
+                let (a, b) = (w[0], w[1]);
+                b.rect[0] >= a.rect[2] - COL_TOL
+                    || a.rect[3].min(b.rect[3]) - a.rect[1].max(b.rect[1]) <= 0.5 * (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1])
+            });
             let mut cs: Vec<usize> = cells.iter().map(|(c, _)| *c).collect();
             cs.sort_unstable();
             cs.dedup();
@@ -1489,5 +1494,53 @@ mod tests {
         let zip = docx(&[p], "T");
         let rels = part(&zip, "word/_rels/document.xml.rels");
         assert_eq!(rels.matches("relationships/image\"").count(), MAX_MEDIA);
+    }
+
+    /// A Word-made 5-column table whose cells wrap: the text of one cell runs under the next
+    /// cell's left edge (the first column is 24 pt wide, so its rows are 8 lines tall and are
+    /// not cells; `2.4 ... 2.5` is one block over the column to its right). Those blocks sit on
+    /// different lines, so they are not one line of running text and the rows stay a table.
+    #[test]
+    fn cells_that_wrap_under_the_next_column_stay_a_table() {
+        let rects: [(f64, f64, f64, f64, f64); 29] = [
+            (90.62, 638.28, 105.74, 748.16, 12.00),
+            (114.62, 721.08, 214.85, 748.16, 12.00),
+            (334.75, 734.88, 423.43, 748.16, 12.00),
+            (444.70, 707.28, 488.75, 748.16, 12.00),
+            (90.62, 513.57, 103.06, 637.28, 12.00),
+            (114.62, 596.40, 168.64, 637.28, 12.00),
+            (184.70, 624.00, 273.41, 637.28, 12.00),
+            (334.75, 624.00, 462.70, 637.28, 12.00),
+            (444.70, 596.40, 491.38, 623.48, 12.00),
+            (90.62, 375.07, 103.48, 512.57, 12.00),
+            (114.62, 471.69, 162.39, 512.57, 12.00),
+            (184.70, 499.29, 279.05, 512.57, 12.00),
+            (334.75, 485.49, 436.62, 512.57, 12.00),
+            (334.75, 471.69, 360.43, 484.97, 12.00),
+            (444.70, 471.69, 493.17, 512.57, 12.00),
+            (90.62, 264.19, 105.29, 374.07, 12.00),
+            (114.62, 333.19, 166.81, 374.07, 12.00),
+            (184.70, 360.79, 276.65, 374.07, 12.00),
+            (444.70, 333.19, 490.06, 374.07, 12.00),
+            (90.62, 139.48, 103.04, 263.19, 12.00),
+            (114.62, 222.31, 161.30, 263.19, 12.00),
+            (184.70, 249.91, 276.89, 263.19, 12.00),
+            (334.75, 249.91, 462.70, 263.19, 12.00),
+            (444.70, 222.31, 492.47, 249.39, 12.00),
+            (90.62, 70.00, 103.04, 138.48, 12.00),
+            (114.62, 97.60, 163.09, 138.48, 12.00),
+            (184.70, 125.20, 284.93, 138.48, 12.00),
+            (334.75, 125.20, 423.43, 138.48, 12.00),
+            (444.70, 97.60, 488.75, 138.48, 12.00),
+        ];
+        let blocks: Vec<Block> = rects
+            .iter()
+            .enumerate()
+            .map(|(i, r)| Block { text: format!("cell{i}"), rect: [r.0, r.1, r.2, r.3], size: r.4, ..Default::default() })
+            .collect();
+        let (t, consumed) = tables(&blocks);
+        assert_eq!(t.len(), 1, "the grid was dropped to paragraphs");
+        assert!(t[0].rows.len() >= 5 && t[0].cols.len() >= 4, "{} rows, {} columns", t[0].rows.len(), t[0].cols.len());
+        assert!(consumed.iter().filter(|c| **c).count() >= 20);
     }
 }
