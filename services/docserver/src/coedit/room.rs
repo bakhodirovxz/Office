@@ -198,6 +198,10 @@ struct Meta {
     /// the snapshot is a model snapshot (`docs_coedit::snapshot`, steps.md 4), not the provider's file
     #[serde(default)]
     snap_model: bool,
+    /// the newest save (forcesave) of an editor of the room: (the seq its file holds, the session, its version number); a candidate for
+    /// the room's final file (review M1)
+    #[serde(default)]
+    saved: Option<(u64, String, u64)>,
 }
 
 struct State {
@@ -532,6 +536,22 @@ impl Room {
     }
     pub fn file_type(&self) -> String {
         self.st().meta.file_type.clone()
+    }
+    /// A save of the room's document holding `seq` was stored as version `n` of session `sid` (kept when it is the newest).
+    pub fn set_saved(&self, seq: u64, sid: &str, n: u64) {
+        let m = {
+            let mut s = self.st();
+            if s.meta.saved.as_ref().is_some_and(|x| x.0 > seq) {
+                return;
+            }
+            s.meta.saved = Some((seq, sid.to_string(), n));
+            self.meta_bytes(&mut s)
+        };
+        self.write_meta(m);
+    }
+    /// The newest save: (seq, session, version).
+    pub fn saved(&self) -> Option<(u64, String, u64)> {
+        self.st().meta.saved.clone()
     }
     /// The seq of the newest record (synced or not).
     pub fn head(&self) -> u64 {

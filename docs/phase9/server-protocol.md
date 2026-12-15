@@ -86,8 +86,17 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
   (`original.bin`), never a model snapshot.
 - **Autosave** `POST /ds/session/{sid}/autosave?seq=N`: the recovery copy (a .docx), as outside a room; it no longer moves the room's
   snapshot (`"snapshot": false`).
-- **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: taken only when `N` equals the head, else **409 `catch_up`**: apply the
-  tail and send again. Callback status 6 with `users` = you and `actions` `[{type:2}]`.
+  The session's recovery copy keeps the seq it names (`autosave.seq`).
+- **The room's final file** (the last editor gone, review M1/M2): the snapshot when it holds the whole log; else, with the engine
+  tool, the snapshot with the log applied (preferred to any client's copy); else the newest by seq of the closing editor's copy, the
+  room's newest save, the closing session's recovery copy and the snapshot when it is a file (`coedit.final_stale` audited when behind).
+- **A close of an editor that is not the last** with a copy (H1): the copy is kept as that session's recovery copy (a version of its
+  own history at the quiet close) and audited (`coedit.close_copy`), never dropped.
+- **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: `N` above the head is **409 `catch_up`**. With the engine tool (`coedit_cli`)
+  the stored file is the server's own (the snapshot with the log applied, at the head), never the client's bytes; without it the
+  client's copy is stored, and since the p9-web review (M6) a copy a little behind the head is taken too (a busy room no longer
+  refuses every save). The room remembers the newest save (`room.json` `saved`: seq, session, version) as a candidate for its final
+  file. Callback status 6 with `users` = you and `actions` `[{type:2}]`.
 - **Close** `POST /ds/session/{sid}/close?seq=N` with the final copy as the body (as today): used as the room's final file when `N` is
   the head. Not the last editor: the server answers `{"status":null,"callback":"ok"|null}` (the status 1 for the disconnect, when it was
   sent) and does nothing else. The last editor: after `coedit_grace_s` the server makes the file (this copy, else the snapshot with the log applied by

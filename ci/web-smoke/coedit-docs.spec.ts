@@ -19,6 +19,8 @@ const TARGET = process.env.OFFICE_TARGET ?? 'E:/office-target/p9-web';
 const DS_BIN = process.env.DS_BIN ?? path.join(TARGET, 'services/debug/hoshiya-serve' + (process.platform === 'win32' ? '.exe' : ''));
 const DIST = process.env.DIST ?? path.join(TARGET, 'dist');
 const DOCX = path.join(ROOT, 'domains/docs/crates/docs-translit/tests/fixtures/word/01-split-runs.docx');
+// a synthetic document whose saved copy is over the keepalive budget (60 KiB): the close goes through /autosave?seq= and a bodiless close
+const LARGE = path.join(__dirname, 'fixtures/coedit-large.docx');
 const CUT_S = Number(process.env.COEDIT_CUT_S ?? 300);
 const SHOTS = process.env.SHOTS ?? path.join(ROOT, 'docs/phase9/evidence/wp6');
 const METRICS = process.env.METRICS ?? path.join(TARGET, 'coedit-metrics.json');
@@ -57,6 +59,7 @@ test.beforeAll(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coedit-spec-'));
   fs.mkdirSync(path.join(dir, 'docs'));
   fs.copyFileSync(DOCX, path.join(dir, 'docs/sample.docx'));
+  fs.copyFileSync(LARGE, path.join(dir, 'docs/large.docx'));
   [dsPort, hostPort, intPort] = [await free(), await free(), await free()];
   DS = `http://127.0.0.1:${dsPort}`;
   HOST = `http://localhost:${hostPort}`;
@@ -95,19 +98,26 @@ test.afterAll(async () => {
 });
 
 type Probe = { room: boolean; seq: number; pending: number; online: boolean; slot: number; text: string; hash: string; comments: number; tables: number;
-  carets: { name: string; line: number[] | null; rects: number }[]; stats: Record<string, number>; lastRun: { id: string; ok: boolean; error: string | null } | null };
+  carets: { name: string; line: number[] | null; rects: number }[]; stats: Record<string, number>; lastRun: { id: string; ok: boolean; error: string | null; n: number } | null;
+  peers: Record<string, unknown>; focus: unknown; sentGroups: number; n: number };
 type Tab = { ctx: BrowserContext; page: Page; ed: Frame; wr: Frame; name: string; problems: string[] };
 
 let roomN = 0;
 const newKey = () => `coedit_${Date.now().toString(36)}_${roomN++}`;
-async function open(key: string, user: string, name: string, mode = 'edit'): Promise<Tab> {
+// the co-edit build's test seams exist only when the page's storage asks for them (docs-coedit-web web.rs)
+async function context() {
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  await ctx.addInitScript(() => { try { localStorage.setItem('wordcraft.coeditTest', '1'); } catch { /* no storage */ } });
+  return ctx;
+}
+async function open(key: string, user: string, name: string, mode = 'edit', doc = 'sample.docx'): Promise<Tab> {
+  const ctx = await context();
   const page = await ctx.newPage();
   const problems: string[] = [];
   page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error' || /Content Security Policy|Refused to/i.test(m.text())) problems.push(m.text()); });
   page.on('response', (r) => { if (r.status() >= 400) console.log(`[${name}] ${r.status()} ${r.request().method()} ${r.url().replace(/\?.*$/, '')}${r.url().includes('seq=') ? ' (seq)' : ''}`); });
-  await page.goto(`${HOST}/host?doc=sample.docx&mode=${mode}&key=${key}&user=${user}&uname=${encodeURIComponent(name)}`);
+  await page.goto(`${HOST}/host?doc=${doc}&mode=${mode}&key=${key}&user=${user}&uname=${encodeURIComponent(name)}`);
   await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 120_000 }).toMatch(/ready|error/);
   expect(`${await page.locator('body').getAttribute('data-state')}|${await page.locator('#detail').textContent()}`).toBe('ready|');
   const ed = page.frames().find((f) => f.url().startsWith(`${DS}/docs-coedit/`))!;
@@ -116,14 +126,21 @@ async function open(key: string, user: string, name: string, mode = 'edit'): Pro
   await expect.poll(async () => (await probe({ ed } as Tab)).room, { timeout: 60_000 }).toBe(true);
   return { ctx, page, ed, wr, name, problems };
 }
+/// a fresh answer: one made by a frame after this call (the seam answers with the last frame's and asks the next one for a new one)
 async function probe(t: Pick<Tab, 'ed'>): Promise<Probe> {
-  await t.ed.evaluate(() => (window as any).__coeditProbe());
-  await new Promise((r) => setTimeout(r, 30));
-  return JSON.parse(await t.ed.evaluate(() => (window as any).__coeditProbe()));
+  const n0 = JSON.parse(await t.ed.evaluate(() => (window as any).__coeditProbe())).n ?? -1;
+  for (let i = 0; i < 200; i++) {
+    const p = JSON.parse(await t.ed.evaluate(() => (window as any).__coeditProbe()));
+    if ((p.n ?? -1) > n0) return p;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error('no fresh probe answer');
 }
+/// a command with parameters; waits for this run's own answer (the run counter), not an earlier one of the same id
 const run = async (t: Tab, id: string, params: object = {}) => {
+  const before = (await probe(t)).lastRun?.n ?? 0;
   await t.ed.evaluate(([i, p]) => (window as any).__coeditRun(i, p), [id, JSON.stringify(params)] as const);
-  await expect.poll(async () => (await probe(t)).lastRun?.id, { timeout: 15_000 }).toBe(id);
+  await expect.poll(async () => (await probe(t)).lastRun?.n ?? 0, { timeout: 15_000 }).toBeGreaterThan(before);
   return (await probe(t)).lastRun!;
 };
 const focus = async (t: Tab) => { await t.ed.locator('canvas').first().click({ position: { x: 600, y: 300 } }); await t.page.waitForTimeout(250); };
@@ -162,6 +179,9 @@ test('two tabs: typing at once, formatting, a table and a comment converge; pres
 
   // presence: each sees the other's caret with the name; the users strip names the other
   await expect.poll(async () => (await probe(a)).carets.map((c) => c.name + (c.line ? ':line' : '')), { timeout: 15_000 }).toEqual(['Bob:line']);
+  // where Alice holds Bob's caret is where Bob's caret is (review M4: not moved twice through his own typing)
+  const bobSlot = String((await probe(b)).slot);
+  await expect.poll(async () => JSON.stringify((await probe(a)).peers[bobSlot]), { timeout: 15_000 }).toBe(JSON.stringify((await probe(b)).focus));
   await expect.poll(async () => (await probe(b)).carets.map((c) => c.name), { timeout: 15_000 }).toEqual(['Alice']);
   await expect(a.wr.locator('#co-strip li')).toHaveText(['Bob']);
   await expect(a.wr.locator('#co-net')).toHaveText('Connected');
@@ -197,6 +217,8 @@ test('two tabs: typing at once, formatting, a table and a comment converge; pres
   await typeIn(b, 'cell', 30);
   p = await converged([a, b]);
   expect([p.tables, p.comments]).toEqual([1, 1]);
+  // Bob's caret in the cell he typed in, as Alice holds it, equals his own
+  await expect.poll(async () => JSON.stringify((await probe(a)).peers[bobSlot]), { timeout: 15_000 }).toBe(JSON.stringify((await probe(b)).focus));
   expect(p.text.toLowerCase()).toContain('cell');
   await a.page.screenshot({ path: path.join(SHOTS, 'after-a-presence.png') });
   await b.page.screenshot({ path: path.join(SHOTS, 'after-b-presence.png') });
@@ -232,7 +254,7 @@ test('IME: remote typing waits while a composition is open and lands after the c
   await focus(a); await run(a, 'caret.docStart');
   const cdp = await a.ctx.newCDPSession(a.page);
   await cdp.send('Input.imeSetComposition', { text: 'кам', selectionStart: 3, selectionEnd: 3 });
-  const held = await probe(a);
+  const held = await probe(a);   // fresh: made after the composition opened
   await focus(b); await run(b, 'caret.docEnd');
   await typeIn(b, ' remote', 30);
   await expect.poll(async () => (await probe(b)).pending, { timeout: 15_000 }).toBe(0);
@@ -278,7 +300,7 @@ test(`three tabs: one is offline for ${CUT_S} s while all type (C14 live); offli
   console.log('C14 live:', JSON.stringify(c14));
   // nothing lost silently: every word Carol typed offline is there, or was told in her notice panel
   const told = await c.wr.locator('#co-notice textarea').evaluateAll((els) => els.map((e) => (e as HTMLTextAreaElement).value).join(' '));
-  expect(lost.filter((w) => !told.includes(w))).toEqual([]);
+  expect(lost.filter((w) => !new RegExp(`\\b${w}\\b`, 'i').test(told))).toEqual([]);
   await expect(c.wr.locator('#co-net')).toHaveText('Connected');
   await c.page.screenshot({ path: path.join(SHOTS, 'reconnected-c.png') });
   await closeAll([a, b, c]);
@@ -338,7 +360,7 @@ test('long poll: a tab whose WebSocket never gets through (a proxy without Upgra
   const key = newKey();
   const a = await open(key, 'ua', 'Alice');
   // the second tab's sockets are closed before any server message, as by a proxy that refuses the upgrade
-  const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  const ctx = await context();
   await ctx.routeWebSocket(/\/live$/, (ws) => ws.close());
   const page = await ctx.newPage();
   await page.goto(`${HOST}/host?doc=sample.docx&mode=edit&key=${key}&user=up&uname=Poll`);
@@ -355,6 +377,35 @@ test('long poll: a tab whose WebSocket never gets through (a proxy without Upgra
   await closeAll([a, p]);
 });
 
+test('closing: an editor that is not the last sends its edits first; the last one, with a copy over 60 KiB, closes through /autosave?seq= and the final file holds its last edit', async () => {
+  const key = newKey();
+  const a = await open(key, 'ua', 'Alice', 'edit', 'large.docx');
+  const b = await open(key, 'ub', 'Bob', 'edit', 'large.docx');
+  // Alice types a burst and closes at once: the wrapper waits for her groups (review H1), so Bob gets every letter
+  await focus(a); await run(a, 'caret.docStart'); await typeIn(a, 'Q', 20);
+  await a.page.keyboard.type('ALICELEAVES ', { delay: 5 });
+  await a.page.evaluate(() => (window as any).__editor.close());
+  await expect.poll(() => a.page.locator('body').getAttribute('data-state'), { timeout: 60_000 }).toBe('closed');
+  await expect.poll(async () => (await probe(b)).text.toLowerCase(), { timeout: 30_000 }).toContain('aliceleaves');
+  // Bob, the last editor, types and closes: his copy is over the keepalive budget, so it goes as /autosave?seq= and the close has no body
+  const reqs: string[] = [];
+  b.page.on('request', (r) => { if (/\/ds\/session\/[^/]+\/(autosave|close)/.test(r.url())) reqs.push(`${r.url().replace(/^.*\/(autosave|close)/, '$1')} ${r.postDataBuffer()?.length ?? 0}`); });
+  await focus(b); await run(b, 'caret.docStart'); await typeIn(b, 'BOBFINALMARK ', 20);
+  await expect.poll(async () => (await probe(b)).pending, { timeout: 30_000 }).toBe(0);
+  const s0 = (await (await fetch(`http://127.0.0.1:${hostPort}/state`)).json()).received.length;
+  await b.page.evaluate(() => (window as any).__editor.close());
+  await expect.poll(() => b.page.locator('body').getAttribute('data-state'), { timeout: 60_000 }).toBe('closed');
+  console.log('close requests (Bob):', JSON.stringify(reqs));
+  expect(reqs.some((r) => /^autosave\?seq=\d+ \d{5,}/.test(r)), 'the copy went as a seq-tagged recovery copy').toBe(true);
+  expect(reqs.some((r) => /^close(\?seq=\d+)? 0$/.test(r)), 'the close itself has no body').toBe(true);
+  await expect.poll(async () => (await (await fetch(`http://127.0.0.1:${hostPort}/state`)).json()).received.slice(s0).map((r: any) => r.status).includes(2), { timeout: 60_000 }).toBe(true);
+  const xml = documentXml(Buffer.from(await (await fetch(`http://127.0.0.1:${hostPort}/download?doc=large.docx`)).arrayBuffer()));
+  expect(xml).toContain('ALICELEAVES');
+  expect(xml).toContain('BOBFINALMARK');
+  record(process.env.DOCS_CLI ? 'closeWithCli' : 'closeWithoutCli', { requests: reqs });
+  await closeAll([a, b]);
+});
+
 test('a view-only member sees the edits live and sends nothing', async () => {
   const key = newKey();
   const a = await open(key, 'ua', 'Alice');
@@ -368,5 +419,7 @@ test('a view-only member sees the edits live and sends nothing', async () => {
   expect(pv.text).not.toContain('nope');
   expect(pv.text).toBe(pa.text);
   expect(pv.text).toContain('live');
+  // nothing went out and nothing was refused: the viewer's typing never reached the wire
+  expect([pv.sentGroups, pv.stats.refused]).toEqual([0, 0]);
   await closeAll([a, v]);
 });

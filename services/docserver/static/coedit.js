@@ -20,8 +20,8 @@
   function make(o) {
     var t = o.t;
     var C = { ws: null, poll: false, cursor: 0, gen: 0, online: false, everOnline: false, slot: 0, edit: false, seq: 0, pending: 0,
-      keeper: false, peers: {}, fails: 0, retry: 0, timer: 0, closed: false, ready: false, q: [], flushT: 0, first: null, lastRx: 0,
-      resyncing: false };
+      keeper: false, peers: {}, fails: 0, retry: 0, timer: 0, closed: false, ready: false, q: [], flushT: 0, first: null, lastAck: 0,
+      resyncing: false, idle: [] };
 
     // ---- the users strip and the connection status (PLAN 7; DOM, our strings, accessible names; a count on a narrow screen)
     // a constructed sheet: the wrapper's CSP (style-src 'self') refuses an inline <style>, not the CSSOM
@@ -80,7 +80,8 @@
       }
       if (!panel) {
         panel = document.createElement('aside');
-        panel.id = 'co-notice'; panel.setAttribute('role', 'alertdialog'); panel.setAttribute('aria-labelledby', 'co-notice-h');
+        // announced, not focused: the user may be typing in the editor (review Low)
+        panel.id = 'co-notice'; panel.setAttribute('role', 'region'); panel.setAttribute('aria-live', 'assertive'); panel.setAttribute('aria-labelledby', 'co-notice-h');
         var h = document.createElement('h2'); h.id = 'co-notice-h'; h.textContent = t('co.notice.title');
         var close = document.createElement('button'); close.type = 'button'; close.className = 'btn ghost'; close.textContent = t('co.notice.close');
         close.onclick = function () { panel.remove(); panel = null; lastItem = null; };
@@ -102,7 +103,6 @@
       item.append(p, area, copy);
       panel.insertBefore(item, panel.lastChild);
       lastItem = { kind: kind, area: area, text: text, at: Date.now() };
-      copy.focus();
     }
 
     // ---- to the editor: in order, all that came since the last turn of the event loop in one message (one `receive` per batch)
@@ -129,9 +129,11 @@
     function server(text) {
       var m;
       try { m = JSON.parse(text); } catch (e) { return; }
-      C.lastRx = Date.now();
+      if (m.t === 'ack' || m.t === 'reject' || m.t === 'refused') C.lastAck = Date.now();
       switch (m.t) {
         case 'welcome':
+          // the session lost its right to edit while it was away (a protected document's owner came back...): reopen it read only
+          var demoted = C.ready && C.edit && !m.edit;
           C.retry = 0; C.fails = 0; C.slot = m.client; C.edit = !!m.edit; C.peers = {};
           (m.peers || []).forEach(function (p) { C.peers[p.client || ('v' + p.user)] = p; });
           if (!m.edit && m.reason === 'protected') o.note(t('co.protected'));
@@ -139,6 +141,7 @@
           setOnline(true);
           drawPeers();
           if (C.first) { var f = C.first; C.first = null; f.ok(m); }
+          if (demoted) setTimeout(resync, 0);
           break;
         case 'refused':
           if (m.cseq == null) return refusedAtJoin(m.reason);
@@ -159,7 +162,11 @@
       }
     }
     function refusedAtJoin(reason) {
-      if (reason === 'resync' || reason === 'bad_seq' || reason === 'not_loaded') return resync();
+      if (reason === 'resync' || reason === 'bad_seq' || reason === 'not_loaded') {
+        // a join in progress (the first open, or a resync's) fails and is tried again by its caller; else a resync starts (review M5)
+        if (C.first) { var g = C.first; C.first = null; g.bad(new Error('resync: ' + reason)); return; }
+        return resync();
+      }
       if (reason === 'unauthorized') return o.renew().then(function () { lost(C.gen, true); }, function () { o.fail(-20, 'the session token was refused'); });
       C.closed = true; drop(); setOnline(false);
       var msg = reason === 'room_full' ? t('co.full') : reason === 'room_closed' ? t('co.closed') : 'co-editing refused (' + reason + ')';
@@ -216,13 +223,17 @@
     }
     function send(text) {
       if (!C.online) return;   // the editor sends its pending groups again after the next welcome
-      if (C.poll) o.api('/steps', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text }).catch(function () { /* the poll notices */ });
+      if (/^\{"t":"steps"/.test(text) && !C.pending) C.lastAck = Date.now();   // a new batch starts the answer clock
+      // a lost POST would leave the batch unanswered for good: reconnect, the editor sends its pending groups again (review M3)
+      var g = C.gen;
+      if (C.poll) o.api('/steps', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text }).catch(function () { lost(g, true); });
       else if (C.ws && C.ws.readyState === 1) C.ws.send(text);
     }
     // the browser says the network went away or came back; a socket that carries an unanswered batch for 20 s is taken as dead
     window.addEventListener('offline', function () { if (!C.closed && C.everOnline) lost(C.gen, true); });
     window.addEventListener('online', function () { if (!C.closed && !C.online) { clearTimeout(C.timer); connect(); } });
-    setInterval(function () { if (C.online && C.pending && Date.now() - C.lastRx > 20000) lost(C.gen, true); }, 5000);
+    // timed from the last answer to a group (ack, reject, refused), not from any message: presence keeps coming on a link that lost a batch
+    setInterval(function () { if (C.online && C.pending && Date.now() - C.lastAck > 20000) lost(C.gen, true); }, 5000);
 
     // ---- the room's document: the base the editor must start from (steps.md 4), its seq and kind
     async function load() {
@@ -242,25 +253,50 @@
       flush();
       drawPeers();
     }
+    // a join refused with `resync` (its tail went to the archive meanwhile) is tried again on a fresh document, a few times (review M5)
+    async function joinRetry() {
+      for (var i = 1; ; i++) {
+        try { return await join(); } catch (e) {
+          if (!/^resync/.test(e.message) || i >= 3 || C.closed) throw e;
+          drop(); setOnline(false);
+          await new Promise(function (r) { setTimeout(r, 500 * i); });
+        }
+      }
+    }
     async function resync() {
       if (C.resyncing || C.closed) return;
       C.resyncing = true;
       o.note(t('co.resync'));
       drop(); setOnline(false);
-      try { await join(); } catch (e) { o.fail(-1, e.message); }
+      try { await joinRetry(); } catch (e) { o.fail(-1, e.message); }
       C.resyncing = false;
+    }
+    // resolves when the editor has no unsent group, or after `ms`
+    function idle(ms) {
+      if (!C.pending) return Promise.resolve(true);
+      return new Promise(function (ok) {
+        var done = function (v) { clearTimeout(tm); C.idle = C.idle.filter(function (f) { return f !== fin; }); ok(v); };
+        var fin = function () { done(true); };
+        var tm = setTimeout(function () { done(false); }, ms);
+        C.idle.push(fin);
+      });
     }
 
     drawNet();
     return {
-      open: join,
+      open: joinRetry,
+      pending: function () { return C.pending; },
+      idle: idle,
       seq: function () { return C.seq; },
       keeper: function () { return C.keeper; },
       online: function () { return C.online; },
       transport: function () { return C.poll ? 'poll' : 'socket'; },
       onEditor: function (kind, d) {
         if (kind === 'coeditSend') (d.msgs || []).forEach(send);
-        else if (kind === 'coeditState') { C.seq = d.seq; C.pending = d.pending; drawNet(); }
+        else if (kind === 'coeditState') {
+          C.seq = d.seq; C.pending = d.pending; drawNet();
+          if (!C.pending) C.idle.slice().forEach(function (f) { f(); });
+        }
         else if (kind === 'coeditEvent') {
           if (d.kind === 'dropped' || d.kind === 'notice') told(d.kind, String(d.text));
           else if (d.kind === 'badGroup') o.note(t('co.badGroup'));

@@ -109,7 +109,7 @@
         // every bridge answers the open with `opened` (or `failed`), docs/phase5/r6.md; in a room the room's document, through the live channel
         try { await (S.cx ? S.cx.open() : openInEditor()); } catch (e) { fail(codeOf(e), 'the document could not be loaded' + (S.cx ? ' (' + e.message + ')' : '')); return; }
         break;
-      case 'opened': opened(); break;
+      case 'opened': if (S.cx) S.unsent = null; opened(); break;   // a room's (re)open: a copy kept before it is not of this document
       case 'dirty':
         emit('onDocumentStateChange', !!d.dirty);
         // the first change of the session: the host learns of it once (callback status 1); best effort, the server sends it once
@@ -147,7 +147,7 @@
           if (S.cx && e.code === 'catch_up' && (S.catchUp = (S.catchUp || 0) + 1) <= 5) setTimeout(function () { toEditor('requestSave', {}); }, 800);
           else fail(codeOf(e), 'the document could not be saved');
         }
-        if (ok) S.catchUp = 0;
+        if (ok) { S.catchUp = 0; if (S.cx) S.unsent = null; }   // a kept autosave is older than this save (review H2)
         if (ka) S.saving--;
         toEditor('saved', { ok: ok });
         break;
@@ -320,7 +320,11 @@
     var b = null;
     try { var w = S.frame && S.frame.contentWindow; b = w && typeof w.__hostFinalCopy === 'function' ? w.__hostFinalCopy() : null; } catch (e) { b = null; }
     // in a room the copy names the room position it holds: the editor's now, or the one the kept autosave was made at
-    if (S.cx) S.finalSeq = b ? S.cx.seq() : S.unsentSeq;
+    if (S.cx) {
+      // a kept autosave counts only while the room has not moved since it was made (review H2)
+      if (!b && S.unsent && S.unsentSeq !== S.cx.seq()) S.unsent = null;
+      S.finalSeq = b ? S.cx.seq() : S.unsentSeq;
+    }
     return b || S.unsent || null;
   }
 
@@ -330,10 +334,14 @@
     if (S.closed) return S.closing.then(emit.bind(null, 'onClosed'));
     S.closed = true;
     clearTimeout(S.timer); clearInterval(S.ping);
-    if (S.cx) S.cx.close();
     // before the session exists there is nothing to end; keepalive: the host may remove this page right after asking
     S.closing = (async function () {
       if (!S.sid) return { status: 4 };
+      // a room (review H1): edits not yet sent go out first (a few seconds at most); a page that is going away cannot wait, and a copy
+      // with unsent edits is kept by the server rather than dropped
+      if (S.cx && !unloading && S.cx.online() && S.cx.pending() && !(await S.cx.idle(5000)))
+        emit('onWarning', { warningCode: 4, warningDescription: 'some edits had not reached the co-editing room when it closed; the server keeps the last copy' });
+      if (S.cx) S.cx.close();
       // the final copy goes in the close request itself (one request: it cannot arrive after the close), within the keepalive budget
       var body = S.perms.edit ? finalCopy() : null;
       if (body && body.byteLength > 60 * 1024) {

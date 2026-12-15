@@ -11,8 +11,10 @@ use wordcraft_ui_egui::{HostFlags, HostOpen, WordApp};
 
 use crate::link::Link;
 
-/// Commands that would replace the room's document: refused while a room is installed (wp2-wp3.md section 5).
-pub const BLOCKED: [&str; 9] = [
+/// Commands that would replace the room's document: refused while a room is installed (wp2-wp3.md section 5). The mailings ones replace
+/// it in some forms only (`discards_document` in ui-egui: labels always, envelopes without `add`, finish without a path); the blocked hook
+/// sees no parameters, so they are refused whole in a room (review M7). Any other replacement ends the room (`Bridge::frame`).
+pub const BLOCKED: [&str; 12] = [
     "file.new",
     "file.open",
     "file.newFromTemplate",
@@ -22,6 +24,9 @@ pub const BLOCKED: [&str; 9] = [
     "backstage.new",
     "backstage.open",
     "backstage.recover",
+    "mailings.labels",
+    "mailings.envelopes",
+    "mailings.finish",
 ];
 
 thread_local! {
@@ -97,7 +102,12 @@ impl Bridge {
                 Some(l) => l.queue.extend(msgs),
                 None => self.backlog.extend(msgs),
             },
-            Incoming::Peers(p) => self.names = p.into_iter().collect(),
+            Incoming::Peers(p) => {
+                if let Some(l) = &mut self.link {
+                    l.keep_peers(&p.iter().map(|x| x.0).collect::<Vec<_>>());
+                }
+                self.names = p.into_iter().collect();
+            }
             Incoming::Net(on) => {
                 if !on && let Some(l) = &mut self.link {
                     l.offline();

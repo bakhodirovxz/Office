@@ -269,7 +269,7 @@ async fn encrypted_files_round_trip_hold_no_plaintext_and_survive_a_restart() {
     let (sid, tok) = session(&ds, &r, "k1", &bytes).await;
     let v2 = docx("second version");
     ds.put_version(&sid, &v2, "emp-1", true, now()).unwrap();
-    ds.put_autosave(&sid, &docx("autosaved"), now()).unwrap();
+    ds.put_autosave(&sid, &docx("autosaved"), None, now()).unwrap();
     // round trip through the routes (document = newest, history = version 1)
     assert_eq!(
         call(&r, &format!("/ds/session/{sid}/document"), Some(&tok))
@@ -453,7 +453,7 @@ async fn with_xdfu_on_an_export_of_a_grif_document_is_refused() {
         StatusCode::OK
     );
     // a pdf cannot be checked itself; a newer recovery copy with the grif refuses it
-    ds.put_autosave(&sid, &grif, now()).unwrap();
+    ds.put_autosave(&sid, &grif, None, now()).unwrap();
     assert_eq!(post(&sid, &tok).await, StatusCode::FORBIDDEN);
     let _ = std::fs::remove_dir_all(d);
 }

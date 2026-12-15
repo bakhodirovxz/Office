@@ -404,6 +404,8 @@ async fn two_clients_edit_one_key_over_a_real_socket() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_host_sees_status_1_for_each_join_and_leave_and_2_after_the_last() {
     let w = world("seq", "", package("v1", None)).await;
+    // the client copy path (no engine tool); with the tool the server's own file wins (review M2, `one_user_alone...`)
+    w.ds.coedit.set_headless(None);
     let (a, b, c) = (
         w.open("a", true).await,
         w.open("b", true).await,
@@ -500,7 +502,12 @@ async fn one_user_alone_gets_1_then_2_and_a_view_session_none() {
             (2, vec![s("solo")], vec![])
         ]
     );
-    assert_eq!(w.hrm.object(Kind::File, 7), Some(fin));
+    // with the engine tool the room's file is the server's own (the log applied), not the client's copy at the head (review M2)
+    assert_ne!(w.hrm.object(Kind::File, 7), Some(fin));
+    assert_eq!(
+        w.hrm.object(Kind::File, 7),
+        Some(package(&format!("applied:{}", pay(&json!({"n": 1}))), None))
+    );
     // nothing typed: closed without changes (status 4)
     let w = world("one4", "", package("v1", None)).await;
     let a = w.open("solo", true).await;
@@ -530,12 +537,27 @@ async fn forcesave_by_each_user_is_tagged_with_a_seq_and_names_the_requester() {
         )
         .await
     };
-    // a copy that does not hold the whole log is sent back to catch up
-    let (st, v, _) = save(&b, 0, "stale").await;
+    // a copy that claims more than the log holds is sent back to catch up
+    let (st, v, _) = save(&b, 5, "ahead").await;
     assert_eq!(
         (st, v["error"]["code"].as_str()),
         (StatusCode::CONFLICT, Some("catch_up")),
         "{v}"
+    );
+    // a copy behind the head is no longer refused (review M6, a busy room): with the engine tool the server stores the room's own file
+    // at the head, never the client's bytes (M2)
+    let (st, v, _) = save(&b, 0, "stale").await;
+    assert_eq!(
+        (st, v["callback"].as_str()),
+        (StatusCode::OK, Some("ok")),
+        "{v}"
+    );
+    let stored =
+        w.ds.read_version(&b.sid, v["version"].as_u64().unwrap())
+            .unwrap();
+    assert_eq!(
+        stored,
+        package(&format!("applied:{}", pay(&json!({"n": 1}))), None)
     );
     let (st, v, _) = save(&a, 1, "by-a").await;
     assert_eq!(
@@ -549,10 +571,11 @@ async fn forcesave_by_each_user_is_tagged_with_a_seq_and_names_the_requester() {
         (StatusCode::OK, Some("ok")),
         "{v}"
     );
-    let cb = w.callbacks(4).await;
+    let cb = w.callbacks(5).await;
     assert_eq!(
         ids(&cb[2..]),
         [
+            (6, vec![s("b")], vec![(2, s("b"))]),
             (6, vec![s("a")], vec![(2, s("a"))]),
             (6, vec![s("b")], vec![(2, s("b"))])
         ]
@@ -852,6 +875,8 @@ async fn coedit_off_refuses_the_channel_and_a_wrong_token_never_joins() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reload_within_the_grace_does_not_end_the_room() {
     let w = world("grace", "coedit_grace_s = 3", package("v1", None)).await;
+    // the client copy path (no engine tool); with the tool the server's own file wins (review M2, `one_user_alone...`)
+    w.ds.coedit.set_headless(None);
     let a = w.open("a", true).await;
     let mut wa = w.connect(&a, 0).await;
     wa.next("welcome").await;
@@ -895,6 +920,8 @@ async fn a_reload_within_the_grace_does_not_end_the_room() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connected_viewer_does_not_stop_the_final_status_2() {
     let w = world("c1", "", package("v1", None)).await;
+    // the client copy path (no engine tool); with the tool the server's own file wins (review M2, `one_user_alone...`)
+    w.ds.coedit.set_headless(None);
     let (a, v) = (w.open("a", true).await, w.open("watcher", false).await);
     let (mut wa, mut wv) = (w.connect(&a, 0).await, w.connect(&v, 0).await);
     wa.next("welcome").await;
@@ -955,6 +982,8 @@ async fn in_the_grace_a_viewer_changes_nothing_and_the_closing_session_is_not_le
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_close_or_the_idle_sweep_in_the_grace_keeps_the_status_2() {
     let w = world("h1", "coedit_grace_s = 2", package("v1", None)).await;
+    // the client copy path (no engine tool); with the tool the server's own file wins (review M2, `one_user_alone...`)
+    w.ds.coedit.set_headless(None);
     let a = w.open("a", true).await;
     let mut wa = w.connect(&a, 0).await;
     wa.next("welcome").await;
@@ -1128,4 +1157,66 @@ fn the_envelope_base64_helper_is_linked() {
             .len()
             == 2
     );
+}
+
+/// p9-web review H1: an editor that is not the last one closes with a copy (edits its page may not have sent): the copy is kept (a
+/// version of its own session, audited), never dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_from_an_editor_that_is_not_the_last_is_kept() {
+    let w = world("h1copy", "", package("v1", None)).await;
+    let (a, b) = (w.open("a", true).await, w.open("b", true).await);
+    let (mut wa, mut wb) = (w.connect(&a, 0).await, w.connect(&b, 0).await);
+    wa.next("welcome").await;
+    wb.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    let before = w.ds.load_session(&a.sid).unwrap().versions.len();
+    let r = w.close(&a, Some(1), package("a-final-unsent", None)).await;
+    assert_eq!(r["status"], Value::Null, "b still edits: no callback for a");
+    let rec = w.ds.load_session(&a.sid).unwrap();
+    assert_eq!(
+        rec.versions.len(),
+        before + 1,
+        "the copy became a version of a's session"
+    );
+    assert_eq!(
+        rec.autosave.as_ref().and_then(|x| x.seq),
+        Some(1),
+        "with the seq it holds"
+    );
+}
+
+/// p9-web review M1: without the engine tool the room's final file is the newest candidate by seq: a save at the head beats the
+/// room's original file when the last editor closes without a copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_engine_tool_the_final_file_is_the_newest_save() {
+    let w = world("m1saved", "", package("v1", None)).await;
+    w.ds.coedit.set_headless(None);
+    let a = w.open("a", true).await;
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    let (st, v, _) = call(
+        &w.r,
+        "POST",
+        &format!("/ds/session/{}/save?seq=1", a.sid),
+        Some(&a.tok),
+        package("saved-a", None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let saved = v["sha256"].as_str().unwrap().to_string();
+    let n = w.ds.load_session(&a.sid).unwrap().versions.len();
+    // the last editor closes without a copy (a page whose copy was too large for the keepalive close)
+    w.close(&a, None, vec![]).await;
+    let cb = w.callbacks(3).await;
+    assert_eq!(cb.last().unwrap().status, 2, "{:?}", ids(&cb));
+    let rec = w.ds.load_session(&a.sid).unwrap();
+    assert_eq!(
+        rec.versions.len(),
+        n,
+        "the saved version is the final file: no older file was promoted over it"
+    );
+    assert_eq!(rec.versions.last().unwrap().sha256, saved);
 }

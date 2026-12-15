@@ -154,7 +154,8 @@ pub fn resume(s: &mut Session) {
 pub fn unstamp(s: &mut Session) {
     with_room(s, |r, s| {
         let (a, b) = (&r.last.core, &mut s.doc.core);
-        if (a.modified != b.modified) || (a.revision != b.revision) || (a.last_modified_by != b.last_modified_by) || (a.created != b.created) {
+        // only a stamp (it always moves the revision): an edit of the other fields in File > Properties stays an edit of the room
+        if a.revision != b.revision {
             b.modified = a.modified.clone();
             b.revision = a.revision;
             b.last_modified_by = a.last_modified_by.clone();

@@ -326,17 +326,21 @@ async fn save(
         // in a live room the copy must hold the whole log (PLAN 6.4): otherwise the client applies the tail and sends again
         // a viewer, a private copy beside a room, or a copy that does not name its seq is refused here (coedit_gate)
         let room = ds.coedit_gate(&rec, seq)?.zip(seq);
-        if let Some((r, s)) = &room
-            && *s != r.head()
-        {
-            return Err(SessErr::Conflict(format!(
-                "catch up: the room is at seq {}, the copy at {s}",
-                r.head()
-            )));
-        }
-        // the saved .docx is the host's file, never the room's base: a .docx round trip renumbers revisions (steps.md 4); the
-        // room's snapshot is the model snapshot the keeper sends (`snapshot` route)
+        // in a room (review M2, M6): the server's own file at the head when the engine tool is there, else the client's copy, which may be
+        // a little behind the head in a busy room (not refused any more) but never ahead of it; the room remembers the newest save as a
+        // candidate for its final file (M1)
+        let (body, held) = match &room {
+            Some((r, s)) => {
+                let (b, h) = ds.coedit_save_bytes(r, body.to_vec(), *s)?;
+                (b, Some(h))
+            }
+            None => (body.to_vec(), None),
+        };
+        // the saved .docx is the host's file, never the room's base: a .docx round trip renumbers revisions (steps.md 4)
         let v = ds.put_version(&sid, &body, &rec.user_id, true, now())?;
+        if let (Some((r, _)), Some(h)) = (&room, held) {
+            r.set_saved(h, &sid, v.n);
+        }
         ds.audit(
             "save",
             json!({"session": sid_ref(&sid), "version": v.n, "sha256": v.sha256, "size": v.size, "user": rec.user_id}),
@@ -378,7 +382,7 @@ async fn autosave(
     // server's own (`coedit_compact`, steps.md 4)
     blk(move || {
         ds.coedit_gate(&rec, seq)?;
-        ds.put_autosave(&sid, &body, now())
+        ds.put_autosave(&sid, &body, seq, now())
     })
     .await??;
     json_ok(json!({"ok": true, "snapshot": false}))

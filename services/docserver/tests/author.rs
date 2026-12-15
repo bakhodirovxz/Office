@@ -192,7 +192,7 @@ async fn a_viewer_changes_nothing_and_the_autosave_of_a_saved_document_is_not_a_
     ds.put_version(&sid, &blank, "one", false, now()).unwrap();
     ds.put_version(&sid, &blank, "emp-1", true, now()).unwrap();
     // the recovery copy is the very bytes just saved: closing must not promote a copy of version 2
-    ds.put_autosave(&sid, &blank, now()).unwrap();
+    ds.put_autosave(&sid, &blank, None, now()).unwrap();
     ds.close_session(&sid, now()).unwrap();
     assert_eq!(ds.load_session(&sid).unwrap().versions.len(), 2);
     let _ = std::fs::remove_dir_all(d);

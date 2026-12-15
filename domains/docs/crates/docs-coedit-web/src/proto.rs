@@ -10,14 +10,18 @@ use wordcraft_doc::Pos;
 pub enum Server {
     /// The answer to `hello` (first join or a reconnect): `client` = this session's slot, `last` = its last group in the log.
     /// `max_step`: the server's limit on one group's payload (`coedit_max_step_kb`; 0 = not said).
+    /// `edit`: false when this session may not send (a viewer, or a member that lost the right meanwhile).
     Welcome {
         client: u64,
         last: u64,
         max_step: usize,
+        edit: bool,
         records: Vec<Entry>,
+        by: Vec<(u64, u64)>,
     },
-    /// Log entries in order: other users' groups, and this session's own (acks) after a reconnect.
-    Entries(Vec<Entry>),
+    /// Log entries in order: other users' groups, and this session's own (acks) after a reconnect. `by`: (client, cseq) of each
+    /// record (none for an ack).
+    Entries(Vec<Entry>, Vec<(u64, u64)>),
     Reject {
         cseq: u64,
         head: u64,
@@ -27,10 +31,16 @@ pub enum Server {
         cseq: u64,
         reason: String,
     },
+    /// `c`: the sender's last group in its own model when it sent the caret (the caret is in terms of its groups up to `c`).
     Presence {
         client: u64,
         a: Pos,
         f: Pos,
+        c: u64,
+    },
+    /// A member left (its caret goes).
+    Left {
+        client: u64,
     },
     Other,
 }
@@ -55,6 +65,7 @@ struct Msg<'a> {
     records: Vec<Rec<'a>>,
     #[serde(borrow)]
     data: Option<&'a RawValue>,
+    edit: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +81,8 @@ struct Rec<'a> {
 struct Caret {
     a: Pos,
     f: Pos,
+    #[serde(default)]
+    c: u64,
 }
 
 fn entries(records: &[Rec], slot: u64) -> Vec<Entry> {
@@ -84,6 +97,10 @@ fn entries(records: &[Rec], slot: u64) -> Vec<Entry> {
         .collect()
 }
 
+fn authors(records: &[Rec]) -> Vec<(u64, u64)> {
+    records.iter().map(|r| (r.client, r.cseq)).collect()
+}
+
 /// Read one server message (`slot`: this session's slot, 0 before the welcome). A message that does not parse is `Other`.
 pub fn parse(text: &str, slot: u64) -> Server {
     let Ok(m) = serde_json::from_str::<Msg>(text) else {
@@ -94,16 +111,21 @@ pub fn parse(text: &str, slot: u64) -> Server {
             client: m.client,
             last: m.last,
             max_step: m.max_step,
+            edit: m.edit != Some(false),
             records: entries(&m.records, m.client),
+            by: authors(&m.records),
         },
-        "remote" => Server::Entries(entries(&m.records, slot)),
+        "remote" => Server::Entries(entries(&m.records, slot), authors(&m.records)),
         // the ack's group is already in the editor: its payload is not needed (`Client::on_entries`)
         "ack" => match m.cseq {
-            Some(c) => Server::Entries(vec![Entry {
-                seq: m.seq,
-                mine: Some(c),
-                payload: Vec::new(),
-            }]),
+            Some(c) => Server::Entries(
+                vec![Entry {
+                    seq: m.seq,
+                    mine: Some(c),
+                    payload: Vec::new(),
+                }],
+                Vec::new(),
+            ),
             None => Server::Other,
         },
         "reject" => m
@@ -121,9 +143,11 @@ pub fn parse(text: &str, slot: u64) -> Server {
                 client: m.client,
                 a: c.a,
                 f: c.f,
+                c: c.c,
             },
             _ => Server::Other,
         },
+        "left" => Server::Left { client: m.client },
         _ => Server::Other,
     }
 }
@@ -139,9 +163,10 @@ pub fn steps_msg(s: &Submit) -> String {
     )
 }
 
-/// `presence {data: {a, f}}`: the selection's anchor and focus in the sender's model.
-pub fn presence_msg(a: &Pos, f: &Pos) -> String {
-    serde_json::json!({"t": "presence", "data": {"a": a, "f": f}}).to_string()
+/// `presence {data: {a, f, c}}`: the selection's anchor and focus in the sender's model, and the sender's last group in it (review M4:
+/// the server relays a caret at once and the groups after their sync, so a receiver holds a caret until it has the groups it counts).
+pub fn presence_msg(a: &Pos, f: &Pos, c: u64) -> String {
+    serde_json::json!({"t": "presence", "data": {"a": a, "f": f, "c": c}}).to_string()
 }
 
 /// The colour of a room member, by slot: the same list as the wrapper's users strip (`coedit.js` `COLORS`).
@@ -198,7 +223,7 @@ mod tests {
     #[test]
     fn acks_rejects_refusals_and_presence() {
         assert!(
-            matches!(parse(r#"{"t":"ack","seq":4,"cseq":2}"#, 1), Server::Entries(e) if e[0].seq == 4 && e[0].mine == Some(2))
+            matches!(parse(r#"{"t":"ack","seq":4,"cseq":2}"#, 1), Server::Entries(e, _) if e[0].seq == 4 && e[0].mine == Some(2))
         );
         assert!(matches!(
             parse(r#"{"t":"reject","head":9,"cseq":3}"#, 1),
@@ -219,9 +244,11 @@ mod tests {
         };
         // the server relays the sender's `data` with its slot
         let sent: serde_json::Value =
-            serde_json::from_str(&presence_msg(&p, &Pos::default())).unwrap();
+            serde_json::from_str(&presence_msg(&p, &Pos::default(), 4)).unwrap();
         let relayed = format!(r#"{{"t":"presence","client":4,"data":{}}}"#, sent["data"]);
-        assert!(matches!(parse(&relayed, 1), Server::Presence { client: 4, a, .. } if a == p));
+        assert!(
+            matches!(parse(&relayed, 1), Server::Presence { client: 4, a, c: 4, .. } if a == p)
+        );
         assert!(matches!(parse("not json", 1), Server::Other));
         assert!(matches!(
             parse(r#"{"t":"presence","client":4,"data":{"x":1}}"#, 1),

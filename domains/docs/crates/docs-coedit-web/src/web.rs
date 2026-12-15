@@ -20,16 +20,27 @@ thread_local! {
     static PARENT: RefCell<Option<(web_sys::Window, String)>> = const { RefCell::new(None) };
     /// The test seam `window.__coeditProbe()`: asked for (filled by the next frame) and the last answer.
     static PROBE: RefCell<(bool, String)> = const { RefCell::new((false, String::new())) };
+    /// Frames that answered the probe (a caller waits for a number above the one it saw: a fresh answer, review M8).
+    static FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// `window.__coeditRun(id, params)`: commands to run in the next frame as the UI runs them, and the last result.
     static RUNS: RefCell<(Vec<(String, String)>, serde_json::Value)> = const { RefCell::new((Vec::new(), serde_json::Value::Null)) };
 }
 
 /// `window.__coeditProbe()` (the specs of `ci/web-smoke/coedit-docs.spec.ts`): the room state the last frame saw, as JSON (`{}` before
-/// the first answer); each call asks the next frame for a fresh one. Same-origin only, like the editor's own state; nothing is sent.
+/// the first answer, `n` = the frame that made it); each call asks the next frame for a fresh one. Only when the page's own storage
+/// says `wordcraft.coeditTest = 1` (a test sets it before the page loads), like the host bridge's `wordcraft.testPanic` seam.
 fn expose_probe(ctx: &egui::Context) {
     let Some(window) = web_sys::window() else {
         return;
     };
+    let on = window
+        .local_storage()
+        .ok()
+        .flatten()
+        .and_then(|s| s.get_item("wordcraft.coeditTest").ok().flatten());
+    if on.as_deref() != Some("1") {
+        return;
+    }
     let c = ctx.clone();
     let f = Closure::<dyn Fn() -> JsValue>::new(move || {
         let last = PROBE.with(|p| {
@@ -71,6 +82,7 @@ fn probe(app: &mut WordApp, b: &Bridge) -> String {
         .iter()
         .filter(|b| matches!(***b, wordcraft_doc::Block::Table(_)))
         .count();
+    let focus = serde_json::json!(app.session.sel.focus);
     let l = b.link.as_ref();
     let r = docs_coedit::room::room(&mut app.session);
     serde_json::json!({
@@ -83,6 +95,11 @@ fn probe(app: &mut WordApp, b: &Bridge) -> String {
         "online": l.is_some_and(|l| l.online),
         "slot": l.map(|l| l.slot),
         "carets": b.carets.iter().map(|c| serde_json::json!({"name": c.name, "line": c.line.map(|(a, z)| [a.x, a.y, z.x, z.y]), "rects": c.rects.len()})).collect::<Vec<_>>(),
+        // where this editor holds each other member's caret, and its own focus (a spec compares them, review M4)
+        "peers": l.map(|l| l.peers.iter().map(|(k, p)| (k.to_string(), serde_json::json!(p.f))).collect::<serde_json::Map<_, _>>()),
+        "focus": focus,
+        "sentGroups": l.map(|l| l.sent_groups),
+        "n": FRAMES.with(|f| f.get()),
         "text": text,
         "comments": comments,
         "tables": tables,
@@ -290,10 +307,21 @@ pub fn frame(ctx: &egui::Context, app: &mut WordApp, _warming: bool) {
             let p = serde_json::from_str(&params).unwrap_or(serde_json::json!({}));
             let r = app.run(&id, p);
             let last = serde_json::json!({"id": id, "ok": r.is_ok(), "error": r.err()});
-            RUNS.with(|x| x.borrow_mut().1 = last);
+            RUNS.with(|x| {
+                let mut x = x.borrow_mut();
+                // a run counter: a caller tells this run's answer from an earlier one of the same id (review M8)
+                let n =
+                    x.1.get("n")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
+                        + 1;
+                x.1 = last;
+                x.1["n"] = n.into();
+            });
         }
         let wake = b.frame(app, js_sys::Date::now(), &mut out);
         if PROBE.with(|p| p.borrow().0) {
+            FRAMES.with(|f| f.set(f.get() + 1));
             let answer = probe(app, b);
             PROBE.with(|p| *p.borrow_mut() = (false, answer));
         }

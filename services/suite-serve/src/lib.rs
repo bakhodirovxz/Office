@@ -402,6 +402,11 @@ pub fn router_plugins(
         let dir = layout.dist.join(dist);
         match editor(route, &dir, ds.as_deref()) {
             Some(r) => extra = extra.merge(r),
+            None if COEDIT.iter().any(|(_, r, _)| *r == route) => eprintln!(
+                // with co-editing on, the wrapper then has no co-edit editor: every session of a key gets its own copy (review Low)
+                "suite-serve: WARNING /{route}/ is not served ({}/index.html is missing): co-editing falls back to one private copy per session",
+                dir.display()
+            ),
             None => eprintln!(
                 "suite-serve: /{route}/ is not served: {}/index.html is missing",
                 dir.display()

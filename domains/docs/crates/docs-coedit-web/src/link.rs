@@ -12,6 +12,10 @@ use crate::proto::{self, Server};
 
 /// Presence at most this often (PLAN 7: 10 a second).
 pub const PRESENCE_MS: f64 = 100.0;
+/// An IME composition holds remote groups at most this long (then they are applied under it).
+pub const HOLD_MAX_MS: f64 = 2000.0;
+/// A caret waits at most this long for the sender's groups it counts.
+pub const CARET_WAIT_MS: f64 = 3000.0;
 /// After a `rate`/`quota`/`log_full`/`storage` refusal sending resumes this much later (`Event::Retry`).
 pub const RETRY_MS: f64 = 1000.0;
 
@@ -47,6 +51,25 @@ pub struct Link {
     presence_due: bool,
     /// The document revision at the last capture: a change made outside a command is sent at once (`coedit_sync`).
     seen: u64,
+    /// Since when remote groups wait for an IME composition to end.
+    hold_since: Option<f64>,
+    /// Carets that came before the sender's groups they count: (c, anchor, focus, when).
+    waiting: BTreeMap<u64, (u64, Pos, Pos, f64)>,
+    /// The newest cseq of each member's groups applied here.
+    held_cseq: BTreeMap<u64, u64>,
+    /// Groups handed to the wrapper to send (a view-only member's stays 0).
+    pub sent_groups: u64,
+}
+
+/// A queued message that does not change the model (an ack, a reject, a caret, anything the editor ignores).
+fn quiet(text: &str, slot: u64) -> bool {
+    match proto::parse(text, slot) {
+        Server::Entries(e, _) => e.iter().all(|x| x.mine.is_some() && x.payload.is_empty()),
+        Server::Reject { .. } | Server::Presence { .. } | Server::Left { .. } | Server::Other => {
+            true
+        }
+        Server::Welcome { .. } | Server::Refused { .. } => false,
+    }
 }
 
 fn told(
@@ -113,52 +136,18 @@ impl Link {
         }
         // a save's stamp stays in the saved copy, never in the room (`room::unstamp`)
         room::unstamp(s);
-        if !hold {
-            let mut entries: Vec<Entry> = Vec::new();
-            let mut carets = Vec::new();
-            for text in std::mem::take(&mut self.queue) {
-                match proto::parse(&text, self.slot) {
-                    Server::Welcome {
-                        client,
-                        last,
-                        max_step,
-                        records,
-                    } => {
-                        self.max_step = max_step;
-                        self.receive(s, &mut entries, now);
-                        // the batch in flight is gone with the old connection: pending groups go again (the server acks a resend)
-                        room::reconnect(s);
-                        room::welcomed(s, last);
-                        if client != 0 {
-                            self.slot = client;
-                        }
-                        entries.extend(records);
-                        self.online = true;
-                    }
-                    Server::Entries(e) => entries.extend(e),
-                    Server::Reject { cseq, head } => {
-                        self.receive(s, &mut entries, now);
-                        room::reject(s, cseq, head);
-                    }
-                    Server::Refused { cseq, reason } => {
-                        self.receive(s, &mut entries, now);
-                        let ev = room::refused(s, cseq, &reason);
-                        told(ev, &mut self.events, &mut self.resume_at, now);
-                    }
-                    // set after this batch's groups are applied, not mapped through them: the server relays a caret at once and the
-                    // groups after their sync, so a caret is already in terms of the groups that came with it (mapping it through them
-                    // moved a caret typed into a new table back into the paragraph before it)
-                    Server::Presence { client, a, f } => carets.push((client, a, f)),
-                    Server::Other => {}
-                }
-            }
-            self.receive(s, &mut entries, now);
-            for (client, a, f) in carets {
-                let p = self.peers.entry(client).or_default();
-                p.a = Some(a);
-                p.f = Some(f);
-            }
+        // a composition holds only what would change the model under it (acks and rejects do not), and not for ever (review Low)
+        let hold = hold && !self.queue.iter().all(|t| quiet(t, self.slot));
+        self.hold_since = if hold {
+            self.hold_since.or(Some(now))
+        } else {
+            None
+        };
+        if !hold || self.hold_since.is_some_and(|t| now - t >= HOLD_MAX_MS) {
+            self.hold_since = None;
+            self.apply_queue(s, now);
         }
+        self.release_carets(now);
         let ev = room::take_events(s);
         told(ev, &mut self.events, &mut self.resume_at, now);
         if !(self.may_send && self.online) {
@@ -183,17 +172,106 @@ impl Link {
                 let ev = room::refused(s, g.cseq, "too_large");
                 told(ev, &mut self.events, &mut self.resume_at, now);
             } else {
+                self.sent_groups += 1;
                 self.out.push(proto::steps_msg(&g));
             }
         }
         let sel = (s.sel.anchor.clone(), s.sel.focus.clone());
         self.presence_due = self.presence_sent.as_ref() != Some(&sel);
         if self.presence_due && now - self.presence_at >= PRESENCE_MS {
-            self.out.push(proto::presence_msg(&sel.0, &sel.1));
+            let c = room::room(s).map_or(0, |r| r.client.last_cseq());
+            self.out.push(proto::presence_msg(&sel.0, &sel.1, c));
             self.presence_sent = Some(sel);
             self.presence_at = now;
             self.presence_due = false;
         }
+    }
+
+    fn apply_queue(&mut self, s: &mut Session, now: f64) {
+        let mut entries: Vec<Entry> = Vec::new();
+        for text in std::mem::take(&mut self.queue) {
+            match proto::parse(&text, self.slot) {
+                Server::Welcome {
+                    client,
+                    last,
+                    max_step,
+                    edit,
+                    records,
+                    by,
+                } => {
+                    self.max_step = max_step;
+                    self.receive(s, &mut entries, now);
+                    // the batch in flight is gone with the old connection: pending groups go again (the server acks a resend)
+                    room::reconnect(s);
+                    room::welcomed(s, last);
+                    if client != 0 {
+                        self.slot = client;
+                    }
+                    // a member that may not send any more (a reconnect into a read-only seat) stops sending (the wrapper reopens it)
+                    self.may_send &= edit && self.slot != 0;
+                    entries.extend(records);
+                    self.saw(&by);
+                    self.online = true;
+                }
+                Server::Entries(e, by) => {
+                    entries.extend(e);
+                    self.saw(&by);
+                }
+                Server::Reject { cseq, head } => {
+                    self.receive(s, &mut entries, now);
+                    room::reject(s, cseq, head);
+                }
+                Server::Refused { cseq, reason } => {
+                    self.receive(s, &mut entries, now);
+                    let ev = room::refused(s, cseq, &reason);
+                    told(ev, &mut self.events, &mut self.resume_at, now);
+                }
+                // never mapped through the groups of the batch it came with (review M4): it waits until this editor holds the
+                // sender's groups it counts (`c`), then is set as it is (`release_carets`)
+                Server::Presence { client, a, f, c } => {
+                    self.waiting.insert(client, (c, a, f, now));
+                }
+                Server::Left { client } => {
+                    self.peers.remove(&client);
+                    self.waiting.remove(&client);
+                }
+                Server::Other => {}
+            }
+        }
+        self.receive(s, &mut entries, now);
+    }
+
+    /// The newest cseq of each member's groups this editor holds (after this batch).
+    fn saw(&mut self, by: &[(u64, u64)]) {
+        for (client, cseq) in by {
+            let x = self.held_cseq.entry(*client).or_default();
+            *x = (*x).max(*cseq);
+        }
+    }
+
+    /// Carets whose groups are here (or that waited too long: a group of theirs may have been refused) are set.
+    fn release_carets(&mut self, now: f64) {
+        let ready: Vec<u64> = self
+            .waiting
+            .iter()
+            .filter(|(k, (c, _, _, at))| {
+                self.held_cseq.get(k).copied().unwrap_or(0) >= *c || now - at >= CARET_WAIT_MS
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for k in ready {
+            if let Some((_, a, f, _)) = self.waiting.remove(&k) {
+                let p = self.peers.entry(k).or_default();
+                p.a = Some(a);
+                p.f = Some(f);
+            }
+        }
+    }
+
+    /// Keep only the members the wrapper lists (a member gone while this tab was away leaves no ghost caret).
+    pub fn keep_peers(&mut self, clients: &[u64]) {
+        self.peers.retain(|k, _| clients.contains(k));
+        self.waiting.retain(|k, _| clients.contains(k));
     }
 
     /// When the next `pump` has something to do by itself (a retry, a throttled caret), in ms from `now`.
@@ -201,7 +279,13 @@ impl Link {
         let presence = self
             .presence_due
             .then_some(self.presence_at + PRESENCE_MS - now);
-        [self.resume_at.map(|t| t - now), presence]
+        let caret = self
+            .waiting
+            .values()
+            .map(|w| w.3 + CARET_WAIT_MS - now)
+            .reduce(f64::min);
+        let hold = self.hold_since.map(|t| t + HOLD_MAX_MS - now);
+        [self.resume_at.map(|t| t - now), presence, caret, hold]
             .into_iter()
             .flatten()
             .map(|d| d.max(0.0))
@@ -470,5 +554,79 @@ mod tests {
         l.pump(&mut s, false, 2.0);
         assert_eq!(l.peers[&2].f.as_ref().map(|p| p.off), Some(8));
         assert!(l.out.is_empty());
+    }
+
+    #[test]
+    fn a_caret_waits_for_the_senders_groups_it_counts_then_is_set_as_it_is() {
+        let mut s = session("Hello");
+        let mut l = Link::new(1, true);
+        l.queue
+            .push(json!({"t":"welcome","client":1,"last":0,"records":[]}).to_string());
+        l.pump(&mut s, false, 0.0);
+        // member 3 typed "ab" at the start (its cseq 1) and sent its caret after it (off 2) before the group was relayed
+        l.queue.push(json!({"t":"presence","client":3,"data":{"a":{"story":"body","path":[0],"off":2},"f":{"story":"body","path":[0],"off":2},"c":1}}).to_string());
+        l.pump(&mut s, false, 10.0);
+        assert!(
+            l.peers.get(&3).is_none_or(|p| p.f.is_none()),
+            "held until its group is here"
+        );
+        l.queue.push(r#"{"t":"remote","records":[{"seq":1,"client":3,"cseq":1,"base":0,"user":"u","name":"n","ts":0,"steps":{"v":1,"steps":[{"textIns":{"s":"body","p":[0],"off":0,"text":"ab","runs":[{"len":2,"props":{}}]}}]}}]}"#.to_string());
+        l.pump(&mut s, false, 20.0);
+        assert_eq!(
+            l.peers[&3].f.as_ref().map(|p| p.off),
+            Some(2),
+            "not moved through its own group a second time"
+        );
+        // the member leaves: no ghost caret
+        l.queue.push(json!({"t":"left","client":3}).to_string());
+        l.pump(&mut s, false, 30.0);
+        assert!(!l.peers.contains_key(&3));
+    }
+
+    #[test]
+    fn a_composition_holds_remote_groups_but_not_acks_and_not_for_ever() {
+        let mut s = session("abc");
+        let mut l = Link::new(1, true);
+        l.queue
+            .push(json!({"t":"welcome","client":1,"last":0,"records":[]}).to_string());
+        l.pump(&mut s, false, 0.0);
+        s.run("text.insert", &json!({"text": "z"})).unwrap();
+        l.pump(&mut s, false, 1.0);
+        l.queue
+            .push(json!({"t":"ack","seq":1,"cseq":1}).to_string());
+        l.pump(&mut s, true, 2.0);
+        assert_eq!(
+            Link::state(&mut s),
+            Some((1, 0)),
+            "an ack is applied under a composition"
+        );
+        let rec = r#"{"t":"remote","records":[{"seq":2,"client":2,"cseq":1,"base":1,"user":"u","name":"n","ts":0,"steps":{"v":1,"steps":[{"textIns":{"s":"body","p":[0],"off":0,"text":"X","runs":[{"len":1,"props":{}}]}}]}}]}"#;
+        l.queue.push(rec.to_string());
+        l.pump(&mut s, true, 10.0);
+        assert_eq!(Link::state(&mut s), Some((1, 0)), "held");
+        l.pump(&mut s, true, 10.0 + HOLD_MAX_MS);
+        assert_eq!(
+            Link::state(&mut s),
+            Some((2, 0)),
+            "applied after the longest hold"
+        );
+    }
+
+    #[test]
+    fn a_reconnect_into_a_read_only_seat_stops_sending() {
+        let mut s = session("abc");
+        let mut l = Link::new(1, true);
+        l.queue
+            .push(json!({"t":"welcome","client":1,"last":0,"records":[]}).to_string());
+        l.pump(&mut s, false, 0.0);
+        l.offline();
+        l.queue
+            .push(json!({"t":"welcome","client":1,"last":0,"edit":false,"records":[]}).to_string());
+        s.run("text.insert", &json!({"text": "q"})).unwrap();
+        l.out.clear();
+        l.pump(&mut s, false, 500.0);
+        assert!(!l.may_send);
+        assert_eq!(l.sent_groups, 0);
+        assert!(l.out.is_empty(), "{:?}", l.out);
     }
 }
