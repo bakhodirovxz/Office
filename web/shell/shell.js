@@ -23,10 +23,10 @@
   const named = (btn, what) => { btn.setAttribute('aria-label', `${btn.textContent}: ${what}`); return btn; };
   const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
   const fail = (msg) => { const e = $('error'); e.textContent = msg; e.hidden = !msg; if (msg) $('ed-status').textContent = msg; bars(); };
-  // Docs on a phone draws its own top row (Back, name, Undo, Redo, More): while it says so (<prefix>:phone) the shell's header is hidden, so there is one bar.
+  // Every editor draws its own title bar (owner 2026-12-15): the shell's header is hidden in every mode, so there is one bar. Its Home is the editor's own home icon (<prefix>:back).
   // An error shows the header again, it is the only place the message is.
   // The desktop UI (the default since 2026-11-30) keeps Chrome's keyboard default; only the phone layout, which the user picks, takes the resize (see `viewport`).
-  const bars = () => { const f = S.current && S.frames[S.current.id]; $('editor').classList.toggle('phone', !!(f && f.phone) && !$('error').textContent); viewport(!!(f && f.phone)); };
+  const bars = () => { const f = S.current && S.frames[S.current.id]; $('editor').classList.toggle('bare', !$('error').textContent); $('editor').classList.toggle('phone', !!(f && f.phone)); viewport(!!(f && f.phone)); };
 
   // A short message at the bottom while the header (and its status line) is hidden on a phone; the live region stays in the page, its text changes.
   let toastTimer;
@@ -108,7 +108,7 @@
   function frameOf(a) {
     if (S.frames[a.id]) return S.frames[a.id];
     const f = { app: a, ready: false, dirty: false, pending: null, timer: 0, opening: '' };
-    f.el = el('iframe', { src: a.route + '?host=parent&lang=' + encodeURIComponent(S.lang) + '&theme=' + S.theme, title: appName(a) });
+    f.el = el('iframe', { src: a.route + '?host=parent&back=1&lang=' + encodeURIComponent(S.lang) + '&theme=' + S.theme, title: appName(a) });
     $('frames').append(f.el);
     return (S.frames[a.id] = f);
   }
@@ -178,7 +178,7 @@
     if (S.plg) S.plg.onMessage(f, d);
     switch (d.type.slice(f.app.prefix.length + 1)) {
       case 'ready': f.ready = true; if (!f.opening) $('ed-status').textContent = ''; if (f.pending) post(f, f.pending); break;
-      case 'opened': if (f.opening) { f.opening = ''; $('ed-status').textContent = ''; cover(); } if (f.rec) { if (window.SuiteHost) SuiteHost.recovered(f.app.id); $('ed-status').textContent = t('rec.done', { name: f.rec }); if ($('editor').classList.contains('phone')) toast($('ed-status').textContent); f.rec = ''; } break;
+      case 'opened': if (f.opening) { f.opening = ''; $('ed-status').textContent = ''; cover(); } if (f.rec) { if (window.SuiteHost) SuiteHost.recovered(f.app.id); $('ed-status').textContent = t('rec.done', { name: f.rec }); if ($('editor').classList.contains('bare')) toast($('ed-status').textContent); f.rec = ''; } break;
       case 'dirty': f.dirty = !!d.dirty; break;
       case 'commands': case 'ran': pal.onMessage(d.type.slice(f.app.prefix.length + 1), d); break;
       case 'focusOut': if (d.palette) pal.open(); else $('back').focus(); break;
@@ -206,7 +206,7 @@
         const a = el('a', { href: URL.createObjectURL(new Blob([bytes])), download: name });
         document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
         $('ed-status').textContent = t('ed.saved', { name }); f.dirty = false; saved(f, name);
-        if ($('editor').classList.contains('phone')) toast(t('ed.saved', { name }));
+        if ($('editor').classList.contains('bare')) toast(t('ed.saved', { name }));
         // the bridges keep a document unsaved until the host says it stored it (R6): the download is the shell's storing
         f.el.contentWindow.postMessage({ type: f.app.prefix + ':saved', ok: true }, location.origin);
         remember(f.app.id, name, bytes.slice(0));
@@ -329,7 +329,7 @@
     if (s) { s.f.dirty = false; if (r.token) s.f.tok = r.token; saved(s.f, s.name); remember(s.f.app.id, r.name || s.name, s.copy); }
     const msg = t('ed.saved', { name: r.name || (s && s.name) });
     $('ed-status').textContent = msg;
-    if ($('editor').classList.contains('phone')) toast(msg);
+    if ($('editor').classList.contains('bare')) toast(msg);
   };
   window.hostBack = () => { if (!S.current) return false; home(); return true; };
 
