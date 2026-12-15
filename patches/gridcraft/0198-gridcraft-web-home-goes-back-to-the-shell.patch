@@ -1,8 +1,8 @@
 From: office <office@localhost>
 Date: Tue, 15 Dec 2026 12:00:00 +0500
-Subject: [PATCH] gridcraft: the title bar's Home posts gridcraft:back to the Hoshiya shell
+Subject: [PATCH] gridcraft: the title bar's Home posts gridcraft:back to the suite shell
 
-Owner 2026-12-15: the Hoshiya shell's top row is gone, so the editor's own Home control is the way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server's wrapper does not send back=1): Home posts <prefix>:back to the parent instead of opening the app's own start screen. Without back=1 nothing changes.
+Owner 2026-12-15: the suite shell's top row is gone, so the editor's own Home control is the way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server's wrapper does not send back=1): Home posts <prefix>:back to the parent instead of opening the app's own start screen. Without back=1 nothing changes.
 - ui-egui lib.rs, ribbon.rs: SheetApp::host_home; the title-bar Home calls it instead of opening the start dialog.
 - gridcraft-web host.rs, web.rs: Bridge::home_fn posts gridcraft:back; set when the page has back=1.
 ---
@@ -14,7 +14,7 @@ index 93c2b852..24b74944 100644
  //! - `gridcraft:saved` (from the parent): `{ ok }`, the answer to one `gridcraft:save`, in order.
  //!   `ok: false` marks the workbook unsaved again.
  //! - `gridcraft:dirty` (to the parent): `{ dirty }` whenever unsaved changes appear or go away.
-+//! - `gridcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
++//! - `gridcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the suite shell).
  //! - `gridcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file. Every `gridcraft:open` gets
  //!   exactly one `opened` or `failed`: one without bytes fails, and one a newer open overtakes before it is shown fails with
  //!   `{ error: "replaced by a newer open", name }`.
@@ -22,7 +22,7 @@ index 93c2b852..24b74944 100644
          self.send(&[("type", "gridcraft:ready".into()), ("version", env!("CARGO_PKG_VERSION").into())]);
      }
  
-+    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
++    /// Home in the app's own title bar goes back to the parent's home page (`?back=1`, the suite shell only).
 +    pub fn home_fn(&self) -> Box<dyn Fn()> {
 +        let bridge = self.clone();
 +        Box::new(move || {
@@ -55,7 +55,7 @@ index 936f61fd..28795007 100644
      pub toast: Option<(String, f64)>,
      /// The toast shown when a read-only session ([`gridcraft_engine::Session::read_only`]) refuses an edit; set by the host.
      pub read_only_notice: String,
-+    /// Inside the Hoshiya shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
++    /// Inside the suite shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
 +    pub host_home: Option<Box<dyn Fn()>>,
      /// Dismissible info bar under the ribbon (open-time notices).
      pub notice: Option<Notice>,

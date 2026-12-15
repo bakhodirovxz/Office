@@ -161,7 +161,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
 ///   when the document has changes not handed over yet; `null` otherwise. The parent calls it as it ends the session (its
 ///   `pagehide` runs before this page's). It counts as a handover.
 /// - `pdfcraft:dirty` (to the parent): `{ dirty }` whenever unsaved work appears or goes away.
-/// - `pdfcraft:back` (to the parent): Home in the tab strip was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
+/// - `pdfcraft:back` (to the parent): Home in the tab strip was clicked, only when the page was opened with `back=1` (the suite shell).
 /// - `pdfcraft:failed` (to the parent): `{ error }` when the app couldn't start or open the file.
 ///
 /// Only the parent window on the app's own origin is heard or answered. With a parent on
@@ -290,7 +290,7 @@ mod host {
             }
         }
 
-        /// Home goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
+        /// Home goes back to the parent's home page (`?back=1`, the suite shell only).
         pub fn home_fn(&self) -> Box<dyn Fn()> {
             let bridge = self.clone();
             Box::new(move || {

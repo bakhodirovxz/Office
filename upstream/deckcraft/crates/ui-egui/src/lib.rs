@@ -476,7 +476,7 @@ struct AnimPreview {
 }
 
 pub struct SlideApp {
-    /// Inside the Hoshiya shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
+    /// Inside the suite shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
     pub host_home: Option<Box<dyn Fn()>>,
     /// Table Design's border pen (`color`, `width`, `dash` for `table.borders`).
     pub table_pen: serde_json::Value,
@@ -2424,7 +2424,7 @@ mod tests {
         assert_eq!(harness.state().session.documents().len(), 2);
     }
 
-    /// Inside the Hoshiya shell Home leaves for the shell's home page: it calls the host, and the start screen stays shut.
+    /// Inside the suite shell Home leaves for the shell's home page: it calls the host, and the start screen stays shut.
     #[test]
     fn home_goes_to_the_host_when_embedded() {
         let went = std::rc::Rc::new(std::cell::Cell::new(0));

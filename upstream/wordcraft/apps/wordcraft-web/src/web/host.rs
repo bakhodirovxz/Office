@@ -40,7 +40,7 @@
 //!   builds an accessible command palette from it (the canvas has no DOM for a screen reader).
 //! - `wordcraft:run` (from the parent): `{ id }`, run that command as a button would. The answer,
 //!   `wordcraft:ran` (to the parent), is `{ id, ok, error }`.
-//! - `wordcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
+//! - `wordcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the suite shell).
 //! - `wordcraft:focus` (from the parent): put keyboard focus back on the document.
 //! - `wordcraft:focusOut` (to the parent): `{ palette }`, the user pressed F6 (leave the editor, `palette`
 //!   false) or F1 (open the command palette, `palette` true); a canvas swallows Tab, so these are the
@@ -186,7 +186,7 @@ impl Bridge {
         }));
     }
 
-    /// Home in the title bar goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
+    /// Home in the title bar goes back to the parent's home page (`?back=1`, the suite shell only).
     pub fn home_fn(&self) -> Box<dyn Fn()> {
         let bridge = self.clone();
         Box::new(move || {

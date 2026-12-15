@@ -266,7 +266,7 @@ pub struct SheetApp {
     pub toast: Option<(String, f64)>,
     /// The toast shown when a read-only session ([`gridcraft_engine::Session::read_only`]) refuses an edit; set by the host.
     pub read_only_notice: String,
-    /// Inside the Hoshiya shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
+    /// Inside the suite shell (`?host=parent&back=1`): Home goes back to the shell's home page, not to the app's own start screen.
     pub host_home: Option<Box<dyn Fn()>>,
     /// Dismissible info bar under the ribbon (open-time notices).
     pub notice: Option<Notice>,

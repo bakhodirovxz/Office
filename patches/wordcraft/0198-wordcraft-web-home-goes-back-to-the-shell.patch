@@ -1,8 +1,8 @@
 From: office <office@localhost>
 Date: Tue, 15 Dec 2026 12:00:00 +0500
-Subject: [PATCH] wordcraft: the title bar gets a Home icon that posts wordcraft:back to the Hoshiya shell
+Subject: [PATCH] wordcraft: the title bar gets a Home icon that posts wordcraft:back to the suite shell
 
-Owner 2026-12-15: the Hoshiya shell's top row is gone, so Docs needs its own way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server wrapper does not send back=1): the desktop title bar shows a house icon (the Backstage Home icon, tooltip and accessible name "Home") right after the AutoSave switch, which posts wordcraft:back. Without back=1 there is no icon and nothing changes.
+Owner 2026-12-15: the suite shell's top row is gone, so Docs needs its own way back to the shell. Page opened with ?host=parent&back=1 (the shell only; the document server wrapper does not send back=1): the desktop title bar shows a house icon (the Backstage Home icon, tooltip and accessible name "Home") right after the AutoSave switch, which posts wordcraft:back. Without back=1 there is no icon and nothing changes.
 - ui-egui lib.rs, chrome.rs: WordApp::host_home; the icon; test title_bar_home_goes_to_the_host_only_when_embedded.
 - wordcraft-web host.rs, web.rs: Bridge::home_fn posts wordcraft:back; set when the page has back=1.
 ---
@@ -28,7 +28,7 @@ index 4f5aecc4..4c3b2eda 100644
  //!   builds an accessible command palette from it (the canvas has no DOM for a screen reader).
  //! - `wordcraft:run` (from the parent): `{ id }`, run that command as a button would. The answer,
  //!   `wordcraft:ran` (to the parent), is `{ id, ok, error }`.
-+//! - `wordcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the Hoshiya shell).
++//! - `wordcraft:back` (to the parent): Home in the title bar was clicked, only when the page was opened with `back=1` (the suite shell).
  //! - `wordcraft:focus` (from the parent): put keyboard focus back on the document.
  //! - `wordcraft:focusOut` (to the parent): `{ palette }`, the user pressed F6 (leave the editor, `palette`
  //!   false) or F1 (open the command palette, `palette` true); a canvas swallows Tab, so these are the
@@ -36,7 +36,7 @@ index 4f5aecc4..4c3b2eda 100644
          }));
      }
  
-+    /// Home in the title bar goes back to the parent's home page (`?back=1`, the Hoshiya shell only).
++    /// Home in the title bar goes back to the parent's home page (`?back=1`, the suite shell only).
 +    pub fn home_fn(&self) -> Box<dyn Fn()> {
 +        let bridge = self.clone();
 +        Box::new(move || {
@@ -77,7 +77,7 @@ index 728302bd..c25e8c50 100644
          assert_eq!(MacTitleBar::around_lights(40.0, 10.0, 12.0), MacTitleBar::default());
      }
  
-+    /// Inside the Hoshiya shell (`back=1`) the title bar has a Home icon that calls the host; without it there is none.
++    /// Inside the suite shell (`back=1`) the title bar has a Home icon that calls the host; without it there is none.
 +    #[test]
 +    fn title_bar_home_goes_to_the_host_only_when_embedded() {
 +        let run = |embedded: bool| {
@@ -125,7 +125,7 @@ index 09b9402f..6201a73e 100644
      pub session: Session,
      pub ui: UiState,
      pub services: Services,
-+    /// Inside the Hoshiya shell (`?host=parent&back=1`): the title bar shows a Home icon that calls this, which goes back to the shell's home page.
++    /// Inside the suite shell (`?host=parent&back=1`): the title bar shows a Home icon that calls this, which goes back to the shell's home page.
 +    pub host_home: Option<Box<dyn Fn()>>,
      pub printing: printing::State,
      print_feedback_seen: Option<printing::Feedback>,

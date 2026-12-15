@@ -489,7 +489,7 @@ test('18 a panic in the editor is answered with failed: the panic message and wh
   expect(await count(page, 'wordcraft:opened')).toBe(0);
 });
 
-// Owner 2026-12-15: the Hoshiya shell has no row of its own over the editor, so Docs' title bar gets a Home icon (after the AutoSave switch) when the shell
+// Owner 2026-12-15: the suite shell has no row of its own over the editor, so Docs' title bar gets a Home icon (after the AutoSave switch) when the shell
 // opens it with back=1 (wordcraft/0198); it posts wordcraft:back. Without back=1 there is no such icon: the same spot is the Save button.
 const HOME_AT = { x: 113, y: 19 };
 test('21 back=1: the title bar Home icon posts wordcraft:back to the host', async ({ page }) => {

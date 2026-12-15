@@ -554,7 +554,7 @@ pub struct WordApp {
     pub session: Session,
     pub ui: UiState,
     pub services: Services,
-    /// Inside the Hoshiya shell (`?host=parent&back=1`): the title bar shows a Home icon that calls this, which goes back to the shell's home page.
+    /// Inside the suite shell (`?host=parent&back=1`): the title bar shows a Home icon that calls this, which goes back to the shell's home page.
     pub host_home: Option<Box<dyn Fn()>>,
     pub printing: printing::State,
     print_feedback_seen: Option<printing::Feedback>,
