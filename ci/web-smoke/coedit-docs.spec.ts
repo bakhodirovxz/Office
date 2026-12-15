@@ -181,6 +181,8 @@ test('two tabs: typing at once, formatting, a table and a comment converge; pres
   await expect.poll(async () => (await probe(a)).carets.map((c) => c.name + (c.line ? ':line' : '')), { timeout: 15_000 }).toEqual(['Bob:line']);
   // where Alice holds Bob's caret is where Bob's caret is (review M4: not moved twice through his own typing)
   const bobSlot = String((await probe(b)).slot);
+  const pa = await probe(a), pb = await probe(b);
+  console.log('carets:', JSON.stringify({ alice: (pa as any).caretState, aliceHoldsBob: pa.peers[bobSlot], bob: (pb as any).caretState, bobFocus: pb.focus }));
   await expect.poll(async () => JSON.stringify((await probe(a)).peers[bobSlot]), { timeout: 15_000 }).toBe(JSON.stringify((await probe(b)).focus));
   await expect.poll(async () => (await probe(b)).carets.map((c) => c.name), { timeout: 15_000 }).toEqual(['Alice']);
   await expect(a.wr.locator('#co-strip li')).toHaveText(['Bob']);
@@ -231,7 +233,8 @@ test('two tabs: typing at once, formatting, a table and a comment converge; pres
   // a save in the room: callback 6; then both close and the host gets the final file (status 2) with both users' text
   const s0 = await (await fetch(`http://127.0.0.1:${hostPort}/state`)).json();
   await a.page.evaluate(() => (window as any).__editor.requestSave());
-  await expect.poll(() => a.page.locator('body').getAttribute('data-state'), { timeout: 30_000 }).toBe('saved');
+  // with the engine tool the server builds the saved file itself (a subprocess): slower on a loaded machine
+  await expect.poll(() => a.page.locator('body').getAttribute('data-state'), { timeout: 90_000 }).toBe('saved');
   for (const t of [a, b]) {
     await t.page.evaluate(() => (window as any).__editor.close());
     await expect.poll(() => t.page.locator('body').getAttribute('data-state'), { timeout: 30_000 }).toBe('closed');

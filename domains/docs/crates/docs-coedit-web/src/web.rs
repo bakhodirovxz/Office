@@ -99,6 +99,7 @@ fn probe(app: &mut WordApp, b: &Bridge) -> String {
         "peers": l.map(|l| l.peers.iter().map(|(k, p)| (k.to_string(), serde_json::json!(p.f))).collect::<serde_json::Map<_, _>>()),
         "focus": focus,
         "sentGroups": l.map(|l| l.sent_groups),
+        "caretState": l.map(|l| l.caret_state()),
         "n": FRAMES.with(|f| f.get()),
         "text": text,
         "comments": comments,
