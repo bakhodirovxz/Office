@@ -90,12 +90,16 @@ fn a_refused_group_is_taken_back_and_the_rest_goes_on() {
     let out = room::outgoing(&mut s);
     assert!(out.len() >= 3);
     assert!(out.windows(2).all(|w| w[1].prev == w[0].cseq), "each group names the one before it");
-    // the first group is too large for the server, the rest are refused as out of order
+    // the first group is too large for the server; the ordering rule (the reference sequencer, the server's rule) then refuses
+    // every later one of the batch as out of order: none of them enters the log before the client has taken the first back
+    let mut seq = Sequencer::default();
     let ev = room::refused(&mut s, out[0].cseq, "too_large");
     assert!(matches!(&ev[..], [Event::Dropped(t)] if t.contains('A')), "{ev:?}");
     for g in &out[1..] {
+        assert!(matches!(seq.submit(1, g.cseq, g.base, g.prev, g.payload.clone()), Reply::OutOfOrder), "group {} logged out of order", g.cseq);
         room::refused(&mut s, g.cseq, "out_of_order");
     }
+    assert_eq!(seq.head(), 0);
     let para = |s: &Session, i: usize| s.doc.body[i].as_para().map(|p| p.text.clone()).unwrap_or_default();
     // each keystroke is a group: the first A is taken back, the other two stay
     assert!(para(&s, 1).starts_with("AA") && !para(&s, 1).starts_with("AAA"), "the refused keystroke left the editor: {:?}", para(&s, 1));
@@ -105,17 +109,18 @@ fn a_refused_group_is_taken_back_and_the_rest_goes_on() {
     let ev = room::refused(&mut s, again[0].cseq, "rate");
     assert_eq!(ev, vec![Event::Retry("rate".into())]);
     for g in &again[1..] {
+        assert!(matches!(seq.submit(1, g.cseq, g.base, g.prev, g.payload.clone()), Reply::OutOfOrder));
         room::refused(&mut s, g.cseq, "out_of_order");
     }
     assert!(room::outgoing(&mut s).is_empty(), "held");
     room::resume(&mut s);
     let last = room::outgoing(&mut s);
     assert_eq!(last.len(), again.len());
-    // what is sent is exactly what the editor holds
-    let mut d = base.clone();
+    // the log takes the batch now, and what it holds is exactly what the editor holds
     for g in &last {
-        apply_group(&mut d, &decode(&g.payload).expect("payload"));
+        assert!(matches!(seq.submit(1, g.cseq, g.base, g.prev, g.payload.clone()), Reply::Accepted { .. }));
     }
+    let d = replay(&base, &seq);
     assert!(docs_coedit::capture::doc_eq(&d, &s.doc), "{}", common::first_diff(&s.doc, &d));
 }
 
@@ -281,4 +286,27 @@ fn a_mid_session_snapshot_keeps_revision_ids_for_joiners_and_the_final_file() {
     let i = p.text.find("TRK").expect("tracked text");
     let author = p.props_of_char(i).ins.and_then(|r| fin.revisions.get(r as usize)).map(|r| r.author.clone());
     assert_eq!(author.as_deref(), Some("User2"));
+}
+
+/// Second review N8: a snapshot naming one revision id twice is refused (one record would silently replace the other).
+#[test]
+fn a_snapshot_with_a_revision_id_twice_is_refused() {
+    let d = common::tracked_doc();
+    assert!(d.revisions.len() >= 2, "the fixture has revisions");
+    let snap = docs_coedit::snapshot(&d);
+    assert!(docs_coedit::from_snapshot(&snap).is_ok());
+    let mut v: serde_json::Value = serde_json::from_slice(&snap).expect("json");
+    let first = v["revIds"][0].clone();
+    v["revIds"][1] = first;
+    assert!(docs_coedit::from_snapshot(&serde_json::to_vec(&v).expect("json")).is_err());
+}
+
+/// Second review N3: a client made fresh for a reload of the same session continues after the server's last group of it.
+#[test]
+fn a_fresh_client_of_the_same_session_continues_after_its_last_group() {
+    let mut c = Client::new(Document::new(), 3, 1);
+    c.welcomed(7);
+    c.local(vec![Step::Notice { text: "x".into() }], true);
+    let out = c.outgoing();
+    assert_eq!((out[0].cseq, out[0].prev), (8, 7));
 }

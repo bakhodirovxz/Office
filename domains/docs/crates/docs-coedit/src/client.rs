@@ -202,6 +202,14 @@ impl Client {
         self.seq
     }
 
+    /// The server's `welcome` named `last` as this session's last group in the log (`steps.md` 3): new groups continue after
+    /// it. A client made fresh for a reload of the same session (a resync) must call it before its first group, or its groups
+    /// would reuse cseqs the server already holds and be dropped as resends.
+    pub fn welcomed(&mut self, last: u64) {
+        self.last_logged = self.last_logged.max(last);
+        self.next_cseq = self.next_cseq.max(last + 1);
+    }
+
     /// Sending may go on after an [`Event::Retry`].
     pub fn resume(&mut self) {
         self.hold = false;

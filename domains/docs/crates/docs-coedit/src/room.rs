@@ -152,6 +152,11 @@ pub fn reject(s: &mut Session, cseq: u64, head: u64) {
     with_room(s, |r, _| r.client.on_reject(cseq, head));
 }
 
+/// The server's `welcome` for this session named `last` as its last group in the log ([`Client::welcomed`]).
+pub fn welcomed(s: &mut Session, last: u64) {
+    with_room(s, |r, _| r.client.welcomed(last));
+}
+
 /// The connection is back: the seq for `hello` (pending groups go again with [`outgoing`]).
 pub fn reconnect(s: &mut Session) -> Option<u64> {
     with_room(s, |r, _| r.client.reconnect())

@@ -64,6 +64,9 @@ pub fn from_snapshot(bytes: &[u8]) -> Result<Document, String> {
     if s.rev_ids.len() != doc.revisions.len() {
         return Err(format!("snapshot: {} revision ids for {} revisions", s.rev_ids.len(), doc.revisions.len()));
     }
+    if s.rev_ids.iter().collect::<std::collections::BTreeSet<_>>().len() != s.rev_ids.len() {
+        return Err("snapshot: a revision id twice".into()); // one record would silently replace the other
+    }
     if !apply::doc_valid(&doc) {
         return Err("snapshot: malformed content".into());
     }
