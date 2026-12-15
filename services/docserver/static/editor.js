@@ -155,9 +155,10 @@
         if (!(d.bytes instanceof ArrayBuffer)) return;
         // in a room only the keeper sends the recovery copy (server-protocol.md: one upload per room instead of one per user); the others
         // keep it as their close's final copy (the editor counts it as handed over, so its own final copy is null)
-        if (S.cx && !S.cx.keeper()) { S.unsent = d.bytes; return; }
+        if (S.cx && !S.cx.keeper()) { S.unsent = d.bytes; S.unsentSeq = S.cx.seq(); return; }
         // until stored, the copy is also the close's final copy: this request dies with the page, and the editor counts it as handed over
         S.unsent = d.bytes;
+        if (S.cx) S.unsentSeq = S.cx.seq();
         try { await api('/autosave' + seqQ(), { method: 'POST', body: d.bytes }); if (S.unsent === d.bytes) S.unsent = null; }
         catch (e) { emit('onWarning', { warningCode: 2, warningDescription: 'the recovery copy could not be stored' }); }
         break;
@@ -318,6 +319,8 @@
   function finalCopy() {
     var b = null;
     try { var w = S.frame && S.frame.contentWindow; b = w && typeof w.__hostFinalCopy === 'function' ? w.__hostFinalCopy() : null; } catch (e) { b = null; }
+    // in a room the copy names the room position it holds: the editor's now, or the one the kept autosave was made at
+    if (S.cx) S.finalSeq = b ? S.cx.seq() : S.unsentSeq;
     return b || S.unsent || null;
   }
 
@@ -337,12 +340,12 @@
         // shortcut: the browser's keepalive budget (64 KiB per page) cannot carry a larger copy out of a page that is going away, so
         // pagehide closes without it (the last autosave, at most 30 s old, is kept); upgrade when fetchLater() can carry it.
         if (!unloading) {
-          try { await api('/autosave' + seqQ(), { method: 'POST', body: body }); }
+          try { await api('/autosave' + (S.cx ? '?seq=' + S.finalSeq : ''), { method: 'POST', body: body }); }
           catch (e) { emit('onWarning', { warningCode: 2, warningDescription: 'the recovery copy could not be stored' }); }
         }
         body = null;
       }
-      return (await api('/close' + seqQ(), { method: 'POST', keepalive: true, body: body || undefined })).json();
+      return (await api('/close' + (S.cx && body ? '?seq=' + S.finalSeq : seqQ()), { method: 'POST', keepalive: true, body: body || undefined })).json();
     })().catch(function () { return { status: 0 }; });
     var c = await S.closing;
     // a close the host did not acknowledge is queued by the server and retried; the host page is told it is not saved yet

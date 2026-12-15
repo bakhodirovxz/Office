@@ -71,6 +71,16 @@ delta_br_max = 163840        # delta +137,654 B brotli at Phase 2 WP12 (clean ch
 js_br_max = 24576
 upstream_growth_warn = 0.05
 
+# The co-edit build of the Docs web app (PLAN phase 9 WP6, owner P9-O13 = a): `docs-web --features coedit`, dist/docs-web-coedit, served at
+# /docs-coedit/ and fetched by the docserver wrapper only when a co-editing room opens (instead of the default build, never beside it).
+# Its own absolute budget, so the default [docs] budget above is not raised (`ci.sh sizes` row `docs+co`; skipped when not built).
+# Measured 2026-12-15 (p9-web, docs/phase9/wp6-wp7.md section 3.1): 10,281,306 B brotli = the default Docs build (9,979,728 B, byte-identical
+# to phase-9) + 301,578 B (docs-coedit: steps, capture, apply, rebase, client; the bridge; wordcraft's `coedit` seam). wasm_br_max = the [docs]
+# budget (10,002,720) + ceil(1.10 x 301,578 / 16 KiB) x 16 KiB (344,064). JS glue 21,216 B.
+[docs-coedit]
+wasm_br_max = 10346784
+js_br_max = 24576
+
 # The uz-translit npm package (PLAN phase 2 section 7; `scripts/ci.sh translit-npm` builds it, `sizes` checks it). Not an
 # upstream-based domain: no base, the budget is the measured value + 10 %, rounded up to 16 KiB (the rule above).
 # Measured 2026-10-20 (v0.1.0, wasm-opt -Oz): wasm raw 72345, gzip 36169, brotli 30671; JS glue brotli 3142; tarball 46771.

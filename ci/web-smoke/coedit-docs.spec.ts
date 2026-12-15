@@ -193,7 +193,7 @@ test('two tabs: typing at once, formatting, a table and a comment converge; pres
   await focus(a); await run(a, 'caret.docStart'); await a.page.keyboard.press('Shift+Control+ArrowRight');
   const [tb, cm] = await Promise.all([run(b, 'insert.table', { rows: 2, cols: 3 }), run(a, 'review.newComment', { text: 'Alice notes this' })]);
   expect([tb.ok, cm.ok], JSON.stringify([tb, cm])).toEqual([true, true]);
-  // Bob types in the first cell, Alice inserts a row below it (C7 live)
+  // Bob types in the first cell of the table he just made; Alice's comment travels at the same time
   await typeIn(b, 'cell', 30);
   p = await converged([a, b]);
   expect([p.tables, p.comments]).toEqual([1, 1]);

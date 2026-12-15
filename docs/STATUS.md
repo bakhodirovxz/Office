@@ -2607,6 +2607,20 @@ installer stays the path for replacing a running ONLYOFFICE container.
   WebSocket could pass). **Not done:** the Docker rehearsal with two users (the Docker daemon was not running on this PC, and it needs
   the WP6 web client for two browsers); comment and review step policies (need stream A's step kinds); `docs-cli coedit-apply` is
   stream A's (a test double stands in).
+- **WP6 + WP7 (web: transport, editor bridge, presence, offline and reconnect) done 2026-12-15 on branch `p9-web` (not merged),
+  `docs/phase9/wp6-wp7.md`:** the co-edit module is a second build of the Docs web app (`docs-web --features coedit`,
+  `dist/docs-web-coedit`, `/docs-coedit/`, owner P9-O13 = a) linking the new crate `docs-coedit-web` (bridge, room calls, presence,
+  remote carets); carried patch `wordcraft/0175` (one line of `web.rs` in place, the rest at the end of the file). **The default Docs
+  wasm is byte-for-byte unchanged** (SHA-256 equal to `phase-9`, 9,979,728 B brotli). **Co-edit build 10,281,306 B brotli (+301,578),
+  new budget row `[docs-coedit]` 10,346,784** (owner W-O1). Wrapper: `/ds/coedit.js` (lazy, 4,979 B brotli): WebSocket, long poll,
+  reconnect, users strip, offline status, the O6 notices panel with Copy, resync; saves/autosave/close tagged `?seq=`. 19 shell strings
+  in four languages (`reviewed:agent-opus:2026-12-15`). Playwright `coedit-docs.spec.ts` against a real room: **7 of 7 pass**
+  (two tabs with typing, bold, a table, a comment, presence; IME composition held; **C14 live: 300 s offline, 118 groups, 32 of 32
+  words kept**; server restart re-converged in 2.97 s; C6 drop and a refused large paste told; long poll; view-only). Keystroke to the
+  other tab's model p50 251-389 ms, p95 397-590 ms (upper bound, SwiftShader, through the test seam). Fixed on the way: a save in a
+  room was always `catch_up` (the save stamp moved the head; `room::unstamp`), a big paste closed the socket forever (`welcome.max_step`),
+  a non-keeper's close carried no final copy. Owner decisions W-O1..W-O3 (budget row, idle close for offline co-editors, final file
+  without `coedit_cli`). Not done: phone/emulator, plugins and protected documents (WP9), author stamping (WP8), full `ci.sh lint`.
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.
