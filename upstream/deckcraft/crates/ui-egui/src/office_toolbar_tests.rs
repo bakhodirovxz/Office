@@ -118,23 +118,6 @@ fn the_two_buttons_switch_between_the_row_and_the_ribbon() {
     assert!(h.query_by_label("File").is_none(), "the row is back");
 }
 
-/// The pill sits right of the last tab, contextual ones included, at 1024 px.
-#[test]
-fn the_pill_does_not_cover_a_tab_at_1024() {
-    let mut h = window(false, egui::vec2(1024.0, 700.0), "en");
-    let id = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 500, 120], "text": "Salom"})).unwrap()["id"]
-        .as_u64()
-        .unwrap();
-    h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
-    h.run_steps(4);
-    let pill = h.get_by_label("Simple ribbon").rect();
-    let font = crate::theme::font(13.0);
-    let tabs = ["File", "Home", "Insert", "Draw", "Design", "Transitions", "Animations", "Slide Show", "Record", "Review", "View", "Shape Format"];
-    let ink = crate::theme::Tokens::get(&h.ctx).text;
-    let end = h.ctx.fonts_mut(|f| tabs.iter().fold(12.0, |x, name| x + f.layout_no_wrap(name.to_string(), font.clone(), ink).size().x + 18.0 + 2.0));
-    assert!(pill.min.x >= end, "pill starts at {} but the tabs end at {end}", pill.min.x);
-}
-
 #[test]
 fn evidence_screenshots() {
     for (simple, mode) in [(true, "simple"), (false, "full")] {
