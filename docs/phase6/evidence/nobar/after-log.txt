@@ -1,19 +1,5 @@
 docs 1280x800: frame at y=0 1280x800, shell row 1 px high, focus on IFRAME
 docs 1280x800: save downloaded wp13.docx, toast "Saved: wp13.docx", toast shown true
 docs 1280x800: Home button while focused 76x41 at y=10
+docs 1280x800: click on the editor's Home -> shell home visible: true
 docs 915x412: frame at y=0 915x412, shell row 1 px high, focus on IFRAME
-sheets 1280x800: frame at y=0 1280x800, shell row 1 px high, focus on IFRAME
-sheets 1280x800: save downloaded survey.xlsx, toast "Saved: survey.xlsx", toast shown true
-sheets 1280x800: Home button while focused 76x41 at y=10
-sheets 1280x800: click on the editor's Home -> shell home visible: true
-sheets 915x412: frame at y=0 915x412, shell row 1 px high, focus on IFRAME
-slides 1280x800: frame at y=0 1280x800, shell row 1 px high, focus on IFRAME
-slides 1280x800: save downloaded survey.pptx, toast "Saved: survey.pptx", toast shown true
-slides 1280x800: Home button while focused 76x41 at y=10
-slides 1280x800: click on the editor's Home -> shell home visible: true
-slides 915x412: frame at y=0 915x412, shell row 1 px high, focus on IFRAME
-pdf 1280x800: frame at y=0 1280x800, shell row 1 px high, focus on IFRAME
-pdf 1280x800: save downloaded survey.pdf, toast "Saved: survey.pdf", toast shown true
-pdf 1280x800: Home button while focused 76x41 at y=10
-pdf 1280x800: click on the editor's Home -> shell home visible: true
-pdf 915x412: frame at y=0 915x412, shell row 1 px high, focus on IFRAME
