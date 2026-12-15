@@ -73,12 +73,13 @@ http.createServer(async (req, res) => {
         ...(u.searchParams.get('type') ? { type: u.searchParams.get('type') } : {}), // signed with the rest
         documentType: TYPES[ext],
         document: {
-          fileType: ext, title: name, key: `${name.replace(/\W/g, '_')}_v${d.version}_${crypto.randomBytes(4).toString('hex')}`,
+          // ?key= names the document key (co-editing: the same key is the same room, PLAN phase 9); else a fresh one per open
+          fileType: ext, title: name, key: u.searchParams.get('key') || `${name.replace(/\W/g, '_')}_v${d.version}_${crypto.randomBytes(4).toString('hex')}`,
           url: `${SELF_URL}/file?doc=${name}&t=${sign({ doc: name, exp: Math.floor(Date.now() / 1000) + 3600 })}`,
           permissions: { edit, download: true, print: true, review: false, comment: edit },
         },
         editorConfig: {
-          mode: edit ? 'edit' : 'view', lang: 'en', user: { id: 'u1', name: 'Test User' },
+          mode: edit ? 'edit' : 'view', lang: u.searchParams.get('lang') || 'en', user: { id: u.searchParams.get('user') || 'u1', name: u.searchParams.get('uname') || 'Test User' },
           ...(edit ? { callbackUrl: `${SELF_URL}/callback?doc=${name}`, customization: { forcesave: true } } : {}),
         },
       };
