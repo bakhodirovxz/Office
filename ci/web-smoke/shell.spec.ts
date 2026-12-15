@@ -275,7 +275,9 @@ for (const [i, e] of EDITORS.entries()) {
   test(`${e}: the frame is opened with back=1 and <prefix>:back returns to the home screen`, async ({ page }) => {
     test.skip(!have(e), `${e}-web is not built`);
     await page.goto(base + '/');
-    await page.locator('#cards li').nth(i).getByRole('button').click();
+    // the PDF card asks for a file, the others start a blank document
+    if (e === 'pdf') await page.setInputFiles('#file', path.join(ROOT, 'scripts/mobile/fixtures/survey.pdf'));
+    else await page.locator('#cards li').nth(i).getByRole('button').click();
     await expect(page.locator('iframe')).toHaveAttribute('src', /[?&]back=1(&|$)/);
     await editorUp(page, `/${e}/`);
     const frame = await frameAt(page, `/${e}/`);
