@@ -87,8 +87,9 @@ capture). Apply goes through the `Document`/`Paragraph` primitives only, never a
 
 The server never transforms steps. It keeps the room's log: `seq` 1, 2, 3, ... in arrival order. A group with envelope
 `(client c, client seq k, base server seq b, prev p)` is **accepted iff every log entry with `seq > b` was submitted by the same
-client `c`** (the client has seen everything else) **and `p` is `c`'s last group in the log** (0 for none; refused `out_of_order`
-otherwise, so a client's groups never enter the log out of their order when an earlier one of the same batch was not taken). Accepted: appended (`seq = head + 1`), acked to `c` with `(k, seq)`, relayed to the others
+client `c`** (the client has seen everything else) **and `p` is `c`'s last group in the log** (0 for none; always checked, refused `out_of_order`
+otherwise, so a client's groups never enter the log out of their order when an earlier one of the same batch was not taken; the
+server keeps each slot's last group across log compaction and restarts). Accepted: appended (`seq = head + 1`), acked to `c` with `(k, seq)`, relayed to the others
 with `(seq, c, user, payload)`. Not accepted: answered `reject (k, head)`; the client receives the missing entries (they were sent
 to it before the reject on the same ordered link), rebases its pending groups and sends them again with a new base.
 
@@ -107,7 +108,9 @@ to it before the reject on the same ordered link), rebases its pending groups an
 - **Relay entries to a connection only after its `hello` was answered with the tail**, so a reconnecting client never sees an
   entry newer than the tail first (that would be a gap: the client then asks for a resync).
 - `client id` must stay the same across reconnects of one editor instance; `client seq` grows by one per group and is never reused,
-  so a group sent again after a reconnect whose `(c, k)` is already in the log is acked again, not appended twice.
+  so a group sent again after a reconnect whose `(c, k)` is already in the log is acked again, not appended twice. A `k` at or below
+  `c`'s last logged group is never appended, so **a client made fresh for the same session (a reload after a resync) must call
+  `Client::welcomed(welcome.last)`** (`room::welcomed`) before its first group: it continues at `last + 1` with `prev = last`.
 - On (re)connect the client says `hello {seq}` (the last seq it applied); the server sends every entry after it (the client's own
   entries count as acks), or a snapshot (section 4) when the tail was compacted.
 
@@ -130,8 +133,10 @@ reply. Past 1023 members the server refuses further editors of that room (view-o
   in `revIds`), tagged with the seq it contains. **Never use a .docx as a co-editing base mid-session**: a
   .docx round trip normalises the model, and steps addressed to the editors' model could then land elsewhere on the joiner.
   .docx bytes are only an output (saves, forcesave, the callback `url`).
-- A snapshot is produced by a client (WP6: the keeper, from its confirmed model, `POST /ds/session/{sid}/snapshot?seq=N`) or by
-  the headless apply (`--model-out`). The document route answers a joiner with the room's file at seq 0 (`x-coedit-snapshot: file`)
+- **Snapshots are built by the server**, never uploaded by an editor (review N2: one editor's doctored or buggy snapshot would become
+  what every joiner and the final file see): `docs-cli coedit-apply <snapshot or base> <log> -o out.json`, every 2,000 groups or
+  when an eighth of the log limit is used, checked with `from_snapshot` (which refuses a revision id twice) before it is stored.
+  Without the CLI the server makes none and the log is not compacted. The document route answers a joiner with the room's file at seq 0 (`x-coedit-snapshot: file`)
   or the newest model snapshot (`x-coedit-snapshot: model`, `application/json`) and its seq (`x-coedit-seq`); the headless apply
   gets the snapshot as `base.json`. A save or autosave (.docx) never becomes the room's snapshot (review C1).
 

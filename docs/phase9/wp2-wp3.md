@@ -202,6 +202,27 @@ Also found while fixing H2: the server pushed an ack before an earlier remote re
 status 6 could overtake a queued status 1 (a flaky docserver test, 1 failure in 4 runs; the save now drains the queue first, 6 of 6
 runs pass).
 
+## 4b. Second review round (2026-12-15, after `phase-9` 48a5dead)
+
+Each finding was checked against the code first; all were real. Tests are docserver `coedit::room::tests` unless said.
+
+| # | Finding | Result |
+|---|---|---|
+| N1 | The server checked `prev` only when the slot had a `last` entry: a batch [too large, keystroke after it] logged the keystroke as written while its sender reverted the first and confirmed a rebased form (one client diverged) | **Fixed.** `prev` is always checked (a slot with no group = 0), the same rule as `docs_coedit::sequencer`; `live.rs` takes an absent `prev` as 0. Each slot's last `(cseq, seq)` is kept in `room.json` at every compaction (only groups on disk), so a restart after compaction still checks the order and recognises resends. Tests: `a_refused_group_holds_back_the_rest_of_its_batch_and_a_reconnect_converges` (real room, `DocsPolicy`, docs_coedit clients: refusals `["too_large", "out_of_order"]`, convergence; it fails with the old check: only `["too_large"]`), `a_slots_order_survives_compaction_and_restart_and_a_fresh_client_continues_after_it`; docs-coedit `a_refused_group_is_taken_back_and_the_rest_goes_on` now takes its `out_of_order` answers from the reference sequencer. |
+| N2 | Any editor could upload the room's snapshot, unchecked against the log | **Fixed by removing the upload**: the server builds every snapshot itself (`Docserver::coedit_compact`: the engine tool applies the log since the current snapshot, `-o out.json`; `from_snapshot` must read it back; audited `coedit.snapshot`), every 2,000 groups or when an eighth of the log limit is used, from the 15 s maintenance loop on its own thread, one per room at a time. The route `POST /ds/session/{sid}/snapshot` is gone (the docserver test checks an upload is not taken). |
+| N3 | A client made fresh for the same session reused cseq 1..: its groups were taken as resends, never logged or answered | **Fixed.** `welcome.last` = the session's last cseq; `Client::welcomed(last)` (`room::welcomed`) continues at `last + 1` with `prev = last`. Tests: the room test above shows the swallowed edit without it and the logged one with it; docs-coedit `a_fresh_client_of_the_same_session_continues_after_its_last_group`. |
+| N4 | `DocsPolicy::admit` decoded under the room's lock | **Fixed**: the cheap checks and the rate count under the lock, the decode outside it, the rest under the lock again (a member gone meanwhile is `not_joined`). |
+| N5 | The snapshot route buffered and parsed large bodies before the seq check | **Moot** (N2: no route). |
+| N6 | A closing copy at exactly the snapshot's seq was ignored when the snapshot is a model; nothing compacted until WP6 | **Fixed**: such a copy is used (`stale_copy`). Compaction is the server's now (N2); without `coedit_cli` there is none and a long session ends at `log_full`/`quota` (documented in `server-protocol.md`). |
+| N7 | `is_model_snapshot` sniffed a leading `{` (an RTF starts with one) | **Fixed**: `room.json` says what the snapshot is (`snap_model`); the sniff is gone. The snapshot, its seq and its kind are read together under the snapshot lock (`snapshot_at`). |
+| N8 | `from_snapshot` took a revision id twice | **Fixed**: refused. docs-coedit test `a_snapshot_with_a_revision_id_twice_is_refused`. |
+| N9 | `test-ours` ran the docs workspace with `coedit` on everywhere | **Fixed** in `ci.sh`: the docs domain runs without docs-cli and docs-coedit (feature off, as shipped; `cargo tree -e features` confirms no `coedit` then), then `-p docs-cli -p docs-coedit` with it. The job itself was not run here. |
+| Tests | H1 did not check the server; the real-room test had no refusal or reconnect | **Fixed**: the refusal test checks `DocsPolicy` refusing an unreadable payload (`bad_steps`) on the real room and includes a reconnect with offline typing; the order test covers compaction, restart and a resync. |
+
+Found while fixing N2: a session's first version was the room's snapshot, which would have been a model snapshot (JSON) for a
+session that joined after one: its status 2 could have sent JSON to the host. The room now keeps the provider's file as
+`original.bin`, and a session's first version is always that file. Also `set_snapshot` is refused once the room is finishing.
+
 ## 5. Not done, not measured, open
 
 - **WP6 builds the co-edit module, the bridge messages and the loader** (section 2); nothing here runs in a browser yet. The

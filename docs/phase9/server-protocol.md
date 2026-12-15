@@ -13,7 +13,7 @@ The server stores and relays `steps`, the engine layer's payload (`steps.md`, st
    `coedit_types`) and the switch is on.
 2. `GET /ds/session/{sid}/document` as today. Two additions: the header **`X-Coedit-Seq`** is the log position the returned bytes
    already contain. When the key has a live room the bytes are the room's snapshot and the header says which seq it holds (so a second
-   user never gets a private copy from the host): the room's file at seq 0 (`X-Coedit-Snapshot: file`), else the keeper's newest model
+   user never gets a private copy from the host): the room's file at seq 0 (`X-Coedit-Snapshot: file`), else the server's newest model
    snapshot (`X-Coedit-Snapshot: model`, `application/json`, `docs_coedit::from_snapshot`; steps.md 4). Without a room the header is
    `0` for the provider's own bytes (`versions == 1`) and absent otherwise.
 3. Connect, send `hello` with that seq, apply `welcome.records` (everything after it), then go live.
@@ -38,7 +38,7 @@ passes). The session token is **not** in the URL: the first text frame is
 | `t` | Fields | Meaning |
 |---|---|---|
 | `hello` | `token` (WebSocket only), `seq` | join with the document at log position `seq` |
-| `steps` | `base`, `cseq`, `prev`, `steps` | one user action's steps, based on log position `base`; `cseq` counts the sender's groups from 1; `prev` = the sender's last group that must already be in the log (0 = none; absent = not checked) |
+| `steps` | `base`, `cseq`, `prev`, `steps` | one user action's steps, based on log position `base`; `cseq` counts the sender's groups from 1; `prev` = the sender's last group that must already be in the log (0 or absent = none; always checked) |
 | `presence` | `data` | caret and selection, any JSON; at most about 20 a second (the rest are dropped), relayed, never logged |
 | `renew` | `token` | a fresh session token |
 | `bye` | | leave (the session stays open; the close request ends it) |
@@ -47,14 +47,16 @@ passes). The session token is **not** in the URL: the first text frame is
 the same rule as `docs_coedit::sequencer`): a client may send a batch of groups on one base. A stale one is answered `reject` with
 the head, **after** the records up to that head have reached the sender (the server holds the reject until the log's sync relayed
 them): apply them, rebase your unsent groups, send again. A group whose `prev` is not the sender's last is refused `out_of_order`.
-A resend of an already taken `cseq` is answered with its `ack` (no duplicate in the log). The default step check (`DocsPolicy`) refuses
-a payload no replica can read (`bad_steps`) and a passthrough `mediaSet` (`passthrough`).
+A resend of an already taken `cseq` is answered with its `ack` (no duplicate in the log); a `cseq` at or below the sender's last one
+is never logged again, so a client made fresh for the same session (a reload after a resync) must continue after `welcome.last`. The
+server keeps each slot's last group across compactions and restarts (`room.json`). The default step check (`DocsPolicy`) refuses a
+payload no replica can read (`bad_steps`) and a passthrough `mediaSet` (`passthrough`); it decodes outside the room's lock.
 
 ## Server to client
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `welcome` | `protocol`, `room`, `client`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
+| `welcome` | `protocol`, `room`, `client`, `last`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `last` is this session's last group in the log (`cseq`, 0 = none): a new client continues at `last + 1` with `prev = last`; `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
 | `remote` | `records` | other users' records, in order |
 | `ack` | `seq`, `cseq` | your group is `seq` in the log (after the sync to disk) |
 | `reject` | `head`, `cseq` | stale base, see above |
@@ -75,10 +77,13 @@ them by `(client, cseq)` and treat them as acknowledged.
 
 All tagged with the seq the sent bytes contain, as `?seq=N`:
 - Only an **editing member of the room** may send a copy. A viewer, a later joiner of a protected document, and an edit session that never opened the live channel while a room exists get 403 or 409, and every copy must name its seq (a missing `?seq=` is 409). The seq of an autosave must be on disk already.
-- **Snapshot** `POST /ds/session/{sid}/snapshot?seq=N`: only the **keeper** sends it (about every 30 s while there is activity), the
-  room's model at `N` (`docs_coedit::snapshot`, at most 4 times the document cap). A seq past the room's snapshot becomes the new
-  snapshot (`"snapshot": true` in the answer, `snapshot` message to everyone); a body that is not a model snapshot is 400
-  `bad_snapshot`. **A .docx never becomes the room's snapshot** (review C1: a .docx round trip renumbers tracked-change revisions).
+- **Snapshots are the server's own** (review N2): no editor uploads one. Every 2,000 groups, or when an eighth of `coedit_max_log_mb`
+  is used, the server builds the room's model at its synced head from the current snapshot and the log with `docs-cli coedit-apply
+  ... -o out.json` (`coedit_cli`), checks that it reads back, stores it (`snapshot` message to everyone) and moves the older log
+  frames to the archive. **A .docx never becomes the room's snapshot** (review C1: a .docx round trip renumbers tracked-change
+  revisions). **Without `coedit_cli` there are no snapshots**: the log is never compacted, and a long session ends at `log_full` or
+  an editor's `quota` (refused; the client holds and retries). A session's first version is always the provider's original file
+  (`original.bin`), never a model snapshot.
 - **Autosave** `POST /ds/session/{sid}/autosave?seq=N`: the recovery copy (a .docx), as outside a room; it no longer moves the room's
   snapshot (`"snapshot": false`).
 - **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: taken only when `N` equals the head, else **409 `catch_up`**: apply the

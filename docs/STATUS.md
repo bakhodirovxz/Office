@@ -2587,6 +2587,14 @@ installer stays the path for replacing a running ONLYOFFICE container.
   `coedit` cargo feature. MEASURED: 10,000-session fuzz at `4826640b` with the stricter undo accounting: **0 diverged, 0 lost
   silently** of 2.94 M traced, 503 rebased steps not applied (488 joins); real-room test (3 clients, log sync held 40 ms): a lone
   client's batches 0 rejects, converged; **Docs wasm +8,810 B** over base (was +19,245; headroom 23,121 B). 285 patches = 285 rows.
+- **WP2/WP3 second review round fixed 2026-12-15 on `p9-engine` (from `phase-9` 48a5dead; `docs/phase9/wp2-wp3.md` §4b):** N1 the
+  server always checks `prev` (as the reference sequencer) and keeps each slot's last group across compaction and restart; N2 the
+  server builds every snapshot itself with `docs-cli coedit-apply -o out.json` (every 2,000 groups or an eighth of the log; the
+  editor upload route is gone); N3 `welcome.last` + `Client::welcomed`; N4 the payload decode runs outside the room lock; N5 moot;
+  N6 a closing copy at the snapshot's seq is used; N7 the snapshot's kind is in `room.json`; N8 a revision id twice is refused; N9
+  `test-ours` runs the docs domain feature-off without docs-cli/docs-coedit. Also: a session's first version is the provider's
+  original (`original.bin`), never a model snapshot. New real-room tests (refusal + DocsPolicy + reconnect; compaction + restart +
+  resync); the N1 test fails with the old check. `coedit` job ok (200 sessions, 0 diverged, 0 lost).
 - **WP4 + WP5 (document server) done on branch `p9-server`, 2026-12-14** (`services/docserver/src/coedit/`, protocol in
   `docs/phase9/server-protocol.md`): rooms keyed by (provider, `document.key`), WebSocket live channel with a long-poll fallback,
   a sequencer (a group is taken only on the current head, the client rebases), an append-only step log (length-prefixed records,
