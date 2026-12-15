@@ -35,15 +35,29 @@ fn package(tag: &str, settings: Option<&str>) -> Vec<u8> {
 struct Double;
 
 impl HeadlessApply for Double {
-    fn apply(&self, _ft: &str, base: &[u8], steps: &[Box<RawValue>]) -> Result<Vec<u8>, String> {
+    fn apply(
+        &self,
+        _ft: &str,
+        base: &[u8],
+        base_model: bool,
+        steps: &[Box<RawValue>],
+        out_model: bool,
+    ) -> Result<Vec<u8>, String> {
         assert!(base.len() > 10);
-        Ok(package(
-            &format!(
-                "applied:{}",
-                steps.iter().map(|s| s.get()).collect::<Vec<_>>().join("|")
-            ),
-            None,
-        ))
+        assert_eq!(
+            base_model,
+            base.starts_with(b"{"),
+            "the room says what its snapshot is"
+        );
+        let text = format!(
+            "applied:{}",
+            steps.iter().map(|s| s.get()).collect::<Vec<_>>().join("|")
+        );
+        Ok(if out_model {
+            docs_coedit::snapshot(&wordcraft_doc::Document::from_text(&text))
+        } else {
+            package(&text, None)
+        })
     }
 }
 
@@ -309,8 +323,9 @@ impl Ws {
     }
 
     /// One group; `steps` stands for its content and is sent inside a payload every replica can read (`pay`).
+    /// One group, named as following the sender's group `cseq - 1` (steps.md 3: each test client sends its groups in order).
     async fn steps(&mut self, base: u64, cseq: u64, steps: Value) {
-        self.send(json!({"t": "steps", "base": base, "cseq": cseq, "steps": pay(&steps)}))
+        self.send(json!({"t": "steps", "base": base, "cseq": cseq, "prev": cseq - 1, "steps": pay(&steps)}))
             .await;
     }
 }
@@ -358,10 +373,10 @@ async fn two_clients_edit_one_key_over_a_real_socket() {
         ),
         (Some("alice"), pay(&json!({"ins": "hello"})))
     );
-    // bob typed at the same time, on the old head: told to rebase, then taken
+    // bob typed at the same time, on the old head: told to rebase, then the same group is taken on the new base
     wb.steps(0, 1, json!({"ins": "world"})).await;
     assert_eq!(wb.next("reject").await["head"], 1);
-    wb.steps(1, 2, json!({"ins": "world"})).await;
+    wb.steps(1, 1, json!({"ins": "world"})).await;
     assert_eq!(wb.next("ack").await["seq"], 2);
     assert_eq!(wa.next("remote").await["records"][0]["seq"], 2);
     // a repeated or forged envelope: the server stamps the user, a message that is not JSON closes the socket
@@ -557,34 +572,21 @@ async fn forcesave_by_each_user_is_tagged_with_a_seq_and_names_the_requester() {
         package("v1", None),
         "a joiner still starts from the room's base, not from a save"
     );
-    // the keeper's model snapshot is the room's snapshot
-    let model = docs_coedit::snapshot(&wordcraft_doc::Document::new());
-    let (st, v, _) = call(
-        &w.r,
-        "POST",
-        &format!("/ds/session/{}/snapshot?seq=1", a.sid),
-        Some(&a.tok),
-        model.clone(),
-    )
-    .await;
-    assert_eq!(
-        (st, v["snapshot"].clone()),
-        (StatusCode::OK, json!(true)),
-        "{v}"
-    );
+    // the room's snapshot is the server's own (review N2): built from the log with the engine tool, never uploaded by an editor
     let (st, _, _) = call(
         &w.r,
         "POST",
         &format!("/ds/session/{}/snapshot?seq=1", a.sid),
         Some(&a.tok),
-        package("not a model", None),
+        docs_coedit::snapshot(&wordcraft_doc::Document::new()),
     )
     .await;
-    assert_eq!(
-        st,
-        StatusCode::BAD_REQUEST,
-        "a .docx is not taken as the room's snapshot"
-    );
+    assert_ne!(st, StatusCode::OK, "no editor uploads the room's snapshot");
+    assert_eq!(w.ds.coedit_compact_all(), 1);
+    let model = docs_coedit::snapshot(&wordcraft_doc::Document::from_text(&format!(
+        "applied:{}",
+        pay(&json!({"n": 1}))
+    )));
     assert_eq!(wa.next("snapshot").await["seq"], 1);
     // a joiner now starts from the model snapshot and the seq it holds
     let c = w.open("c", true).await;
@@ -596,7 +598,7 @@ async fn forcesave_by_each_user_is_tagged_with_a_seq_and_names_the_requester() {
         vec![],
     )
     .await;
-    assert_eq!(doc, model, "the snapshot is the keeper's model at seq 1");
+    assert_eq!(doc, model, "the snapshot is the server's model at seq 1");
     let mut wc = w.connect(&c, 1).await;
     let wel = wc.next("welcome").await;
     assert_eq!(

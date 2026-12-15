@@ -3,18 +3,22 @@
 //! converter's pattern; the server links no engine).
 //!
 //! The command is `<cli> coedit-apply <base-file> <steps.jsonl> -o <out-file>`: one `steps` payload per line, in log order. `docs-cli
-//! coedit-apply` is stream A's (docs/phase9/steps.md); until it is there the server runs without it (`coedit_cli` unset) and falls back
-//! to the newest snapshot, saying so in the audit log.
+//! coedit-apply` is stream A's (docs/phase9/steps.md); without it (`coedit_cli` unset) the server falls back to the newest snapshot,
+//! saying so in the audit log, and makes no snapshots (the log is never compacted). The same tool builds the room's snapshots: a
+//! `.json` output is a model snapshot (`docs_coedit::snapshot`).
 use serde_json::value::RawValue;
 use std::path::PathBuf;
 
 pub trait HeadlessApply: Send + Sync {
-    /// The document of type `file_type` with `steps` applied to `base`, or why it could not be made (the text never holds content).
+    /// The document of type `file_type` with `steps` applied to `base` (`base_model`: a model snapshot, else a file of that type),
+    /// written as a file of that type or, `out_model`, as a model snapshot; or why it could not be made (the text never holds content).
     fn apply(
         &self,
         file_type: &str,
         base: &[u8],
+        base_model: bool,
         steps: &[Box<RawValue>],
+        out_model: bool,
     ) -> Result<Vec<u8>, String>;
 }
 
@@ -29,7 +33,9 @@ impl HeadlessApply for CliApply {
         &self,
         file_type: &str,
         base: &[u8],
+        base_model: bool,
         steps: &[Box<RawValue>],
+        out_model: bool,
     ) -> Result<Vec<u8>, String> {
         use std::process::{Command, Stdio};
         // at most two at a time: each is a whole engine process holding the document in memory
@@ -54,13 +60,17 @@ impl HeadlessApply for CliApply {
         let run = || -> Result<Vec<u8>, String> {
             let (b, s, o) = (
                 // a model snapshot is read as one (`.json`, steps.md 4); the provider's file at seq 0 by its type
-                dir.join(if super::is_model_snapshot(base) {
+                dir.join(if base_model {
                     "base.json".to_string()
                 } else {
                     format!("base.{file_type}")
                 }),
                 dir.join("steps.jsonl"),
-                dir.join(format!("out.{file_type}")),
+                dir.join(if out_model {
+                    "out.json".to_string()
+                } else {
+                    format!("out.{file_type}")
+                }),
             );
             std::fs::write(&b, base).map_err(|e| e.to_string())?;
             let lines: Vec<&str> = steps.iter().map(|x| x.get()).collect();

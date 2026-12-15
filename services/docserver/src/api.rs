@@ -218,14 +218,19 @@ async fn document(State(ds): Ds, cl: Cl, Path(sid): Path<String>, h: HeaderMap) 
         let (d, r2) = (ds.clone(), rec.clone());
         blk(move || d.coedit_document(&r2)).await??
     };
-    if let Some((b, seq)) = live {
+    if let Some((b, seq, model, orig)) = live {
         if rec.versions.is_empty() {
+            // the session's first version is a file for the host: the provider's original, never a model snapshot
+            let first = if model { orig } else { Some(b.clone()) };
+            let Some(first) = first else {
+                return Err(ApiError::from(SessErr::Io(
+                    "the room's original file is missing".into(),
+                )));
+            };
             let (d, s, p) = (ds.clone(), sid.clone(), rec.provider.clone());
-            let bb = b.clone();
-            blk(move || d.put_version(&s, &bb, &p, false, now())).await??;
+            blk(move || d.put_version(&s, &first, &p, false, now())).await??;
         }
-        // the provider's file at seq 0, else a client's model snapshot (steps.md 4): the editor tells them apart by this header
-        let model = crate::coedit::is_model_snapshot(&b);
+        // the provider's file at seq 0, else the server's model snapshot (steps.md 4): the editor tells them apart by this header
         let ct = if model {
             "application/json"
         } else {
@@ -369,50 +374,14 @@ async fn autosave(
     editable(&rec)?;
     let body = read_body(&ds, body).await?;
     check_body(&ds, &rec, &body)?;
-    // in a live room the copy must still name its seq (coedit_gate); it is the recovery copy only, the room's snapshot is the
-    // keeper's model snapshot (`snapshot` route, steps.md 4)
+    // in a live room the copy must still name its seq (coedit_gate); it is the recovery copy only: the room's snapshots are the
+    // server's own (`coedit_compact`, steps.md 4)
     blk(move || {
         ds.coedit_gate(&rec, seq)?;
         ds.put_autosave(&sid, &body, now())
     })
     .await??;
     json_ok(json!({"ok": true, "snapshot": false}))
-}
-
-/// `POST /ds/session/{sid}/snapshot?seq=N`: an editor of a live room (the keeper, about every 30 s of activity) sends the room's model
-/// snapshot at `N` (`docs_coedit::snapshot`, steps.md 4). It becomes what joiners start from and what the headless apply builds on.
-async fn snapshot(
-    State(ds): Ds,
-    cl: Cl,
-    Path(sid): Path<String>,
-    RawQuery(q): RawQuery,
-    h: HeaderMap,
-    body: Body,
-) -> Res {
-    let seq = seq_of(q);
-    let rec = authorize(&ds, &h, &sid, false, "snapshot", &client(cl))?;
-    editable(&rec)?;
-    // a model is larger than its .docx: four times the document cap
-    let body = axum::body::to_bytes(body, (ds.max_document_mb << 22) as usize)
-        .await
-        .map_err(|_| ApiError::from(SessErr::TooLarge))?;
-    if !crate::coedit::is_model_snapshot(&body) || docs_coedit::from_snapshot(&body).is_err() {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "bad_snapshot",
-            "not a model snapshot the engine can read",
-        ));
-    }
-    let taken = blk(move || {
-        let Some((room, s)) = ds.coedit_gate(&rec, seq)?.zip(seq) else {
-            return Err(SessErr::Conflict(
-                "no co-editing room for this document".into(),
-            ));
-        };
-        Ok::<_, SessErr>(room.set_snapshot(s, &body))
-    })
-    .await??;
-    json_ok(json!({"ok": true, "snapshot": taken}))
 }
 
 /// `POST /ds/session/{sid}/ping`: the editor page is still open (every minute); without it an edit session is closed when idle.
@@ -660,7 +629,6 @@ impl Docserver {
             .route("/ds/session/{sid}/document", get(document))
             .route("/ds/session/{sid}/save", post(save))
             .route("/ds/session/{sid}/autosave", post(autosave))
-            .route("/ds/session/{sid}/snapshot", post(snapshot))
             .route("/ds/session/{sid}/dirty", post(dirty))
             .route("/ds/session/{sid}/ping", post(ping))
             .route("/ds/session/{sid}/close", post(close))

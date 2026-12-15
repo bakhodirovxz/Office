@@ -286,12 +286,13 @@ impl Docserver {
         Ok(Some(r))
     }
 
-    /// For the document route: the live room's snapshot and the seq it holds, when this key has a room. The snapshot is the provider's
-    /// file at seq 0, else the model snapshot a client uploaded (`is_model_snapshot`, steps.md 4).
+    /// For the document route: the live room's snapshot, the seq it holds and whether it is a model snapshot (steps.md 4; the server
+    /// builds them, `coedit_compact`), with the provider's original file when it is (a session's first version must be a file).
+    #[allow(clippy::type_complexity)]
     pub(crate) fn coedit_document(
         &self,
         rec: &SessionRecord,
-    ) -> Result<Option<(Vec<u8>, u64)>, SessErr> {
+    ) -> Result<Option<(Vec<u8>, u64, bool, Option<Vec<u8>>)>, SessErr> {
         if !self.coedit_for(rec) {
             return Ok(None);
         }
@@ -303,7 +304,10 @@ impl Docserver {
                 "the document is being saved; open it again in a moment".into(),
             ));
         }
-        Ok(r.snapshot().map(|b| (b, r.snap_seq())))
+        Ok(r.snapshot_at().map(|(b, seq, model)| {
+            let orig = if model { r.original() } else { None };
+            (b, seq, model, orig)
+        }))
     }
 
     /// The room a save, an autosave or a close copy of `rec` goes to (PLAN 6.4). While a room exists for the key, only a session that
@@ -560,14 +564,23 @@ impl Docserver {
         if head == 0 {
             return (None, "none"); // nobody typed
         }
-        let base = room.snapshot();
+        // the snapshot and the seq it holds, read together (a compaction may have stored a newer one since `snap` was read)
+        let (base, snap, model) = match room.snapshot_at() {
+            Some((b, s, m)) => (Some(b), s, m),
+            None => (None, snap, false),
+        };
         // a model snapshot (steps.md 4) is never a file for the host: only the engine tool turns it into one
-        let model = base.as_deref().is_some_and(is_model_snapshot);
         if snap == head && !model {
             return (base, "snapshot");
         }
         if let (Some(h), Some(base)) = (self.coedit.headless(), &base) {
-            match h.apply(&room.file_type(), base, &room.steps_after(snap)) {
+            match h.apply(
+                &room.file_type(),
+                base,
+                model,
+                &room.steps_after(snap),
+                false,
+            ) {
                 Ok(b)
                     if crate::ooxml::check(&b, &room.file_type(), self.max_document_mb << 20)
                         .is_ok() =>
@@ -585,7 +598,8 @@ impl Docserver {
             json!({"room": room.id, "head": head, "snapshot": snap}),
         );
         match copy {
-            Some((b, Some(s))) if s > snap => (Some(b), "stale_copy"),
+            // a copy at the snapshot's seq is as new as it, and unlike a model snapshot it is a file (review N6)
+            Some((b, Some(s))) if s > snap || (model && s == snap) => (Some(b), "stale_copy"),
             // the recovery copy the closing editor handed over (kept at the start of the grace) is newer than the snapshot
             _ if self.load_session(sid).is_some_and(|r| r.autosave.is_some()) => {
                 (None, "recovery_copy")
@@ -610,9 +624,65 @@ impl Docserver {
         self.coedit_close(sid, None, at, false).is_some()
     }
 
-    /// Long-poll members that stopped asking are gone; retired rooms leave the table.
+    /// Builds the room's snapshot at its synced head from the current snapshot and the log, with the engine tool (steps.md 4), and stores
+    /// it: the log before it is compacted, joiners start from it. The server builds every snapshot itself, so no editor can make the
+    /// room hold a document the log does not (review N2). `force`: even when not due. Ok(true) when one was stored; Ok(false) when none
+    /// was due, one is already being built, or there is no engine tool (then the log is never compacted and a long session ends at
+    /// `log_full`).
+    pub fn coedit_compact(&self, room: &Room, force: bool) -> Result<bool, String> {
+        let Some(h) = self.coedit.headless() else {
+            return Ok(false);
+        };
+        let Some(upto) = room.compaction_due(force) else {
+            return Ok(false);
+        };
+        let r = (|| {
+            let (base, snap, model) = room
+                .snapshot_at()
+                .ok_or("the room's snapshot cannot be read")?;
+            let bytes = h.apply(
+                &room.file_type(),
+                &base,
+                model,
+                &room.steps_between(snap, upto),
+                true,
+            )?;
+            docs_coedit::from_snapshot(&bytes)
+                .map_err(|_| "the engine tool's snapshot does not read back".to_string())?;
+            Ok::<_, String>(room.set_snapshot(upto, &bytes, true))
+        })();
+        room.compacted();
+        let stored = r.as_ref().is_ok_and(|x| *x);
+        self.audit(
+            "coedit.snapshot",
+            json!({"room": room.id, "seq": upto, "stored": stored, "error": r.as_ref().err()}),
+        );
+        r
+    }
+
+    /// [`Docserver::coedit_compact`] for every open room now, forced; the number of snapshots stored (tests and maintenance).
+    pub fn coedit_compact_all(&self) -> usize {
+        let rooms: Vec<Arc<Room>> = self.coedit.rooms().values().cloned().collect();
+        rooms
+            .iter()
+            .filter(|r| self.coedit_compact(r, true) == Ok(true))
+            .count()
+    }
+
+    /// Long-poll members that stopped asking are gone; retired rooms leave the table; a room whose log grew gets a snapshot (on its own
+    /// thread: the engine tool takes a while).
     pub fn coedit_reap(self: &Arc<Self>, now: u64) {
         let rooms: Vec<Arc<Room>> = self.coedit.rooms().values().cloned().collect();
+        for r in &rooms {
+            if self.coedit.headless().is_some() && r.compaction_wanted(false) {
+                let (ds, r) = (self.clone(), r.clone());
+                std::thread::spawn(move || {
+                    if let Err(e) = ds.coedit_compact(&r, false) {
+                        eprintln!("docserver: coedit: snapshot failed: {e}");
+                    }
+                });
+            }
+        }
         for r in rooms {
             for sid in r.stale_pollers(now, self.coedit.cfg.poll_idle_s) {
                 if let Some(rec) = self.load_session(&sid) {
@@ -654,12 +724,6 @@ impl Docserver {
     ) -> Cb {
         self.send_callback_ex(rec, status, None, Some((users, actions)))
     }
-}
-
-/// A room snapshot is either the provider's file (seq 0) or a client's model snapshot, `{"v":1,"doc":...}` (steps.md 4): the
-/// latter never goes to the host as a document.
-pub fn is_model_snapshot(b: &[u8]) -> bool {
-    b.first() == Some(&b'{')
 }
 
 /// The engine layer's step check (PLAN 10.2), the server's default: an edit session's payload must be a group every replica can

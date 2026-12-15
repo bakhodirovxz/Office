@@ -31,8 +31,9 @@ struct In {
     seq: Option<u64>,
     base: Option<u64>,
     cseq: Option<u64>,
-    /// the sender's previous group that must already be in the log (steps.md 3; absent = not checked)
-    prev: Option<u64>,
+    /// the sender's previous group that must already be in the log (steps.md 3; absent = 0, none)
+    #[serde(default)]
+    prev: u64,
     steps: Option<Box<RawValue>>,
     data: Option<Box<RawValue>>,
 }

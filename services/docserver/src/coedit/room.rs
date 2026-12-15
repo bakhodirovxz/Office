@@ -191,6 +191,13 @@ struct Meta {
     slots: BTreeMap<String, u32>,
     protected_owner: Option<String>,
     created: u64,
+    /// per slot, the cseq and seq of its last group as of the last compaction (the records kept rebuild the rest at a restart): a
+    /// slot whose groups all went to the archive still has its order checked (`prev`) and its resends recognised
+    #[serde(default)]
+    last: BTreeMap<u32, (u64, u64)>,
+    /// the snapshot is a model snapshot (`docs_coedit::snapshot`, steps.md 4), not the provider's file
+    #[serde(default)]
+    snap_model: bool,
 }
 
 struct State {
@@ -240,6 +247,8 @@ pub struct Room {
     meta_written: Mutex<u64>,
     /// serialises snapshot writes (a disk write that must not hold `st`)
     snap_lock: Mutex<()>,
+    /// a snapshot is being built for this room (one at a time)
+    compacting: std::sync::atomic::AtomicBool,
     tx: mpsc::Sender<Job>,
 }
 
@@ -436,6 +445,7 @@ impl Room {
             st: Mutex::new(State::new(Meta::default(), vec![], vec![], 0)),
             meta_written: Mutex::new(0),
             snap_lock: Mutex::new(()),
+            compacting: std::sync::atomic::AtomicBool::new(false),
             tx,
         }
     }
@@ -491,10 +501,12 @@ impl Room {
             st: Mutex::new(st),
             meta_written: Mutex::new(0),
             snap_lock: Mutex::new(()),
+            compacting: std::sync::atomic::AtomicBool::new(false),
             tx,
         });
         if let Some(s) = snapshot {
             put(&dir.join("snapshot.bin"), &room.seal("snapshot.bin", s)?)?;
+            put(&dir.join("original.bin"), &room.seal("original.bin", s)?)?;
             room.write_meta((1, room.seal("room.json", &meta_json)?));
         }
         let file = std::fs::OpenOptions::new()
@@ -530,6 +542,55 @@ impl Room {
     pub fn synced(&self) -> u64 {
         self.st().synced
     }
+    /// The snapshot is a model snapshot (steps.md 4) rather than the provider's file.
+    pub fn snapshot_is_model(&self) -> bool {
+        self.st().meta.snap_model
+    }
+
+    /// A snapshot is due (`force`: whenever the log holds a synced record past it) and none is being built.
+    pub fn compaction_wanted(&self, force: bool) -> bool {
+        let s = self.st();
+        let n = s.synced.saturating_sub(s.meta.snap_seq);
+        // every 2,000 groups, or when an eighth of the log is used (one typist reaches its quota at a quarter)
+        n > 0
+            && (force || n >= 2000 || s.log_bytes >= self.lim.max_log_bytes / 8)
+            && !s.retired
+            && !s.finishing
+            && !self.compacting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Claims the room's one snapshot build when one is wanted: the seq it will hold. Released with [`Room::compacted`].
+    pub fn compaction_due(&self, force: bool) -> Option<u64> {
+        if !self.compaction_wanted(force) {
+            return None;
+        }
+        self.compacting
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .ok()?;
+        Some(self.synced())
+    }
+
+    /// The snapshot build that [`Room::compaction_due`] started has ended.
+    pub fn compacted(&self) {
+        self.compacting
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The steps of the records after `from` up to `upto`, in log order.
+    pub fn steps_between(&self, from: u64, upto: u64) -> Vec<Box<RawValue>> {
+        let s = self.st();
+        s.recs
+            .iter()
+            .filter(|r| r.seq > from && r.seq <= upto)
+            .map(|r| r.steps.clone())
+            .collect()
+    }
+
     pub fn snap_seq(&self) -> u64 {
         self.st().meta.snap_seq
     }
@@ -577,11 +638,28 @@ impl Room {
     }
 
     pub fn snapshot(&self) -> Option<Vec<u8>> {
-        self.open_sealed(
-            "snapshot.bin",
-            &std::fs::read(self.dir.join("snapshot.bin")).ok()?,
-        )
-        .ok()
+        self.read_sealed("snapshot.bin")
+    }
+
+    fn read_sealed(&self, what: &str) -> Option<Vec<u8>> {
+        self.open_sealed(what, &std::fs::read(self.dir.join(what)).ok()?)
+            .ok()
+    }
+
+    /// The snapshot, the seq it holds and whether it is a model snapshot, read together (a snapshot being stored waits).
+    pub fn snapshot_at(&self) -> Option<(Vec<u8>, u64, bool)> {
+        let _g = self.snap_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let b = self.snapshot()?;
+        let s = self.st();
+        Some((b, s.meta.snap_seq, s.meta.snap_model))
+    }
+
+    /// The provider's file the room started from (seq 0): what a session records as its first version, never a model snapshot.
+    pub fn original(&self) -> Option<Vec<u8>> {
+        self.read_sealed("original.bin").or_else(|| {
+            // a room made before `original.bin` was kept: its snapshot is the original while no model snapshot replaced it
+            self.snapshot_at().filter(|x| !x.2).map(|x| x.0)
+        })
     }
 
     /// The `steps` payloads of seq `from + 1` to the head, in order (for the headless apply).
@@ -747,8 +825,10 @@ impl Room {
         } else {
             ""
         };
+        // this session's last group in the log: a client made fresh for a reload continues after it (steps.md 3, review N3)
+        let last = s.last.get(&slot).map_or(0, |l| l.0);
         let w = format!(
-            "\"protocol\":{PROTOCOL},\"room\":\"{}\",\"client\":{slot},\"head\":{synced},\"snapshot\":{},\"edit\":{edit},\"reason\":\"{reason}\",\"peers\":[{}],\"records\":[{}]",
+            "\"protocol\":{PROTOCOL},\"room\":\"{}\",\"client\":{slot},\"last\":{last},\"head\":{synced},\"snapshot\":{},\"edit\":{edit},\"reason\":\"{reason}\",\"peers\":[{}],\"records\":[{}]",
             self.id,
             s.meta.snap_seq,
             peers.join(","),
@@ -862,7 +942,8 @@ impl Room {
         Self::broadcast(&s, Some(sid), &line);
     }
 
-    /// [`Room::submit_ordered`] without the sender's `prev`.
+    /// [`Room::submit_ordered`] with `prev` = the sender's last group in the log (tests that do not exercise the order).
+    #[cfg(test)]
     pub fn submit(
         &self,
         sid: &str,
@@ -871,75 +952,88 @@ impl Room {
         steps: Box<RawValue>,
         now: u64,
     ) -> Result<(), Refuse> {
-        self.submit_ordered(sid, base, cseq, None, steps, now)
+        let prev = {
+            let s = self.st();
+            let slot = s.members.get(sid).map_or(0, |m| m.slot);
+            s.last.get(&slot).map_or(0, |l| l.0)
+        };
+        self.submit_ordered(sid, base, cseq, prev, steps, now)
     }
 
-    /// One group of steps from `sid` (steps.md 3). Taken when every record after `base` is the sender's own (a client may send a batch
-    /// of groups on one base) and `prev`, when given, is the sender's last group in the log (a group whose predecessor was not taken is
-    /// refused `out_of_order`, so one client's groups never enter the log out of their order). A stale one is answered `reject` once the
-    /// records after its base have reached the sender. Ok means taken in (its ack follows after the sync), dropped as a repeat, or
-    /// rejected; a `Refuse` is answered to the member by the caller.
+    /// One group of steps from `sid` (steps.md 3). Taken when `prev` is the sender's last group in the log (0 = none; a group whose
+    /// predecessor was not taken is refused `out_of_order`, so one client's groups never enter the log out of their order) and every
+    /// record after `base` is the sender's own (a client may send a batch of groups on one base). A stale one is answered `reject`
+    /// once the records after its base have reached the sender. Ok means taken in (its ack follows after the sync), dropped as a
+    /// repeat, or rejected; a `Refuse` is answered to the member by the caller. The step policy (a decode of the payload) runs outside
+    /// the room's lock.
     pub fn submit_ordered(
         &self,
         sid: &str,
         base: u64,
         cseq: u64,
-        prev: Option<u64>,
+        prev: u64,
         steps: Box<RawValue>,
         now: u64,
     ) -> Result<(), Refuse> {
+        let (perms, user) = {
+            let mut s = self.st();
+            if s.retired || s.failed || s.finishing {
+                return Err(Refuse::Reason("room_closed"));
+            }
+            let protected = s.meta.protected_owner.is_some();
+            let Some(m) = s.members.get_mut(sid) else {
+                return Err(Refuse::Reason("not_joined"));
+            };
+            if !m.edit {
+                return Err(Refuse::Reason(if protected && m.perms.edit {
+                    "protected"
+                } else {
+                    "read_only"
+                }));
+            }
+            let win = now / 1000;
+            if m.win.0 != win {
+                m.win = (win, 0);
+            }
+            m.win.1 += 1;
+            if m.win.1 > self.lim.max_msgs_per_s {
+                return Err(Refuse::Reason("rate"));
+            }
+            let text = steps.get();
+            if text.len() > self.lim.max_step_bytes {
+                return Err(Refuse::Reason("too_large"));
+            }
+            // the headless tool reads one group per line
+            if text.contains(['\n', '\r']) {
+                return Err(Refuse::Reason("bad_steps"));
+            }
+            (m.perms.clone(), m.user.clone())
+        };
+        if let Err(why) = self.policy.admit(&perms, &user, &steps) {
+            return Err(Refuse::Reason(why));
+        }
         let mut s = self.st();
         if s.retired || s.failed || s.finishing {
             return Err(Refuse::Reason("room_closed"));
         }
         let head = s.base + s.recs.len() as u64;
-        let protected = s.meta.protected_owner.is_some();
-        let Some(m) = s.members.get_mut(sid) else {
-            return Err(Refuse::Reason("not_joined"));
+        let Some(m) = s.members.get(sid).filter(|m| m.edit) else {
+            return Err(Refuse::Reason("not_joined")); // it left (or was replaced) while its payload was checked
         };
-        if !m.edit {
-            return Err(Refuse::Reason(if protected && m.perms.edit {
-                "protected"
-            } else {
-                "read_only"
-            }));
-        }
-        let win = now / 1000;
-        if m.win.0 != win {
-            m.win = (win, 0);
-        }
-        m.win.1 += 1;
-        if m.win.1 > self.lim.max_msgs_per_s {
-            return Err(Refuse::Reason("rate"));
-        }
-        let text = steps.get();
-        if text.len() > self.lim.max_step_bytes {
-            return Err(Refuse::Reason("too_large"));
-        }
-        // the headless tool reads one group per line
-        if text.contains(['\n', '\r']) {
-            return Err(Refuse::Reason("bad_steps"));
-        }
-        if let Err(why) = self.policy.admit(&m.perms, &m.user, &steps) {
-            return Err(Refuse::Reason(why));
-        }
         let (slot, user, name) = (m.slot, m.user.clone(), m.name.clone());
-        if let Some(&(c, q)) = s.last.get(&slot)
+        let last = s.last.get(&slot).copied();
+        if let Some((c, q)) = last
             && cseq <= c
         {
             // a resend after a reconnect: the group is already in the log. Its ack goes out once it is synced (the first send's
             // delivery does it, to the member as it is then); an unsynced one is not acknowledged here.
             if cseq == c && q <= s.synced {
-                let m = &s.members[sid];
                 m.out
                     .push(msg("ack", &format!("\"seq\":{q},\"cseq\":{cseq}")));
             }
             return Ok(());
         }
-        // (a slot with no record since the last restart and compaction is not checked: its last group is in the archive)
-        if let (Some(p), Some(&(last, _))) = (prev, s.last.get(&slot))
-            && p != last
-        {
+        if prev != last.map_or(0, |l| l.0) {
             return Err(Refuse::Reason("out_of_order"));
         }
         let own_after = base <= head
@@ -1055,13 +1149,14 @@ impl Room {
         }
     }
 
-    /// Stores `bytes` as the room's snapshot at `seq` (a client's copy, checked by the caller) and moves the log before it to the archive.
-    /// False when it is not newer than the stored one or names a seq that is not on disk yet. The disk writes happen outside the state lock.
-    pub fn set_snapshot(&self, seq: u64, bytes: &[u8]) -> bool {
+    /// Stores `bytes` as the room's snapshot at `seq` (`model`: a model snapshot the server built, else a file) and moves the log before
+    /// it to the archive. False when it is not newer than the stored one or names a seq that is not on disk yet. The disk writes happen
+    /// outside the state lock.
+    pub fn set_snapshot(&self, seq: u64, bytes: &[u8], model: bool) -> bool {
         let _g = self.snap_lock.lock().unwrap_or_else(|e| e.into_inner());
         {
             let s = self.st();
-            if seq <= s.meta.snap_seq || seq > s.synced || s.retired {
+            if seq <= s.meta.snap_seq || seq > s.synced || s.retired || s.finishing {
                 return false;
             }
         }
@@ -1075,6 +1170,15 @@ impl Room {
         let meta = {
             let mut s = self.st();
             s.meta.snap_seq = seq;
+            s.meta.snap_model = model;
+            // the order of every slot survives the records leaving (only groups on disk: a torn tail must not leave a cseq behind)
+            let kept: Vec<(u32, (u64, u64))> = s
+                .last
+                .iter()
+                .filter(|(_, l)| l.1 <= seq)
+                .map(|(k, l)| (*k, *l))
+                .collect();
+            s.meta.last.extend(kept);
             Self::broadcast(&s, None, &msg("snapshot", &format!("\"seq\":{seq}")));
             // the records the snapshot contains leave memory and the log (they stay in the archive)
             let n = s.recs.iter().take_while(|r| r.seq <= seq).count();
@@ -1173,7 +1277,7 @@ impl Room {
 
 impl State {
     fn new(meta: Meta, recs: Vec<Arc<Record>>, sizes: Vec<u32>, log_bytes: u64) -> State {
-        let mut last = HashMap::new();
+        let mut last: HashMap<u32, (u64, u64)> = meta.last.iter().map(|(k, v)| (*k, *v)).collect();
         let mut quota: HashMap<u32, u64> = HashMap::new();
         for (r, z) in recs.iter().zip(&sizes) {
             last.insert(r.client, (r.cseq, r.seq));
@@ -1484,7 +1588,7 @@ mod tests {
                         names[i],
                         g.base,
                         g.cseq,
-                        Some(g.prev),
+                        g.prev,
                         raw(&payload),
                         1000 + round,
                     ) {
@@ -1541,14 +1645,9 @@ mod tests {
             for (i, (c, local)) in cl.iter_mut().enumerate() {
                 for g in c.outgoing() {
                     let payload = String::from_utf8(g.payload).unwrap();
-                    if let Err(Refuse::Reason(r)) = room.submit_ordered(
-                        names[i],
-                        g.base,
-                        g.cseq,
-                        Some(g.prev),
-                        raw(&payload),
-                        5000,
-                    ) {
+                    if let Err(Refuse::Reason(r)) =
+                        room.submit_ordered(names[i], g.base, g.cseq, g.prev, raw(&payload), 5000)
+                    {
                         c.on_refused(g.cseq, r, local);
                     }
                 }
@@ -1624,6 +1723,273 @@ mod tests {
         );
         assert!(rejects > 0, "the concurrent part had real conflicts");
         room.retire(9);
+    }
+
+    /// Feeds what reached `p` to the engine client `c` (welcome tail, acks, remote records, rejects) after sending what it has; the
+    /// refusals it got, in order.
+    fn pump(
+        room: &Room,
+        sid: &str,
+        slot: u64,
+        p: &mut Peer,
+        c: &mut docs_coedit::client::Client,
+        local: &mut wordcraft_doc::Document,
+        now: u64,
+    ) -> Vec<&'static str> {
+        use docs_coedit::client::Entry;
+        let mut refused = vec![];
+        for g in c.outgoing() {
+            let payload = String::from_utf8(g.payload).unwrap();
+            if let Err(Refuse::Reason(r)) =
+                room.submit_ordered(sid, g.base, g.cseq, g.prev, raw(&payload), now)
+            {
+                refused.push(r);
+                c.on_refused(g.cseq, r, local);
+            }
+        }
+        let recs = |v: &Value| -> Vec<Entry> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|r| Entry {
+                    seq: r["seq"].as_u64().unwrap(),
+                    mine: (r["client"].as_u64() == Some(slot)).then(|| r["cseq"].as_u64().unwrap()),
+                    payload: r["steps"].to_string().into_bytes(),
+                })
+                .collect()
+        };
+        for m in p.quiet() {
+            match m["t"].as_str() {
+                Some("welcome") | Some("remote") => {
+                    c.on_entries(&recs(&m["records"]), local);
+                }
+                Some("ack") => {
+                    let e = Entry {
+                        seq: m["seq"].as_u64().unwrap(),
+                        mine: m["cseq"].as_u64(),
+                        payload: vec![],
+                    };
+                    c.on_entries(&[e], local);
+                }
+                Some("reject") => {
+                    c.on_reject(m["cseq"].as_u64().unwrap(), m["head"].as_u64().unwrap())
+                }
+                _ => {}
+            }
+        }
+        refused
+    }
+
+    fn ins(
+        local: &mut wordcraft_doc::Document,
+        c: &mut docs_coedit::client::Client,
+        p: u32,
+        off: usize,
+        t: &str,
+    ) {
+        use docs_coedit::{Step, apply_group};
+        use wordcraft_doc::{Run, StoryRef};
+        let st = Step::TextIns {
+            s: StoryRef::Body,
+            p: vec![p],
+            off,
+            text: t.into(),
+            runs: vec![Run {
+                len: t.chars().count(),
+                props: Default::default(),
+            }],
+            objs: vec![],
+        };
+        apply_group(local, std::slice::from_ref(&st));
+        c.local(vec![st], true);
+    }
+
+    /// Second review N1 and H1 on the real room: a batch whose first group the server refuses (too large) has its later groups refused
+    /// `out_of_order` (they were typed after it), never logged as written; the client takes the first back, sends the rest rebased,
+    /// and everyone converges. A payload no replica can read is refused by the server's `DocsPolicy` before it is logged. Then the
+    /// other client goes offline, types, reconnects with the tail in its welcome, and converges too.
+    #[test]
+    fn a_refused_group_holds_back_the_rest_of_its_batch_and_a_reconnect_converges() {
+        use docs_coedit::client::Client;
+        use docs_coedit::{apply_group, decode};
+        use wordcraft_doc::Document;
+        let d = dir("refusal");
+        let mut l = lim();
+        l.max_step_bytes = 4096;
+        let room = Room::create(
+            &d,
+            "r1",
+            "p",
+            "k",
+            "docx",
+            b"base",
+            None,
+            l,
+            None,
+            Arc::new(super::super::DocsPolicy),
+            1,
+        )
+        .unwrap();
+        let base = Document::from_text("hello world\nsecond line");
+        let (mut pa, mut pb) = (
+            Peer::join(&room, "a", true, 0).unwrap(),
+            Peer::join(&room, "b", true, 0).unwrap(),
+        );
+        let (mut a, mut b) = (
+            Client::new(base.clone(), 0, 1),
+            Client::new(base.clone(), 0, 2),
+        );
+        let (mut la, mut lb) = (base.clone(), base.clone());
+        pump(&room, "a", 1, &mut pa, &mut a, &mut la, 10);
+        pump(&room, "b", 2, &mut pb, &mut b, &mut lb, 10);
+        // H1: the server reads every payload: one nobody can read never enters the log
+        assert_eq!(
+            room.submit_ordered("a", 0, 99, 0, raw(r#"{"v":1,"steps":[{"nope":1}]}"#), 11),
+            Err(Refuse::Reason("bad_steps"))
+        );
+        // N1: a paste too large for the server, then a keystroke typed after it, in one batch
+        ins(&mut la, &mut a, 0, 5, &"P".repeat(5000));
+        ins(&mut la, &mut a, 0, 0, "k");
+        let r = pump(&room, "a", 1, &mut pa, &mut a, &mut la, 12);
+        assert_eq!(
+            r,
+            ["too_large", "out_of_order"],
+            "the keystroke after the refused paste is not logged as written"
+        );
+        assert_eq!(room.head(), 0);
+        for t in 0..100 {
+            pump(&room, "a", 1, &mut pa, &mut a, &mut la, 20 + t);
+            pump(&room, "b", 2, &mut pb, &mut b, &mut lb, 20 + t);
+            if a.idle()
+                && b.idle()
+                && a.seq == room.head()
+                && b.seq == room.head()
+                && room.head() > 0
+            {
+                break;
+            }
+        }
+        assert_eq!(room.head(), 1, "the keystroke, rebased");
+        // N3-style reconnect: b drops off, types, comes back with the seq it holds; a types meanwhile
+        drop(pb);
+        room.leave("b", 30);
+        ins(&mut lb, &mut b, 1, 0, "B");
+        ins(&mut la, &mut a, 1, 3, "A");
+        for t in 0..20 {
+            pump(&room, "a", 1, &mut pa, &mut a, &mut la, 40 + t);
+        }
+        let mut pb = Peer::join(&room, "b", true, b.reconnect()).unwrap();
+        for t in 0..100 {
+            pump(&room, "a", 1, &mut pa, &mut a, &mut la, 70 + t);
+            pump(&room, "b", 2, &mut pb, &mut b, &mut lb, 70 + t);
+            if a.idle()
+                && b.idle()
+                && a.seq == room.head()
+                && b.seq == room.head()
+                && room.head() == 3
+            {
+                break;
+            }
+        }
+        let mut want = base.clone();
+        for p in room.steps_after(0) {
+            apply_group(&mut want, &decode(p.get().as_bytes()).unwrap());
+        }
+        let txt = |d: &Document| {
+            d.body
+                .iter()
+                .filter_map(|b| b.as_para().map(|p| p.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(room.head(), 3, "{:?} {:?}", txt(&la), txt(&lb));
+        for (n, c, l) in [("a", &a, &la), ("b", &b, &lb)] {
+            assert!(
+                c.confirmed == want && *l == want,
+                "{n}: {:?} vs log {:?}",
+                txt(l),
+                txt(&want)
+            );
+        }
+        assert!(
+            !txt(&want)[0].contains('P'),
+            "the refused paste left every replica"
+        );
+        room.retire(99);
+    }
+
+    /// Second review N1 (restart, compaction) and N3 (a resync of the same session): a slot whose groups all went to the archive keeps
+    /// its order across a restart; `welcome` names its last group, and a client made fresh for the session continues after it.
+    #[test]
+    fn a_slots_order_survives_compaction_and_restart_and_a_fresh_client_continues_after_it() {
+        use docs_coedit::client::Client;
+        use wordcraft_doc::Document;
+        let d = dir("order");
+        let room = make(&d, lim());
+        let (mut pa, mut pb) = (
+            Peer::join(&room, "a", true, 0).unwrap(),
+            Peer::join(&room, "b", true, 0).unwrap(),
+        );
+        pa.wait("welcome");
+        pb.wait("welcome");
+        room.submit_ordered("a", 0, 1, 0, raw("{}"), 10).unwrap();
+        pa.wait("ack");
+        room.submit_ordered("a", 1, 2, 1, raw("{}"), 11).unwrap();
+        pa.wait("ack");
+        room.submit_ordered("b", 2, 1, 0, raw("{}"), 12).unwrap();
+        pb.wait("ack");
+        assert!(room.set_snapshot(3, b"snap-3", false));
+        room.barrier();
+        drop((pa, pb));
+        drop(room);
+        std::thread::sleep(Duration::from_millis(50));
+        let room = Room::open(&d, "r1", lim(), None, Arc::new(EditOnly)).unwrap();
+        assert_eq!(
+            (room.head(), room.records_after(0).len()),
+            (3, 0),
+            "every record went to the archive"
+        );
+        let mut pa = Peer::join(&room, "a", true, 3).unwrap();
+        assert_eq!(pa.wait("welcome")["last"], 2);
+        // a resend of an archived group is still known (no second copy), and the order still checked
+        room.submit_ordered("a", 3, 2, 1, raw("{}"), 20).unwrap();
+        assert_eq!(pa.wait("ack")["seq"], 2);
+        assert_eq!(
+            room.submit_ordered("a", 3, 3, 0, raw("{}"), 21),
+            Err(Refuse::Reason("out_of_order"))
+        );
+        room.submit_ordered("a", 3, 3, 2, raw(r#"{"n":3}"#), 22)
+            .unwrap();
+        assert_eq!(pa.wait("ack")["seq"], 4);
+        // the session reloads (a resync): a new connection, a client made fresh from the document at seq 4
+        let mut pa = Peer::join(&room, "a", true, 4).unwrap();
+        let last = pa.wait("welcome")["last"].as_u64().unwrap();
+        assert_eq!(last, 3);
+        let doc = Document::from_text("x");
+        let (mut stale, mut fresh) = (
+            Client::new(doc.clone(), 4, 1),
+            Client::new(doc.clone(), 4, 1),
+        );
+        let (mut ls, mut lf) = (doc.clone(), doc.clone());
+        // without the welcome's `last` its first group reuses cseq 1: taken as a resend, never logged, never answered
+        ins(&mut ls, &mut stale, 0, 0, "s");
+        pump(&room, "a", 1, &mut pa, &mut stale, &mut ls, 30);
+        pump(&room, "a", 1, &mut pa, &mut stale, &mut ls, 31);
+        assert_eq!(
+            (room.head(), stale.idle()),
+            (4, false),
+            "the edit is swallowed"
+        );
+        fresh.welcomed(last);
+        ins(&mut lf, &mut fresh, 0, 0, "f");
+        for t in 0..20 {
+            pump(&room, "a", 1, &mut pa, &mut fresh, &mut lf, 40 + t);
+            if fresh.idle() {
+                break;
+            }
+        }
+        assert_eq!((room.head(), fresh.idle(), fresh.seq), (5, true, 5));
+        room.retire(99);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1710,7 +2076,7 @@ mod tests {
                 .unwrap();
             a.wait("ack");
         }
-        assert!(room.set_snapshot(3, b"snap-3"));
+        assert!(room.set_snapshot(3, b"snap-3", false));
         room.barrier();
         drop(a);
         drop(room); // the writer thread ends with the room
@@ -1981,8 +2347,11 @@ mod tests {
                 .unwrap();
             a.wait("ack");
         }
-        assert!(!room.set_snapshot(9, b"future"), "not a seq that exists");
-        assert!(room.set_snapshot(3, b"snap-3"));
+        assert!(
+            !room.set_snapshot(9, b"future", false),
+            "not a seq that exists"
+        );
+        assert!(room.set_snapshot(3, b"snap-3", false));
         assert_eq!(
             (room.head(), room.synced(), room.steps_after(0).len()),
             (4, 4, 1),
