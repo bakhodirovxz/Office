@@ -446,9 +446,22 @@ fn output_group(app: &mut SlideApp, ui: &mut Ui, labels: bool) {
     }
 }
 
+/// deckcraft/0192: the width the full ribbon's tab row leaves free at its right end for the pill (its width, the 10 point margin and a gap).
+pub fn pill_room(ui: &Ui) -> f32 {
+    let text = ui.fonts_mut(|f| f.layout_no_wrap(crate::i18n::t("Simple ribbon").to_string(), theme::font(12.0), Color32::WHITE).size().x);
+    6.0 + ICON + text + 4.0 + 6.0 + 10.0 + 6.0
+}
+
 /// The "Simple ribbon" pill, floated at the right end of the tab row while the upstream ribbon shows.
 fn full_mode_pill(app: &SlideApp, ctx: &Context) {
-    let title_h = if app.integrated_titlebar { ribbon::MAC_TITLE_BAR } else { ribbon::TITLE_H };
+    // deckcraft/0192: no title bar in a tiny window (0191), so the pill rides the tab row there.
+    let title_h = if office_overlay::tiny(ctx) {
+        0.0
+    } else if app.integrated_titlebar {
+        ribbon::MAC_TITLE_BAR
+    } else {
+        ribbon::TITLE_H
+    };
     egui::Area::new(egui::Id::new("office_toolbar_pill")).order(egui::Order::Foreground).anchor(Align2::RIGHT_TOP, vec2(-10.0, title_h + 1.0)).show(
         ctx,
         |ui| {
