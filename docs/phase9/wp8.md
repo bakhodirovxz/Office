@@ -57,14 +57,14 @@ records still in the log.
 | Step | view | comment | review | edit |
 |---|---|---|---|---|
 | any | `read_only` | | | |
-| `commentSet` (set or delete) | | own range only | own range only | all |
+| `commentSet` (set or delete) | | own range only, and its text `part` of its own range too (security review M3) | same | all |
 | `partSet` | | own range, `kind` comment | own range, `kind` comment | all |
-| `textIns` | | only comment anchors (U+FFFC objects, `CommentStart`/`End`, ids of its own range) | anchors, or every run carries an own-range `ins` | all |
+| `textIns` | | only comment anchors (U+FFFC objects, `CommentStart`/`End`, ids of its own range), runs with no props, story the body or a part of its own or of no member's range | anchors, or every run carries an own-range `ins` and no `del`/`fmtChange`, no foreign comment anchor in `objs`, same stories | all |
 | `revSet` | | no | own range, a record (not a removal) | all |
-| `textProps` | | no | `ins`, `del` or `fmtChange.rev` of its own range | all |
-| `textFmt` | | no | `set` has an own-range `ins`, `del` or `fmtChange.rev`, and `clear` has neither `ins` nor `del` | all |
-| `paraMark` | | no | `ins`, `del` or `fmtChange` of its own range | all |
-| `split` | | no | the group also holds a `paraMark` with its own `ins` (a tracked Enter) | all |
+| `textProps` | | no | no (replaces the whole props; the server cannot see the range's other marks) | all |
+| `textFmt` | | no | exactly `set == {"del": <own record>}`, `clear` empty (a tracked delete; nothing else) | all |
+| `paraMark` | | no | the mark is exactly `{del: own}`, or exactly `{ins: own}` as the mark of a tracked Enter (a `split` of the group on that paragraph or the one before) | all |
+| `split` | | no | each `split` has its own `paraMark {ins: own}` in the group (same story, same or next paragraph, one mark per split) | all |
 | `textDel`, `join`, `paraFmt`, `objSet`, blocks, tables, `docSet`, styles, numbering, `mediaSet`, `notice` | | no | no | all |
 | `mediaSet` with `pass` | `passthrough` for every level, edit included |||||
 
@@ -81,11 +81,18 @@ rejecting deletes text (`textDel`) and drops the record (`revSet` null), and non
 2. **A review session cannot delete anything**, its own tracked insertion included (the engine removes that text for real, a `textDel`
    that carries no mark; the server holds no document to know whose text it is). A backspace over its own tracked typing is refused,
    audited and ends the socket. Lifting it needs a server-side model of who inserted what; until then it stays closed.
-3. **Marks are checked structurally.** A review session's `textProps` over another author's tracked text keeps that author's `ins`
-   (the server cannot tell which marks the range had); it only needs one mark of its own. Accept and reject are refused by the lack
-   of an own mark, not by reading the document.
-4. **Foreign ids unknown to the room** (an imported comment, or one compacted out of the log) are not stamped for an edit session; an
-   edit session can already change everything, text included. The registry is rebuilt from the records still in the log only.
+3. **Marks are checked structurally.** The server cannot tell which marks a range had, so a review session may send only the shapes
+   in the table that cannot touch another author's marks (a tracked delete as `textFmt set {del: own}`, tracked typing, a tracked
+   Enter); `textProps` (which replaces the whole props, so it would drop another author's `ins`) is refused, and so is tracked
+   formatting (`fmtChange.old` cannot be verified). Accept and reject are refused by the lack of an own mark, not by reading the
+   document. Limits that follow: a tracked Enter in a paragraph whose mark carries direct formatting is refused (the mark must be
+   exactly `{ins: own}`); a tracked delete sets one key (`del`), so it leaves another author's `ins` alone but replaces another author's `del` on text they
+   already deleted (the server cannot see it).
+4. **Foreign ids.** An imported comment (slot 0) is not stamped for an edit session; an edit session can already change everything,
+   text included. An id of a member's range that the room never stamped is `forged` (security review M2). The registry now survives
+   compaction and restart (the snapshot step stores it in `room.json`), so every record made in the room stays known; what is not
+   seeded is a registry from a model snapshot the room did not make itself (none exists in v1: a room starts from the provider's
+   file, whose ids are slot 0).
 5. A resolve or an edit of one's own comment keeps the first stamped date; there is no "modified" date.
 6. Sheets and Slides comments (by cell and shape id) are WP13/WP14.
 7. Pre-existing hazard fixed on the way: a socket's cleanup (`coedit_left`, up to a second after the socket ended) removed the member
@@ -123,3 +130,22 @@ rejecting deletes text (`textDel`) and drops the record (`revSet` null), and non
 
 Screenshots: `docs/phase9/evidence/wp8/` (comments, tracked changes). The latency numbers of the older spec were taken on a loaded PC
 (remote p50 1.3 s) and say nothing about WP8.
+
+## 6. Security review fixes (p9-sec, from phase-9 8215e775, 2026-12-16)
+
+An independent review of WP8/WP9 found the items below. Each line: status, and the test that fails before and passes after.
+
+| # | Finding | Status | Test |
+|---|---|---|---|
+| H1 | review session could accept/reject others' changes and make untracked formatting or structure changes (`textProps`, `textFmt` with null or extra keys, `paraMark` with formatting, a `split` paired with any mark) | **Fixed** below edit level: `textProps` refused; `textFmt` only `set == {del: own}` with empty `clear`; `paraMark` only exactly `{del: own}` or `{ins: own}` paired with a `split`; each `split` pairs with its own mark. Tracked formatting by reviewers is refused in v1 (documented, 3 above); limit 3 above corrected | `policy::tests::review_cannot_change_formatting_or_other_authors_marks` |
+| M1 | stamp registry unbounded; stamped payload over the size limit; lock per step | **Fixed**: entry removed when its maker deletes the record, at most 1024 per slot (`quota`), the size limit is checked on the stamped payload (`too_large`), registry persisted at compaction. Not done: one lock per group for `known` (the lookup is a map get; the lock is not held across the decode) | `room::tests::the_stamp_registry_is_bounded_kept_across_compaction_and_vouches_for_foreign_ids`, `the_size_limit_holds_for_the_stamped_payload` |
+| M2 | an edit session could forge any author through an id it does not own | **Fixed**: a record of another member's range the room never stamped is `forged`; the registry is persisted at every compaction so a restart after one still knows its records. A foreign delete keeps the stamp (an undo of it must still resolve), so deletes by others do not free entries | `policy::tests::the_server_stamps_the_date_and_refuses_a_forged_author` (updated), the room test above |
+| M3 | a commenter's comment could point its text part at any part | **Fixed**: below edit level `c.part` must be of the sender's range | `policy::tests::a_comment_below_edit_level_points_at_its_own_part` |
+| M4 | comment/review sessions could exhaust the 1023 slots | **Fixed**: they stop taking slots 64 before the end (`EDITOR_RESERVE`); an editor can always join while the 64 last slots are free. A user's other comment sessions each still take a slot (a shared slot would share a `cseq` order) | `room::tests::comment_sessions_leave_slots_for_editors` |
+| L1 | plugin hold unbounded (`more:true` reset the clock; page `timeoutMs` unbounded) | **Fixed**: an invocation ends 60 s after it began (`bridge::TOTAL_MAX_MS`), whatever the rounds and the page timeout | `docs-coedit-web` `link::tests::a_plugin_invocation_ends_at_the_total_cap` |
+| L2 | a room with only commenters never finished | **Fixed**: the last comment/review session closing a room nobody edits (no editing session, no sender connected, the log holds groups) finishes it like an editor's close: headless final file, status 2, room set aside; a join of a sender cancels the grace | `tests/coedit.rs::the_last_commenter_closing_finishes_a_room_nobody_edits` |
+| L3 | anchor `textIns` runs props and story, reviewer `objs` not checked | **Fixed** (table above). Stories: the body, a part of the sender's own range or of no member's range (imported); a part of another member's range may be its comment text, so it is refused | `policy::tests::anchors_and_tracked_text_carry_nothing_else` |
+| L4 | `initials`, `durableId` not stamped | **Fixed**: initials from the session name; `durableId` dropped on the sender's own records (the writer assigns one) | `policy::tests::initials_and_durable_id_are_the_servers` |
+| L5 | `stamps_of` hard-coded `>> 21`; resend ack after compaction carries no steps; `dateUtc` dropped on an imported comment | `>> 21` **fixed** (`slot_of`). **Left open**: the ack of a resend whose record was compacted away has no `steps`, so that one client keeps its unstamped copy (needs the stamped form kept past compaction); `dateUtc` of an imported comment edited by an edit session is not restored | none |
+| L6 | audit flood by refusals | **Documented**: bounded by the connection rate (every refusal ends the socket, a new one needs a new connect and the connection limits) | none |
+| L7 | protection is read only from the seed | **Documented**: the room's protection comes from the file it was created from; a protection set during a session by an edit session is not seen by the server (protected documents take no co-editing at all, WP9) | none |

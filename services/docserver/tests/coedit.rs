@@ -1279,7 +1279,7 @@ async fn a_commenting_session_is_stamped_and_a_forgery_is_refused_audited_and_cl
         (json!(true), json!("comment"), json!("Name of carol"))
     );
     let id = wel["client"].as_u64().unwrap() << 21;
-    let comment = |author: &str, date: &str| json!({"commentSet": {"id": id + 1, "c": {"author": author, "initials": "C", "date": date, "parent": null, "resolved": false, "part": 0}}});
+    let comment = |author: &str, date: &str| json!({"commentSet": {"id": id + 1, "c": {"author": author, "initials": "C", "date": date, "parent": null, "resolved": false, "part": id + 900}}});
     let send = |cseq: u64, base: u64, steps: Value| json!({"t": "steps", "base": base, "cseq": cseq, "prev": cseq - 1, "steps": {"v": 1, "steps": [steps]}});
     wc.send(send(1, 0, comment("Name of carol", "1999-01-01T00:00:00Z")))
         .await;
@@ -1329,4 +1329,35 @@ async fn a_commenting_session_is_stamped_and_a_forgery_is_refused_audited_and_cl
     );
     wa.steps(1, 1, json!({"n": 1})).await;
     assert_eq!(wa.next("ack").await["seq"], 2, "the editor goes on");
+}
+
+/// Security review L2: a room only comment sessions joined still finishes when the last of them closes: the comments made are in the
+/// final file the host gets (status 2), the room does not stay behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_commenter_closing_finishes_a_room_nobody_edits() {
+    let w = world("l2", "", package("v1", None)).await;
+    let (c1, c2) = (
+        w.open_commenter("carol").await,
+        w.open_commenter("dave").await,
+    );
+    let mut w1 = w.connect(&c1, 0).await;
+    let id = w1.next("welcome").await["client"].as_u64().unwrap() << 21;
+    let mut w2 = w.connect(&c2, 0).await;
+    w2.next("welcome").await;
+    let comment = json!({"commentSet": {"id": id + 1, "c": {"author": "Name of carol", "initials": "C", "date": "x", "parent": null, "resolved": false, "part": id + 900}}});
+    w1.send(json!({"t": "steps", "base": 0, "cseq": 1, "prev": 0, "steps": {"v": 1, "steps": [comment]}}))
+        .await;
+    w1.next("ack").await;
+    // one commenter is still connected: the room stays
+    let r1 = w.close(&c1, Some(1), vec![]).await;
+    assert!(r1["status"].is_null(), "{r1}");
+    assert!(w.hrm.received().is_empty());
+    let r = w.close(&c2, Some(1), vec![]).await;
+    assert_eq!(r["status"], 2, "{r}");
+    assert_eq!(w.callbacks(1).await[0].status, 2);
+    assert_ne!(
+        w.hrm.object(Kind::File, 7),
+        Some(package("v1", None)),
+        "the file holds the comment"
+    );
 }

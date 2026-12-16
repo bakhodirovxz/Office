@@ -728,4 +728,38 @@ mod tests {
             m.l.out
         );
     }
+
+    /// Security review L1: a plugin that keeps answering `more`, or a page `timeoutMs` of days, cannot hold the editor and the remote
+    /// groups longer than `TOTAL_MAX_MS`.
+    #[test]
+    fn a_plugin_invocation_ends_at_the_total_cap() {
+        use docs_plugins::bridge::{self, Registration};
+        const JSON: &str = r#"{"id":"test-plugin","version":"1.0.0","api":1,"apps":["docs"],"publisher":"Test",
+            "name":{"en":"Test plugin"},"permissions":{"document":"write"},"command":[{"id":"go","label":{"en":"Go"},"reads":["textmap"]}]}"#;
+        docs_plugins::clear();
+        bridge::reset();
+        bridge::set_plugins(
+            vec![Registration {
+                manifest: serde_json::from_str(JSON).unwrap(),
+                settings: None,
+                enabled: true,
+            }],
+            Some(1e12),
+        );
+        room::set_local_view(Some(bridge::without_lock));
+        let mut m = M::new("abc", 1);
+        docs_plugins::register(&mut m.s, "en");
+        m.s.run("plugin.test-plugin.go", &json!({})).unwrap();
+        let t0 = 0.0;
+        assert!(bridge::tick_at(&mut m.s, t0));
+        assert!(
+            bridge::tick_at(&mut m.s, t0 + bridge::TOTAL_MAX_MS - 1000.0),
+            "still open before the cap"
+        );
+        assert!(
+            !bridge::tick_at(&mut m.s, t0 + bridge::TOTAL_MAX_MS + 1000.0),
+            "ended at the cap"
+        );
+        assert!(!bridge::locked());
+    }
 }

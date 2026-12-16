@@ -615,10 +615,22 @@ impl Docserver {
     /// in the same locked step it becomes the recovery copy, which the close then makes a version (status 2) unless it equals
     /// the last one. A session already closed ignores it and answers its first status.
     pub fn close_with(&self, sid: &str, last: Option<&[u8]>, now: u64) -> Result<Closed, SessErr> {
+        self.close_with_as(sid, last, now, false)
+    }
+
+    /// [`Docserver::close_with`]; `server`: `last` is the file the server itself made (a room's final file), which any member of the
+    /// room may leave behind, not only an editing session (the last comment session of a room nobody edits, review L2).
+    pub(crate) fn close_with_as(
+        &self,
+        sid: &str,
+        last: Option<&[u8]>,
+        now: u64,
+        server: bool,
+    ) -> Result<Closed, SessErr> {
         let _g = lock();
         let mut rec = self.load_session(sid).ok_or(SessErr::NotFound)?;
         let from = match last {
-            Some(b) if rec.closed.is_none() && rec.perms.edit => {
+            Some(b) if rec.closed.is_none() && (rec.perms.edit || server) => {
                 self.set_autosave(&mut rec, b, None, now)?;
                 "close"
             }
@@ -693,7 +705,11 @@ impl Docserver {
     pub(crate) fn autosave_to_promote(&self, rec: &SessionRecord) -> Option<Vec<u8>> {
         let a = rec.autosave.as_ref()?;
         let last = rec.versions.last()?;
-        if !rec.perms.edit || a.after != rec.versions.len() as u64 || a.sha256 == last.sha256 {
+        // a session without edit rights has an autosave only when it left the room's final file (`close_with_as`, `server`)
+        if !(rec.perms.edit || rec.room.is_some())
+            || a.after != rec.versions.len() as u64
+            || a.sha256 == last.sha256
+        {
             return None;
         }
         let b = self
