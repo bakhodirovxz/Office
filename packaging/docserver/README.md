@@ -165,6 +165,30 @@ proxy must forward the upgrade, as it does for ONLYOFFICE's own socket:
 The step log of a document lives in `/data/docserver/rooms/` and is deleted with the closed session (`DOCSERVER_KEEP_CLOSED_HOURS`). The
 wire format is in `docs/phase9/server-protocol.md`.
 
+### Sizing co-editing (measured, `docs/phase9/wp11.md`)
+
+Measured on one node with the server on 4 threads, release build, the step log on an SSD, editors typing one change a second each, in
+rooms of two. Plan for **60 % of the knee**; the knee is where the 95th percentile of the wait for an edit's acknowledgement passes 200 ms.
+
+| | default (`DOCSERVER_COEDIT_FSYNC_MS=50`) | `DOCSERVER_COEDIT_FSYNC_MS=10` |
+|---|---|---|
+| people typing at once in one document | 3-4 (p95 130 ms with 2, 285 ms with 5) | 20 and more (p95 33 ms) |
+| open documents on the node (2 typists each) | knee at 200-300, plan for about 120 (240 editors) | knee at 300-400, plan for about 200 (400 editors) |
+| edits per second the node orders | knee about 340/s | knee about 510/s |
+| p95 acknowledgement below the knee | 124 ms | 32 ms |
+
+- **Memory:** about 9 MB + 0.2 MB for each connected editor + 0.04 MB for each open document (plus the document itself): 100 documents with 5
+  editors each use about 105 MB. Memory did not grow over a 2-hour run.
+- **CPU is not the limit:** the server used 20-30 % of one core at the knee. The limit is edits that collide in one document and wait for the
+  next log sync; a smaller `DOCSERVER_COEDIT_FSYNC_MS` shortens that wait. Keep it at 5-10 only when the data directory is on an SSD.
+- **Disk:** the data directory must be on an SSD. On a busy hard disk (fsync about 130 ms) five people typing in one document gave a 1 s p95
+  and 25 documents did not work. Log growth is about 230 bytes per edit on disk plus a snapshot every 2,000 edits, about 80 MB an hour at
+  100 edits a second.
+- **Restarts:** a crash or restart of the server (killed 4 times in a 2-hour run at 100 edits a second) lost no edit: every editor reconnected
+  by itself and its confirmed edits matched the server's log exactly; the wait for an edit during the 40 s after a restart peaks at about 4 s.
+- **Many documents closing at once** (everybody leaves together): only two final files are built at a time from the log; the others
+  get the last snapshot (stale, audited as `coedit.final_stale`). The log stays on disk.
+
 ## Connecting your application
 
 An existing ONLYOFFICE connector needs three changes: the server URL, the secret, and the network rules below.
