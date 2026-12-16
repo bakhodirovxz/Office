@@ -17,6 +17,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.smart_art_pane && wordcraft_engine::cmd::smart_art::selected_smart_art(&app.session).is_some() {
         egui::Panel::left("smart_art_pane")
             .default_size(250.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| {
@@ -31,6 +32,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.recovery_pane {
         egui::Panel::left("recovery_pane")
             .default_size(280.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| recovery(app, ui));
@@ -38,6 +40,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.nav_pane {
         egui::Panel::left("nav_pane")
             .default_size(260.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| nav(app, ui));
@@ -45,6 +48,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.clipboard_pane {
         egui::Panel::left("clipboard_pane")
             .default_size(250.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| clipboard(app, ui));
@@ -52,6 +56,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.styles_pane {
         egui::Panel::right("styles_pane")
             .default_size(250.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| styles(app, ui));
@@ -59,6 +64,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.style_inspector {
         egui::Panel::right("style_inspector")
             .default_size(240.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| inspector(app, ui));
@@ -66,6 +72,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.accessibility_pane {
         egui::Panel::right("accessibility_pane")
             .default_size(280.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| crate::a11y_pane::accessibility(app, ui));
@@ -73,6 +80,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.alt_text_pane {
         egui::Panel::right("alt_text_pane")
             .default_size(260.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| crate::a11y_pane::alt_text(app, ui));
@@ -80,6 +88,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.restrict.open {
         egui::Panel::right("restrict_pane")
             .default_size(270.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| {
@@ -93,10 +102,18 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.comments_pane {
         egui::Panel::right("comments_pane")
             .default_size(290.0)
+            .max_size(pane_max(ui))
             .resizable(true)
             .frame(egui::Frame::NONE.fill(t.panel).inner_margin(10).stroke(Stroke::new(1.0, t.border)))
             .show(ui, |ui| comments(app, ui));
     }
+}
+
+/// The widest a side pane may be (wordcraft/0202): on a narrow window (a phone) 45 % of the width (its 10 pt margins included), so the page keeps the rest
+/// instead of shrinking to a strip; otherwise unlimited.
+pub(crate) fn pane_max(ui: &Ui) -> f32 {
+    let w = ui.ctx().content_rect().width();
+    if crate::office_overlay::narrow(ui.ctx()) { (w * 0.45 - 20.0).max(120.0) } else { f32::MAX }
 }
 
 pub(crate) fn header(ui: &mut Ui, title: &str) -> bool {
@@ -1066,5 +1083,41 @@ mod navigation_tests {
         let (top, second) = (text_left(0), text_left(1));
         assert!(top < 30.0, "a top-level heading starts at the pane's left edge, not centred: {top}px in");
         assert!((second - top - 14.0).abs() < 0.5, "a level-2 heading is indented 14px under its parent: {top} / {second}");
+    }
+}
+
+#[cfg(test)]
+mod narrow_pane_tests {
+    use super::*;
+
+    /// wordcraft/0202: on a phone-width window the Comments pane leaves the page more than half the width.
+    #[test]
+    fn a_side_pane_leaves_the_page_room_on_a_narrow_window() {
+        for (width, narrow) in [(360.0, true), (412.0, true), (1000.0, false)] {
+            let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+            a.session.view.comments_pane = true;
+            let left = std::rc::Rc::new(std::cell::Cell::new(width));
+            let out = left.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(width, 600.0)).build_ui_state(
+                |ui, app: &mut WordApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    if app.fonts_frames < 2 {
+                        app.fonts_frames += 1;
+                        return;
+                    }
+                    show(app, ui);
+                    out.set(ui.available_width());
+                },
+                a,
+            );
+            h.run_steps(4);
+            let pane = width - left.get();
+            if narrow {
+                assert!(pane <= width * 0.46, "{width}: pane {pane} wide");
+            } else {
+                assert!(pane > 280.0, "{width}: a wide window keeps the full pane");
+            }
+        }
     }
 }
