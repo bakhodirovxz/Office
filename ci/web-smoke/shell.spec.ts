@@ -27,7 +27,9 @@ const appName = (id: string, lang = 'en') =>
 const txt = (lang: string, key: string) => I18N[lang][key];
 // The shell's header (Home, file name, status) is visually hidden over every editor (owner 2026-12-15): the editor's own title bar is the only bar and its Home
 // posts <prefix>:back. The header stays in the accessibility tree and shows while it has focus, so these tests reach Home the way a keyboard user does.
-const goHome = async (page: Page) => { await page.locator('#back').focus(); await page.click('#back'); };
+// The bar shows on :focus-visible only (QA 2026-12-16 M1), which a script focus gets after a key press, so a key goes first.
+const focusBack = async (page: Page) => { await page.keyboard.press('Tab'); await page.locator('#back').focus(); };
+const goHome = async (page: Page) => { await focusBack(page); await page.click('#back'); };
 const EDITORS = ['docs', 'sheets', 'slides', 'pdf'];
 const have = (d: string) => fs.existsSync(path.join(DIST, `${d}-web`, 'index.html'));
 
@@ -188,6 +190,50 @@ test('opening Docs fetches only the Docs bundle, under its own CSP', async ({ pa
   expect(wasm(w.urls).every((u) => u === w2[0])).toBe(true);
 });
 
+// QA 2026-12-16 M1/L2: a tap that opens a document (a template here, the picker and "Continue editing" take the same reveal()) hands the script focus to Home, which
+// must not pop the hidden shell row over the editor's top bar; a key press does show it. At 360 x 800, the phone the bug was found on.
+test('Docs on 360 x 800: opening a template leaves no shell row over the editor until a key is pressed', async ({ browser }) => {
+  test.skip(!have('docs'), 'docs-web is not built');
+  const ctx = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+  const page = await ctx.newPage();
+  await page.goto(base + '/');
+  await page.locator('#templates li', { hasText: /\S/ }).first().getByRole('button').tap();
+  await expect(page.locator('#editor')).toBeVisible();
+  await expect(page.locator('#back')).toBeFocused();
+  await expect(page.locator('#editor')).toHaveClass(/bare/);
+  expect((await page.locator('#editor > .bar').boundingBox())!.height).toBeLessThanOrEqual(2);
+  await focusBack(page);
+  expect((await page.locator('#editor > .bar').boundingBox())!.y).toBe(0);
+  await ctx.close();
+});
+
+// QA 2026-12-16 M2: a host without a converter (the APK's shell-config.json has no "convert") shows no Converter card, not a link to a page it does not serve.
+test('no converter in the shell config: the Converter section is hidden', async ({ page }) => {
+  await page.route('**/shell-config.json', async (route) => {
+    const j = await (await route.fetch()).json();
+    delete j.convert;
+    await route.fulfill({ json: j });
+  });
+  await page.goto(base + '/');
+  await expect(page.locator('#cards li')).toHaveCount(4);
+  await expect(page.locator('#sec-convert')).toBeHidden();
+  await expect(page.locator('#convert')).toBeHidden();
+});
+
+// QA 2026-12-16 L13: at 360 dp the template cards are two to a row, a row's cards are equally tall and their Use buttons line up.
+test('template cards at 360 dp: equal heights and aligned buttons in a row', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(base + '/');
+  const li = page.locator('#templates li');
+  await expect(li).toHaveCount(5);
+  const b = async (i: number) => (await li.nth(i).boundingBox())!;
+  const btn = async (i: number) => (await li.nth(i).getByRole('button').boundingBox())!;
+  expect((await b(0)).y).toBe((await b(1)).y);
+  expect((await b(0)).height).toBe((await b(1)).height);
+  expect((await btn(0)).y).toBe((await btn(1)).y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 // A file the editor cannot open (owner report 2026-12-01, Android app: "Opening…" for good): on a phone in the desktop UI the cover
 // goes away and the shell says which file and why (wordcraft/0192 answers every open with opened or failed).
 test('Docs on a phone: a file the editor refuses lifts the Opening cover and names the file', async ({ browser }) => {
@@ -319,7 +365,7 @@ test('Docs round trip: open a file from the shell, save it, find it in Recent, r
   await expect(page.locator('#editor')).toHaveClass(/bare/);
   expect((await page.locator('#editor > .bar').boundingBox())!.height).toBeLessThanOrEqual(2);
   await expect.poll(() => page.evaluate(() => (window as any).__toasts)).toContain(txt('en', 'ed.saved').replace('{name}', name));
-  await page.locator('#back').focus();
+  await focusBack(page);
   expect((await page.locator('#back').boundingBox())!.width).toBeGreaterThan(20);
   expect((await page.locator('#editor > .bar').boundingBox())!.y).toBe(0);
   await page.click('#back');

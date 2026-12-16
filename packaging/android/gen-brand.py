@@ -16,7 +16,7 @@ b = tomllib.loads(brand.read_text(encoding="utf-8"))
 (out / "res/values/strings.xml").write_text(f'<resources><string name="app_name">{escape(b["product"]["name"])}</string></resources>', encoding="utf-8")
 apps = [{"id": k, "route": f"/{k}/", "prefix": b["apps"][k]["upstream"], "names": b["apps"][k]["names"]} for k in ("docs", "sheets", "slides", "pdf")]
 cfg = {"product": b["product"]["name"], "local": True, "accent": {"light": b["colors"]["accent_light"], "dark": b["colors"]["accent_dark"]},
-       "apps": apps, "convert": {"route": "/convert/", "names": b["apps"]["convert"]["names"]}}
+       "apps": apps}   # no "convert": the APK serves no /convert/ (the shell hides the Converter section without it)
 (out / "assets/web/shell-config.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
 data = "".join(f'<data android:mimeType="{m}" />' for m in MIMES)
 (out / "AndroidManifest.xml").write_text(tpl.read_text(encoding="utf-8").replace("@MIMES@", data), encoding="utf-8")

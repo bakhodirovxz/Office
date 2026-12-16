@@ -230,6 +230,8 @@
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     $('logo-dark').media = dark ? 'all' : 'not all';
     if (S.cfg) document.documentElement.style.setProperty('--accent', dark ? S.cfg.accent.dark : S.cfg.accent.light);
+    // the Android host paints the bars' background and picks the status bar icon colour from the page's own colours (QA 2026-12-16 L1)
+    if (window.SuiteHost && SuiteHost.chrome) { const c = getComputedStyle(document.body).backgroundColor.match(/\d+/g) || []; SuiteHost.chrome(dark, (c[0] << 16) | (c[1] << 8) | c[2]); }
   }
   // before the first paint: the browser's saved choice (web) or the OS (desktop, until the host answers)
   S.theme = (!window.ipc && store('sh.theme')) || 'system';
@@ -244,7 +246,9 @@
     $('theme').value = S.theme;
     document.querySelectorAll('[data-i18n]').forEach((n) => { n.textContent = t(n.dataset.i18n); });
     document.querySelectorAll('[data-i18n-ph]').forEach((n) => { n.placeholder = t(n.dataset.i18nPh); });
-    $('convert').textContent = S.cfg.convert.names[S.lang] || S.cfg.convert.names.en;
+    // a host without a converter (the APK) sends no "convert": the section is hidden, not a dead link
+    $('sec-convert').hidden = !S.cfg.convert;
+    if (S.cfg.convert) $('convert').textContent = S.cfg.convert.names[S.lang] || S.cfg.convert.names.en;
     // An editor still holding unsaved work: Home gives a way back to it (it asks only when another file is opened over it)
     const unsaved = S.cfg.apps.filter((a) => S.frames[a.id] && (S.frames[a.id].dirty || S.frames[a.id].rec));
     $('cards').replaceChildren(...unsaved.map((a) => { const f = S.frames[a.id], n = f.title || (f.auto && f.auto.name) || appName(a);
