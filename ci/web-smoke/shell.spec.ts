@@ -292,6 +292,12 @@ test('Docs round trip: open a file from the shell, save it, find it in Recent, r
   await page.addInitScript(() => {
     (window as any).__msgs = [];
     addEventListener('message', (e) => (window as any).__msgs.push(e.data?.type));
+    // the toast clears after 2.4 s, which a slow disk can outlast before the assertion: record every text it shows (top page only; the editor frame has no toast)
+    (window as any).__toasts = [];
+    addEventListener('DOMContentLoaded', () => {
+      const t = document.getElementById('toast');
+      if (t) new MutationObserver(() => t.textContent && (window as any).__toasts.push(t.textContent)).observe(t, { childList: true, characterData: true, subtree: true });
+    });
   });
   await page.goto(base + '/');
   await page.setInputFiles('#file', DOCX);
@@ -312,7 +318,7 @@ test('Docs round trip: open a file from the shell, save it, find it in Recent, r
   // owner 2026-12-15: no shell row over the editor; "Saved" is a toast, and Tab brings the row back while it has the focus
   await expect(page.locator('#editor')).toHaveClass(/bare/);
   expect((await page.locator('#editor > .bar').boundingBox())!.height).toBeLessThanOrEqual(2);
-  await expect(page.locator('#toast')).toHaveText(txt('en', 'ed.saved').replace('{name}', name));
+  await expect.poll(() => page.evaluate(() => (window as any).__toasts)).toContain(txt('en', 'ed.saved').replace('{name}', name));
   await page.locator('#back').focus();
   expect((await page.locator('#back').boundingBox())!.width).toBeGreaterThan(20);
   expect((await page.locator('#editor > .bar').boundingBox())!.y).toBe(0);
