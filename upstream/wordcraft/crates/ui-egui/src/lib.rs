@@ -2048,8 +2048,9 @@ impl WordApp {
         // (a Polish interface: Polish spelling, grammar and hyphenation from the first word).
         if self.applied_editing != Some(lang) {
             self.session.set_editing_language(lang.editing_lang());
-            // office overlay (wordcraft/0135): an Uzbek or Russian interface starts new documents on A4 (owner decision Q6).
-            self.session.set_interface_a4(matches!(lang.code(), "ru" | "uz-latn" | "uz-cyrl"));
+            // office overlay (wordcraft/0135, 0201): new documents start on A4 in every interface language (owner decision Q6; the suite
+            // targets Uzbekistan); Options › Region (`prefs.region`) still picks another paper.
+            self.session.set_interface_a4(true);
             self.applied_editing = Some(lang);
         }
         options::sync(self);
@@ -6919,6 +6920,16 @@ mod tests {
         let mut old = app();
         old.apply_prefs(serde_json::from_str(r#"{"navTab": "headings"}"#).unwrap());
         assert!(!old.session.view.nav_pane, "no saved value: closed");
+    }
+
+    /// wordcraft/0201: an English interface starts a new document on A4, not the en-US Letter.
+    #[test]
+    fn new_document_is_a4_in_an_english_interface() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        a.logic(&ctx);
+        let s = &a.session.doc.last_section;
+        assert_eq!((s.page_w.round(), s.page_h.round()), (595.0, 842.0));
     }
 
     #[test]

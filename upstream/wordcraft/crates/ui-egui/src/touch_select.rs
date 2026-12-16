@@ -168,7 +168,8 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context, layout: &DocLayout, rects: &
     }
     let t = Tokens::get(ctx);
     let ends = handles(app, layout, rects, scale);
-    if let Some(ends) = &ends {
+    // Not over a dropped-down ribbon, which covers part of the page (wordcraft/0204, QA 2026-12-16 L5).
+    if let Some(ends) = ends.as_ref().filter(|_| !crate::office_overlay::ribbon_peek(ctx)) {
         let painter = ctx.layer_painter(egui::LayerId::new(Order::Middle, egui::Id::new("wc_touch_handles"))).with_clip_rect(viewport);
         for (_, bottom, _) in ends {
             painter.line_segment([*bottom, knob(*bottom)], egui::Stroke::new(2.0, t.accent));

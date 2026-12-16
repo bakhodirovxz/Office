@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: Zoom dialog fits a phone; selection handles stay under a dropped-down ribbon
+
+QA 2026-12-16 L4/L5: the Zoom dialog's slider was a fixed 220 pt and its radio and fit rows did not wrap, so at 360 dp the content overflowed and the track vanished; the slider now takes the room left (60..220 pt) and both rows wrap. The touch selection handles are not drawn while the ribbon is dropped down over the page.
+---
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index f382a369..03ae56de 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -2428,17 +2428,18 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+             ok || cancel
+         }
+         Dialog::Zoom { percent } => {
+-            ui.horizontal(|ui| {
++            ui.horizontal_wrapped(|ui| {
+                 for p in [200.0, 100.0, 75.0] {
+                     ui.radio_value(percent, p, format!("{p}%"));
+                 }
+             });
+             // Logarithmic like the status bar slider, and wide enough to aim: the default 100 pt
+             // linear slider jumped from 100% to 480% within a short drag (issue #67).
+-            ui.spacing_mut().slider_width = 220.0;
++            // Narrower on a phone-width dialog, where 220 pt plus the value box overflows and the track vanishes (wordcraft/0204).
++            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).clamp(60.0, 220.0);
+             ui.add(egui::Slider::new(percent, 10.0..=500.0).logarithmic(true).step_by(1.0).suffix("%"));
+             let mut fit = None;
+-            ui.horizontal(|ui| {
++            ui.horizontal_wrapped(|ui| {
+                 if ui.button(tl!("Page width")).clicked() {
+                     fit = Some("pageWidth");
+                 }
+diff --git a/crates/ui-egui/src/touch_select.rs b/crates/ui-egui/src/touch_select.rs
+index a7a2829b..4ae89d03 100644
+--- a/crates/ui-egui/src/touch_select.rs
++++ b/crates/ui-egui/src/touch_select.rs
+@@ -168,7 +168,8 @@ pub fn show(app: &mut WordApp, ctx: &egui::Context, layout: &DocLayout, rects: &
+     }
+     let t = Tokens::get(ctx);
+     let ends = handles(app, layout, rects, scale);
+-    if let Some(ends) = &ends {
++    // Not over a dropped-down ribbon, which covers part of the page (wordcraft/0204, QA 2026-12-16 L5).
++    if let Some(ends) = ends.as_ref().filter(|_| !crate::office_overlay::ribbon_peek(ctx)) {
+         let painter = ctx.layer_painter(egui::LayerId::new(Order::Middle, egui::Id::new("wc_touch_handles"))).with_clip_rect(viewport);
+         for (_, bottom, _) in ends {
+             painter.line_segment([*bottom, knob(*bottom)], egui::Stroke::new(2.0, t.accent));

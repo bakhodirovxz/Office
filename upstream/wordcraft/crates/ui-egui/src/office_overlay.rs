@@ -220,10 +220,19 @@ const PEEK: &str = "office-ribbon-peek";
 /// Whether a short window's ribbon is dropped down over the page; a window that is no longer short puts it away (a turn to portrait).
 pub fn ribbon_peek(ctx: &egui::Context) -> bool {
     let on = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PEEK))).unwrap_or(false);
-    if on && !short(ctx) {
+    // wordcraft/0203: a tap on the ribbon takes the page's focus and the soft keyboard goes down, which makes the window tall in the middle
+    // of that tap. The drop-down stays while a finger is down or a flyout is open, or the ribbon would switch to its inline layout under the
+    // finger and the flyout would never open (QA 2026-12-16 M5).
+    let keep = peek_kept(short(ctx), ctx.input(|i| i.pointer.any_down()) || egui::Popup::is_any_open(ctx));
+    if on && !keep {
         set_ribbon_peek(ctx, false);
     }
-    on && short(ctx)
+    on && keep
+}
+
+/// Does the drop-down stay: the window is short, or a tap or flyout is under way.
+pub(crate) fn peek_kept(short: bool, busy: bool) -> bool {
+    short || busy
 }
 
 pub fn set_ribbon_peek(ctx: &egui::Context, on: bool) {
@@ -388,18 +397,28 @@ pub fn paint_icon(p: &egui::Painter, r: egui::Rect, name: &str, c: egui::Color32
 /// Upstream's placeholder user name (`Session::new`).
 pub const PLACEHOLDER_AUTHOR: &str = "WordCraft User";
 
-/// office overlay (wordcraft/0137, WP23 finding): upstream's placeholder user name is not shown or written into files: the
-/// system account's name replaces it until Options sets one, as Word takes the Windows user's. Not in tests; on the web there is
-/// no account name, so the placeholder stays there.
+/// office overlay (wordcraft/0137, 0200): upstream's placeholder user name is never shown or written into files (comment author,
+/// `lastModifiedBy`): the system account's name replaces it until Options sets one, as Word takes the Windows user's; with no account
+/// name (the web, the APK) it becomes the neutral, translated "Author". Not in tests, which keep the placeholder.
 pub fn replace_placeholder_author(author: &mut String) {
-    #[cfg(not(any(target_arch = "wasm32", test)))]
-    if author == PLACEHOLDER_AUTHOR
-        && let Some(name) = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+    #[cfg(not(test))]
     {
-        *author = name;
+        #[cfg(not(target_arch = "wasm32"))]
+        let os = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok();
+        #[cfg(target_arch = "wasm32")]
+        let os: Option<String> = None;
+        if let Some(n) = replaced_author(author, os.as_deref()) {
+            *author = n;
+        }
     }
-    #[cfg(any(target_arch = "wasm32", test))]
+    #[cfg(test)]
     let _ = author;
+}
+
+/// The name that replaces `author`, or `None` to keep it: only the placeholder is replaced.
+pub(crate) fn replaced_author(author: &str, os_name: Option<&str>) -> Option<String> {
+    (author == PLACEHOLDER_AUTHOR)
+        .then(|| os_name.map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| crate::tl!("Author").to_string(), str::to_string))
 }
 
 /// The shared `lang` setting (`settings.toml`, PLAN 5.1) as this app's language code (`en`, `ru`, `uz-latn`, `uz-cyrl`), read once.
@@ -466,4 +485,19 @@ pub fn autosave_bytes(app: &crate::WordApp, name: &str) -> Result<Vec<u8>, Strin
     let password = app.session.password.as_ref().map(wordcraft_engine::Password::as_str);
     let options = wordcraft_engine::cmd::file::export_options(&app.session, &serde_json::json!({}));
     wordcraft_engine::io::save_bytes_with(name, &app.session.doc, password, &options)
+}
+
+#[cfg(test)]
+mod author_tests {
+    use super::*;
+
+    #[test]
+    fn placeholder_author_never_survives_into_a_file() {
+        assert_eq!(replaced_author(PLACEHOLDER_AUTHOR, Some("ada")).as_deref(), Some("ada"));
+        let neutral = replaced_author(PLACEHOLDER_AUTHOR, None).unwrap();
+        assert_eq!(neutral, crate::tl!("Author"));
+        assert!(!neutral.contains("WordCraft"));
+        assert_eq!(replaced_author(PLACEHOLDER_AUTHOR, Some("  ")).as_deref(), Some(neutral.as_str()));
+        assert_eq!(replaced_author("Ada Lovelace", None), None, "a name the user set is kept");
+    }
 }
