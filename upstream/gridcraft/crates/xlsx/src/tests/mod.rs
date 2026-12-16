@@ -1,5 +1,6 @@
 //! Integration-style tests: round trips, hand-written fixtures, hostile input and CSV.
 
+mod app_name;
 mod array_export;
 mod chart_bool_default;
 mod csv_tests;

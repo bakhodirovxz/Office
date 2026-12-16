@@ -1,0 +1,19 @@
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] pdfcraft: a PDF made from nothing names the branded product as Producer
+
+QA 2026-12-16 (M7): create::set_title wrote Producer PdfCraft. It reads OFFICE_PRODUCT_NAME at build time as the other engines do.
+---
+diff --git a/crates/create/src/lib.rs b/crates/create/src/lib.rs
+index 5717977b..064c1026 100644
+--- a/crates/create/src/lib.rs
++++ b/crates/create/src/lib.rs
+@@ -51,7 +51,7 @@ fn add_page(doc: &mut Document, w: f64, h: f64, resources: Dict, content: Option
+ fn set_title(doc: &mut Document, title: &str) {
+     let mut info = Dict::new();
+     info.set(b"Title".to_vec(), PdfString::text(title));
+-    info.set(b"Producer".to_vec(), PdfString::text("PdfCraft"));
++    info.set(b"Producer".to_vec(), PdfString::text(option_env!("OFFICE_PRODUCT_NAME").unwrap_or("PdfCraft")));
+     let r = doc.add(info);
+     doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(r));
+ }

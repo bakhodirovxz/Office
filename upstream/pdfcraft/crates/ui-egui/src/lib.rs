@@ -3217,7 +3217,7 @@ impl eframe::App for PdfCraftApp {
             // Read mode hides the tools, not the navigation panes: the rail stays visible
             // there, so its buttons (Bookmarks, Page thumbnails, ...) must open their panels.
             // Outside Read mode the docking workspace draws the inspector.
-            if self.mode == Mode::Read && self.right.is_some() {
+            if self.mode == Mode::Read && self.right.is_some() && !office_overlay::narrow(&ctx) {
                 egui::Panel::right("read_right_panel")
                     .resizable(true)
                     .default_size(330.0)
@@ -3227,6 +3227,7 @@ impl eframe::App for PdfCraftApp {
             }
         }
         let t = theme::Tokens::get(&ctx);
+        let page_area = ui.available_rect_before_wrap();
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.pasteboard)).show(ui, |ui| {
             if self.mode == Mode::Read {
                 match self.active {
@@ -3241,6 +3242,9 @@ impl eframe::App for PdfCraftApp {
                 docking::show(self, ui);
             }
         });
+        if self.active.is_some() && self.right.is_some() && office_overlay::narrow(&ctx) {
+            self.narrow_right_overlay(&ctx, page_area);
+        }
         self.process_pending_edits();
         palette::show(self, &ctx);
         dialogs::show(self, &ctx);
@@ -3251,6 +3255,21 @@ impl eframe::App for PdfCraftApp {
 }
 
 impl PdfCraftApp {
+    /// office overlay (pdfcraft/0138): in a narrow window (a phone) the right panel is drawn over the page, at most 330 points and 90% of the
+    /// page area wide, so the page keeps its zoom instead of shrinking to a strip; the panel's own close button and the rail close it.
+    fn narrow_right_overlay(&mut self, ctx: &egui::Context, page_area: egui::Rect) {
+        let size = egui::vec2((page_area.width() * 0.9).min(330.0), page_area.height());
+        egui::Area::new(egui::Id::new("narrow-right-panel"))
+            .order(egui::Order::Middle)
+            .fixed_pos(page_area.right_top())
+            .pivot(egui::Align2::RIGHT_TOP)
+            .show(ctx, |ui| {
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                panels::right_panel(self, ui);
+            });
+    }
+
     fn finish_render_frame(&mut self, ctx: &egui::Context) {
         // The Combine grid's thumbnails, whichever tab shows (renders under way still finish).
         self.combine_thumbs_frame(ctx);

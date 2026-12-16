@@ -392,7 +392,9 @@ pub fn show(app: &mut crate::PdfCraftApp, ui: &mut egui::Ui) {
     style.font = crate::theme::medium(12.0);
     drain_reveals(&mut workspace, app);
     let mut rendered = workspace.layout.clone();
-    if app.active.is_none() && rendered.contains(&Panel::Inspector) {
+    // office overlay (pdfcraft/0138): a narrow window shows the inspector over the page (`PdfCraftApp::narrow_right_overlay`), not beside it.
+    let drop_inspector = app.active.is_none() || crate::office_overlay::narrow(ui.ctx());
+    if drop_inspector && rendered.contains(&Panel::Inspector) {
         // Availability is a render projection: the saved group, selection and width survive Home.
         let _ = rendered.apply(Action::Close { panel: Panel::Inspector });
     }
@@ -427,9 +429,7 @@ pub fn show(app: &mut crate::PdfCraftApp, ui: &mut egui::Ui) {
     publish_visibility(app, &workspace);
     app.docking = workspace;
     for mut action in output.actions {
-        if app.active.is_none()
-            && let Action::ResizeSplit { path, .. } = &mut action
-        {
+        if drop_inspector && let Action::ResizeSplit { path, .. } = &mut action {
             let Some(saved_path) = saved_split_path(&app.docking.layout, &rendered, path) else { continue };
             *path = saved_path;
         }
