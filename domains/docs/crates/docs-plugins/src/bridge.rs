@@ -29,6 +29,9 @@ use crate::{Guest, GuestSession, Plugin};
 /// How long the editor waits for the page between two messages of an invocation: the Worker's load (10 s) and one round (5 s) with
 /// room to spare. A page that sends `timeoutMs` overrides it.
 pub const WAIT_MS: f64 = 20000.0;
+/// The longest one invocation may stay open in all (every `more` round and any page `timeoutMs` included): it holds the editor locked and,
+/// when co-editing, the remote groups.
+pub const TOTAL_MAX_MS: f64 = 60_000.0;
 
 /// Refusals the page shows in its own language (`plg.busy`, `plg.protected` in i18n/plugins.tsv; `web/plugins/host.js` maps the text).
 pub const BUSY: &str = "another plugin is still running";
@@ -77,6 +80,8 @@ struct Pending {
     /// The revision after the last answer's actions: if the document moved since, the next answer is stale.
     rev: u64,
     started: f64,
+    /// when the invocation began (`started` restarts with every round)
+    begun: f64,
     /// The `Call` message waits for the next tick: the revision settles when `Session::run` has returned.
     first: Option<Out>,
 }
@@ -181,7 +186,7 @@ pub fn start(s: &mut Session, inv: Invocation) -> CmdResult {
                 b.next += 1;
                 let call = json!(b.next);
                 let first = Some(Out::Call { call: call.clone(), plugin, command, params, reads });
-                b.pending.push(Pending { call: call.clone(), remote, snap: Some(snap), doc, rev: s.rev(), started: now(), first });
+                b.pending.push(Pending { call: call.clone(), remote, snap: Some(snap), doc, rev: s.rev(), started: now(), begun: now(), first });
                 call
             });
             Ok(json!({"pending": call}))
@@ -324,7 +329,7 @@ pub fn answer(s: &mut Session, a: Answer) {
                 in_command: false,
                 label: crate::localized(&plugin.manifest.name, "en"),
             };
-            Pending { call: a.call.clone(), remote: Remote::new(s, inv), snap: Some(s.edit_snapshot()), doc: s.document_id(), rev: s.rev(), started: now(), first: None }
+            Pending { call: a.call.clone(), remote: Remote::new(s, inv), snap: Some(s.edit_snapshot()), doc: s.document_id(), rev: s.rev(), started: now(), begun: now(), first: None }
         }
         None => return answer_error(a.call, "the invocation has ended".into()),
     };
@@ -365,10 +370,15 @@ pub fn answer(s: &mut Session, a: Answer) {
 /// Once per frame: announce new invocations, end the ones that got no answer in time or whose document was replaced. True while any is
 /// pending (the caller keeps asking for frames so a timeout fires without input).
 pub fn tick(s: &mut Session) -> bool {
+    tick_at(s, now())
+}
+
+/// [`tick`] at time `t` (milliseconds of the bridge's clock; a test hook).
+pub fn tick_at(s: &mut Session, t: f64) -> bool {
     if with(|b| b.pending.is_empty()) {
         return false;
     }
-    let (doc, rev, t) = (s.document_id(), s.rev(), now());
+    let (doc, rev) = (s.document_id(), s.rev());
     // `Session::run` touches the document after the slot command returned: the revision settles here.
     with(|b| {
         for p in &mut b.pending {
@@ -376,12 +386,13 @@ pub fn tick(s: &mut Session) -> bool {
                 p.remote.rebase(rev);
                 p.rev = rev;
                 p.started = t;
+                p.begun = t;
                 b.out.push(o);
             }
         }
     });
-    let timeout = with(|b| if b.timeout_ms > 0.0 { b.timeout_ms } else { WAIT_MS });
-    let dead: Vec<(Value, bool)> = with(|b| b.pending.iter().filter(|p| p.doc != doc || t - p.started > timeout).map(|p| (p.call.clone(), p.doc != doc)).collect());
+    let timeout = with(|b| if b.timeout_ms > 0.0 { b.timeout_ms } else { WAIT_MS }).min(TOTAL_MAX_MS);
+    let dead: Vec<(Value, bool)> = with(|b| b.pending.iter().filter(|p| p.doc != doc || t - p.started > timeout || t - p.begun > TOTAL_MAX_MS).map(|p| (p.call.clone(), p.doc != doc)).collect());
     for (call, replaced) in dead {
         if let Some(p) = take(&call) {
             fail_pending(s, p, if replaced { "the document was replaced" } else { "no answer in time" }, replaced);

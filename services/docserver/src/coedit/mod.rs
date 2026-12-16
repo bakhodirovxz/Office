@@ -458,6 +458,8 @@ impl Docserver {
         defer: bool,
     ) -> Option<CloseOut> {
         let rec = self.load_session(sid).filter(|r| r.closed.is_none())?;
+        // only an editing session's copy counts: a comment or review session leaves no file behind
+        let copy = copy.filter(|_| rec.perms.edit);
         let room = match rec.room.as_deref() {
             Some(id) => self.coedit_find(id)?,
             None => {
@@ -484,7 +486,8 @@ impl Docserver {
         }
         let (was_editing, remaining) = room.close_session(sid);
         let left = room.leave(sid, now);
-        if !was_editing {
+        // the last comment or review session of a room nobody edits finishes it, or its comments would stay in the log (review L2)
+        if !was_editing && !room.drained() {
             self.coedit_quiet_close(sid, now);
             return Some(CloseOut::quiet());
         }
@@ -539,7 +542,7 @@ impl Docserver {
             return CloseOut::quiet();
         };
         let (bytes, how) = self.coedit_final_bytes(sid, room, copy, head, snap);
-        let r = self.close_with(sid, bytes.as_deref(), now);
+        let r = self.close_with_as(sid, bytes.as_deref(), now, how == "headless");
         let mut status = r.as_ref().ok().map(|c| c.status);
         if head > snap && status == Some(4) {
             // steps were acknowledged that no copy holds: "no change" would be a lie; the host is told there is a save (the newest file
@@ -852,6 +855,7 @@ impl StepPolicy for DocsPolicy {
         Ok(room::Stamped {
             payload,
             records: a.records,
+            removed: a.removed,
         })
     }
 }

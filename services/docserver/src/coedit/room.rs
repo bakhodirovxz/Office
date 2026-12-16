@@ -14,7 +14,7 @@
 //! Locks: `st` guards the state and is never held across disk I/O; the log writer thread owns the log file.
 use crate::atrest::AtRest;
 use crate::sessions::Perms;
-use docs_coedit::policy::{Kind, Level};
+use docs_coedit::policy::{Kind, Level, slot_of};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -30,6 +30,10 @@ pub const PROTOCOL: u32 = 1;
 const MAX_QUEUE: usize = 4096;
 /// steps.md 3.1: client slots are 1 to 1023 (the high bits of the ids a client allocates)
 const MAX_SLOT: u32 = 1023;
+/// the last slots are kept for editors: comment and review sessions stop taking slots below them, so a flood of them cannot lock editors out
+const EDITOR_RESERVE: u32 = 64;
+/// the most stamped records (comments, revisions) one slot may have in a room
+const MAX_STAMPS_PER_SLOT: usize = 1024;
 /// the largest presence payload relayed and kept
 const MAX_PRESENCE: usize = 2048;
 /// A member's carets are relayed at most once per this many ms (20 a second; a client sends about 10).
@@ -93,6 +97,8 @@ pub type Known<'a> = &'a dyn Fn(Kind, u32) -> Option<(String, String)>;
 pub struct Stamped {
     pub payload: Option<Box<RawValue>>,
     pub records: Vec<(Kind, u32, String, String)>,
+    /// own-range records the sender deleted (their stamps are forgotten)
+    pub removed: Vec<(Kind, u32)>,
 }
 
 pub struct EditOnly;
@@ -239,6 +245,10 @@ struct Meta {
     /// the room's final file (review M1)
     #[serde(default)]
     saved: Option<(u64, String, u64)>,
+    /// the stamps (WP8) as of the last compaction: (0 comment, 1 revision; id, author, date). The records kept rebuild the later ones, and
+    /// an id of a member's range that is in neither is a forged author for an edit session (security review M2)
+    #[serde(default)]
+    stamps: Vec<(u8, u32, String, String)>,
 }
 
 struct State {
@@ -267,6 +277,34 @@ struct State {
     failed: bool,
     /// who made which comment and revision record, as stamped (WP8); rebuilt from the records kept at a restart
     stamps: HashMap<(Kind, u32), (String, String)>,
+    /// the stamps per slot (the cap)
+    stamp_n: HashMap<u32, usize>,
+    /// last-leave graces begun whose finish has not run yet
+    graces: usize,
+}
+
+impl State {
+    /// Remembers a stamp; false (nothing stored) when it is a new one and its slot is at `MAX_STAMPS_PER_SLOT`.
+    fn put_stamp(&mut self, k: Kind, id: u32, v: (String, String)) -> bool {
+        let slot = slot_of(id);
+        if !self.stamps.contains_key(&(k, id)) {
+            let n = self.stamp_n.entry(slot).or_insert(0);
+            if *n >= MAX_STAMPS_PER_SLOT {
+                return false;
+            }
+            *n += 1;
+        }
+        self.stamps.insert((k, id), v);
+        true
+    }
+
+    fn del_stamp(&mut self, k: Kind, id: u32) {
+        if self.stamps.remove(&(k, id)).is_some()
+            && let Some(n) = self.stamp_n.get_mut(&slot_of(id))
+        {
+            *n = n.saturating_sub(1);
+        }
+    }
 }
 
 enum Job {
@@ -856,7 +894,10 @@ impl Room {
         let can_send = r.perms.level() != Level::View;
         let slot = match s.meta.slots.get(&r.sid) {
             Some(n) => *n,
-            None if can_send && owner_ok && s.meta.next_slot <= MAX_SLOT => {
+            None if can_send
+                && owner_ok
+                && s.meta.next_slot <= MAX_SLOT - if r.perms.edit { 0 } else { EDITOR_RESERVE } =>
+            {
                 let n = s.meta.next_slot;
                 s.meta.next_slot += 1;
                 s.meta.slots.insert(r.sid.clone(), n);
@@ -874,7 +915,9 @@ impl Room {
         }
         if edit {
             s.sessions.insert(r.sid.clone());
-            s.epoch += 1; // a viewer joining must not cancel a finish; an editor does
+        }
+        if send {
+            s.epoch += 1; // a viewer joining must not cancel a finish; a member that may send does
         }
         s.order += 1;
         let synced = s.synced;
@@ -993,11 +1036,24 @@ impl Room {
         (was, s.sessions.len())
     }
 
+    /// No editing session is left, no member that may send is connected, and the room holds groups: the last commenter or reviewer has
+    /// gone and its comments are in a log nobody will finish (security review L2).
+    pub fn drained(&self) -> bool {
+        let s = self.st();
+        s.sessions.is_empty()
+            && s.graces == 0
+            && !s.finishing
+            && !s.retired
+            && s.base + s.recs.len() as u64 > 0
+            && !s.members.values().any(|m| m.send)
+    }
+
     /// Starts the last-leave grace for `sid`; the returned token stays valid until an editor joins.
     pub fn begin_closing(&self, sid: &str) -> u64 {
         let mut s = self.st();
         s.closed_sids.insert(sid.to_string());
         s.epoch += 1;
+        s.graces += 1;
         s.epoch
     }
 
@@ -1006,6 +1062,9 @@ impl Room {
     /// head and the snapshot seq to finish with.
     pub fn try_finish(&self, epoch: Option<u64>) -> Option<(u64, u64)> {
         let mut s = self.st();
+        if epoch.is_some() {
+            s.graces = s.graces.saturating_sub(1);
+        }
         if s.finishing
             || s.retired
             || epoch.is_some_and(|e| e != s.epoch)
@@ -1215,6 +1274,26 @@ impl Room {
             }
             return Ok(());
         }
+        // the limit holds for the form that is logged and relayed, which stamping can make larger than the one sent
+        if stamped
+            .payload
+            .as_ref()
+            .is_some_and(|p| p.get().len() > self.lim.max_step_bytes)
+        {
+            return Err(Refuse::Reason("too_large"));
+        }
+        let mut add: HashMap<u32, usize> = HashMap::new();
+        for (k, id, ..) in &stamped.records {
+            if !s.stamps.contains_key(&(*k, *id)) {
+                *add.entry(slot_of(*id)).or_insert(0) += 1;
+            }
+        }
+        if add
+            .iter()
+            .any(|(sl, n)| s.stamp_n.get(sl).copied().unwrap_or(0) + n > MAX_STAMPS_PER_SLOT)
+        {
+            return Err(Refuse::Reason("quota"));
+        }
         let stamped_now = stamped.payload.is_some();
         let rec = Record {
             seq: head + 1,
@@ -1246,8 +1325,11 @@ impl Room {
         s.log_bytes += flen;
         *s.quota.entry(slot).or_insert(0) += flen;
         s.last.insert(slot, (cseq, rec.seq));
+        for (k, id) in stamped.removed {
+            s.del_stamp(k, id);
+        }
         for (k, id, author, date) in stamped.records {
-            s.stamps.insert((k, id), (author, date));
+            s.put_stamp(k, id, (author, date));
         }
         let rec = Arc::new(rec);
         s.recs.push(rec.clone());
@@ -1345,6 +1427,14 @@ impl Room {
                 .map(|(k, l)| (*k, *l))
                 .collect();
             s.meta.last.extend(kept);
+            // a restart after this compaction still knows who made what (the records leaving the log took their stamps with them)
+            s.meta.stamps = s
+                .stamps
+                .iter()
+                .map(|((k, id), (a, d))| {
+                    (u8::from(*k == Kind::Revision), *id, a.clone(), d.clone())
+                })
+                .collect();
             Self::broadcast(&s, None, &msg("snapshot", &format!("\"seq\":{seq}")));
             // the records the snapshot contains leave memory and the log (they stay in the archive)
             let n = s.recs.iter().take_while(|r| r.seq <= seq).count();
@@ -1450,7 +1540,28 @@ impl State {
             *quota.entry(r.client).or_insert(0) += u64::from(*z);
         }
         let base = recs.first().map_or(meta.snap_seq, |r| r.seq - 1);
-        let stamps = stamps_of(&recs);
+        let mut stamps: HashMap<(Kind, u32), (String, String)> = meta
+            .stamps
+            .iter()
+            .map(|(k, id, a, d)| {
+                (
+                    (
+                        if *k == 0 {
+                            Kind::Comment
+                        } else {
+                            Kind::Revision
+                        },
+                        *id,
+                    ),
+                    (a.clone(), d.clone()),
+                )
+            })
+            .collect();
+        stamps.extend(stamps_of(&recs));
+        let mut stamp_n: HashMap<u32, usize> = HashMap::new();
+        for (_, id) in stamps.keys() {
+            *stamp_n.entry(slot_of(*id)).or_insert(0) += 1;
+        }
         State {
             synced: base + recs.len() as u64,
             log_bytes,
@@ -1472,6 +1583,8 @@ impl State {
             retired: false,
             failed: false,
             stamps,
+            stamp_n,
+            graces: 0,
         }
     }
 }
@@ -1490,7 +1603,7 @@ fn stamps_of(recs: &[Arc<Record>]) -> HashMap<(Kind, u32), (String, String)> {
                 docs_coedit::Step::CommentSet { id, c: Some(c) } if id >> 21 == r.client => {
                     out.insert((Kind::Comment, id), (c.author, c.date));
                 }
-                docs_coedit::Step::RevSet { id, rev: Some(v) } if id >> 21 == r.client => {
+                docs_coedit::Step::RevSet { id, rev: Some(v) } if slot_of(id) == r.client => {
                     out.insert((Kind::Revision, id), (v.author, v.date));
                 }
                 _ => {}
@@ -2824,9 +2937,13 @@ mod tests {
     }
 
     fn policy_room(tag: &str) -> (PathBuf, Arc<Room>) {
+        policy_room_with(tag, 64 << 10)
+    }
+
+    fn policy_room_with(tag: &str, max_step_bytes: usize) -> (PathBuf, Arc<Room>) {
         let d = dir(tag);
         let mut l = lim();
-        l.max_step_bytes = 64 << 10;
+        l.max_step_bytes = max_step_bytes;
         l.max_users = 8;
         let room = Room::create(
             &d,
@@ -2849,7 +2966,7 @@ mod tests {
         raw(&serde_json::json!({"v": 1, "steps": steps}).to_string())
     }
     fn comment_step(id: u64, author: &str, date: &str) -> Value {
-        serde_json::json!({"commentSet": {"id": id, "c": {"author": author, "initials": "", "date": date, "parent": null, "resolved": false, "part": 0}}})
+        serde_json::json!({"commentSet": {"id": id, "c": {"author": author, "initials": "", "date": date, "parent": null, "resolved": false, "part": (id >> 21 << 21) + 900}}})
     }
     fn anchor_step(id: u64) -> Value {
         serde_json::json!({"textIns": {"s": "body", "p": [0], "off": 0, "text": "\u{FFFC}", "runs": [{"len": 3}], "objs": [{"type": "commentStart", "id": id}]}})
@@ -3041,6 +3158,126 @@ mod tests {
         assert_eq!(
             (c["author"].clone(), c["date"].clone()),
             ("Name a".into(), "2027-01-15T08:00:00Z".into())
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Security review M1, M2: the stamp registry is capped per slot, forgets what its maker deletes, survives a compaction and a
+    /// restart, and an id of a member's range the room never stamped is a forged author; the size limit holds for the stamped form.
+    #[test]
+    fn the_stamp_registry_is_bounded_kept_across_compaction_and_vouches_for_foreign_ids() {
+        let (d, room) = policy_room("stamps-sec");
+        let mut a = join_as(&room, "a", "edit", 0);
+        a.wait("welcome");
+        let mut b = join_as(&room, "b", "edit", 0);
+        b.wait("welcome");
+        let (a_id, now) = ((1u64 << 21) + 1, 1_800_000_000_000u64);
+        let mut cseq = 0;
+        let mut send = |sid: &str, steps: Vec<Value>| {
+            cseq += 1;
+            room.submit(sid, room.head(), cseq, payload(steps), now + cseq * 1000)
+        };
+        // M2: member 3's range, never stamped, no such member: any author on it is a forgery, also from an editor
+        assert_eq!(
+            send("b", vec![comment_step((3 << 21) + 5, "Boss", "x")]),
+            Err(Refuse::Reason("forged"))
+        );
+        // a deletion carries no author
+        send(
+            "b",
+            vec![serde_json::json!({"commentSet": {"id": (3 << 21) + 5}})],
+        )
+        .unwrap();
+        // M1: a delete of its own record makes the room forget it
+        send("a", vec![comment_step(a_id, "Name a", "x")]).unwrap();
+        assert!(room.st().stamps.contains_key(&(Kind::Comment, a_id as u32)));
+        send("a", vec![serde_json::json!({"commentSet": {"id": a_id}})]).unwrap();
+        assert!(room.st().stamps.is_empty() && room.st().stamp_n.values().all(|n| *n == 0));
+        // M1: a cap per slot; a group that would pass it is refused whole (`quota`) and logs nothing
+        for g in 0..4 {
+            let steps = (0..250)
+                .map(|i| comment_step(a_id + 1 + g * 250 + i, "Name a", "x"))
+                .collect();
+            send("a", steps).unwrap();
+        }
+        let head = room.head();
+        let steps = (0..30)
+            .map(|i| comment_step(a_id + 2000 + i, "Name a", "x"))
+            .collect();
+        assert_eq!(send("a", steps), Err(Refuse::Reason("quota")));
+        assert_eq!(room.head(), head);
+        // the other slot is not charged for it
+        send("b", vec![comment_step((2 << 21) + 1, "Name b", "x")]).unwrap();
+        // M2 across a compaction and a restart: the snapshot carries the registry, so B still resolves A's comment under A's name
+        room.barrier();
+        let seq = room.head();
+        assert!(room.set_snapshot(seq, b"snap", false));
+        room.barrier();
+        drop((a, b));
+        drop(room);
+        std::thread::sleep(Duration::from_millis(50));
+        let mut l = lim();
+        l.max_step_bytes = 64 << 10;
+        let room = Room::open(&d, "r1", l, None, Arc::new(super::super::DocsPolicy)).unwrap();
+        let mut b = join_as(&room, "b", "edit", room.head());
+        b.wait("welcome");
+        room.submit(
+            "b",
+            room.head(),
+            99,
+            payload(vec![comment_step(a_id + 1, "Mallory", "1999")]),
+            now,
+        )
+        .unwrap();
+        let c = &b.wait("ack")["steps"]["steps"][0]["commentSet"]["c"];
+        assert_eq!(c["author"], "Name a");
+        assert_eq!(
+            room.submit(
+                "b",
+                room.head(),
+                100,
+                payload(vec![comment_step((3 << 21) + 5, "Boss", "x")]),
+                now
+            ),
+            Err(Refuse::Reason("forged"))
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Security review M1: the size limit is checked on the stamped form, which can be larger than the one sent.
+    #[test]
+    fn the_size_limit_holds_for_the_stamped_payload() {
+        let step = comment_step((1 << 21) + 1, "Name a", "x");
+        let sent = payload(vec![step.clone()]).get().len();
+        let (d, room) = policy_room_with("stamp-size", sent + 5);
+        let mut a = join_as(&room, "a", "edit", 0);
+        a.wait("welcome");
+        assert_eq!(
+            room.submit("a", 0, 1, payload(vec![step]), 1_800_000_000_000),
+            Err(Refuse::Reason("too_large"))
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Security review M4: comment and review sessions cannot take the slots kept for editors.
+    #[test]
+    fn comment_sessions_leave_slots_for_editors() {
+        let (d, room) = policy_room("slots-sec");
+        room.st().meta.next_slot = MAX_SLOT - EDITOR_RESERVE + 1;
+        let mut c = join_as(&room, "c", "comment", 0);
+        assert_eq!(
+            (
+                c.wait("welcome")["client"].as_u64(),
+                room.member_info("c").map(|m| m.0)
+            ),
+            (Some(0), Some(0))
+        );
+        let mut r = join_as(&room, "r", "review", 0);
+        assert_eq!(r.wait("welcome")["client"], 0);
+        let mut e = join_as(&room, "e", "edit", 0);
+        assert_eq!(
+            e.wait("welcome")["client"].as_u64(),
+            Some(u64::from(MAX_SLOT - EDITOR_RESERVE + 1))
         );
         let _ = std::fs::remove_dir_all(&d);
     }
