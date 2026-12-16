@@ -760,6 +760,27 @@ test('desktop mode: the History panel lists, views, restores after a confirm, co
   expect(w.problems).toEqual([]);
 });
 
+// QA 2026-12-16 M8: the Plugins page at 360 dp stacks each plugin as a card: Uninstall and Enabled are on screen, nothing scrolls sideways, and an unsigned plugin is a
+// note, not a red error. The host's answer is stubbed (the page is the shell's; the real answer comes from the desktop host or the Android app).
+test('Plugins page at 360 x 800: Uninstall and Enabled fit, no sideways scroll, unsigned is not red', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(base + '/');
+  await page.evaluate(() => {
+    const items = ['One', 'Two'].map((n, i) => ({ id: 'p' + i, name: { en: 'Sample plugin ' + n }, version: '1.0.0', publisher: 'First-party', document: 'read', enabled: false, verified: false, removable: true, network: [] }));
+    (window as any).ipc = { postMessage: () => setTimeout(() => dispatchEvent(new CustomEvent('suite-host', { detail: { type: 'plugins', ok: true, items, policy: {} } })), 0) };
+    document.getElementById('nav-plugins')!.hidden = false;
+    const s = document.createElement('script'); s.src = 'shell/plugins/page.js'; document.head.append(s);
+  });
+  await expect(page.locator('#plg-list li')).toHaveCount(2);
+  for (const sel of ['#plg-en-0', '#plg-rm-0', '#plg-rm-1']) {
+    const b = (await page.locator(sel).boundingBox())!;
+    expect(b.x, sel).toBeGreaterThanOrEqual(0);
+    expect(b.x + b.width, sel).toBeLessThanOrEqual(360);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(page.locator('#plg-list li').first().locator('p.error')).toHaveCount(0);
+});
+
 test('without the desktop host the History route only says it needs the app', async ({ page }) => {
   await page.goto(base + '/#history');
   await expect(page.locator('#history')).toBeVisible();

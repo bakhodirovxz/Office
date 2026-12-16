@@ -26,7 +26,7 @@
       it.problem ? el('p', { className: 'error', role: 'alert' }, t('plg.page.problem', { problem: it.problem })) : '',
       it.publisher ? el('p', { className: 'muted' }, t('plg.page.publisher', { publisher: it.publisher }), ' ', t(doc)) : '',
       it.machine ? el('p', { className: 'muted' }, t('plg.page.machine')) : '',
-      it.id && !it.problem ? el('p', { className: it.verified ? 'muted' : 'error' }, t(it.verified ? 'plg.page.verified' : 'plg.page.unsigned')) : '',
+      it.id && !it.problem ? el('p', { className: 'muted' }, t(it.verified ? 'plg.page.verified' : 'plg.page.unsigned')) : '',   // a note, not an alarm: red is for a broken package
       it.id ? box(id('en'), !!it.enabled, !!it.problem, t('plg.page.enabled'), (on) => send({ type: 'plugins_enable', id: it.id, enabled: on })) : '',
       ...net.map((o, n) => box(id('net', n), (it.grant || []).includes(o), !it.id || pol.user_grants === false, t('plg.page.net', { origin: o }),
         (on) => send({ type: 'plugins_grant', id: it.id, origin: o, granted: on }))),
@@ -59,6 +59,7 @@
     S.root.setAttribute('role', 'region'); S.root.setAttribute('aria-labelledby', 'plg-title');
     S.root.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) close(); });
     document.body.append(S.root);
+    document.head.append(el('link', { rel: 'stylesheet', href: 'shell/plugins/host.css' }));   // the page's list layout lives there (host.js loads it only when a plugin is enabled)
     addEventListener('suite-host', (e) => {
       const d = e.detail || {};
       if (d.type !== 'plugins') return;
