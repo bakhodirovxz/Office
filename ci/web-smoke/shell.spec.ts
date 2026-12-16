@@ -292,11 +292,11 @@ test('Docs round trip: open a file from the shell, save it, find it in Recent, r
   await page.addInitScript(() => {
     (window as any).__msgs = [];
     addEventListener('message', (e) => (window as any).__msgs.push(e.data?.type));
-    // the toast clears after 2.4 s, which a slow disk can outlast before the assertion: record every text it shows
+    // the toast clears after 2.4 s, which a slow disk can outlast before the assertion: record every text it shows (top page only; the editor frame has no toast)
     (window as any).__toasts = [];
     addEventListener('DOMContentLoaded', () => {
-      const t = document.getElementById('toast')!;
-      new MutationObserver(() => t.textContent && (window as any).__toasts.push(t.textContent)).observe(t, { childList: true, characterData: true, subtree: true });
+      const t = document.getElementById('toast');
+      if (t) new MutationObserver(() => t.textContent && (window as any).__toasts.push(t.textContent)).observe(t, { childList: true, characterData: true, subtree: true });
     });
   });
   await page.goto(base + '/');
