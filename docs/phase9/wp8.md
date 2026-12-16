@@ -106,3 +106,20 @@ rejecting deletes text (`textDel`) and drops the record (`revSet` null), and non
   and a reviewing session over raw sockets next to a browser editor (stamped ack, the editor shows the comment, forged and forbidden
   refused, audited, socket ended, reviewer's tracked text allowed and untracked refused).
 - Probe additions for the specs (`__coeditProbe`): `commentList`, `revisions`, `tracked`.
+
+## 5. Results (this PC, 2026-12-16, merged with phase-9 20275f1b = WP9; the machine was loaded by other builds)
+
+| Check | Result |
+|---|---|
+| `docs-coedit` lib / codec / suite / s0 / review | 12 / 5 / 5 / 1 / 10 passed (new: 5 `policy::tests`, 1 review test) |
+| `docs-coedit-web` lib | 14 passed |
+| Fuzz (`COEDIT_FUZZ_SESSIONS=200`, XML on, run before the merge, same client code) | `diverged=0 lost_silently=0`, 111,049 groups, 1,674 comment and 551 review edits |
+| `docserver` lib | 43 passed (1 ignored: the latency measurement); 3 new room tests |
+| `docserver` `tests/coedit.rs` | 21 passed (1 new over a real socket); the rest of the docserver suites passed before the merge when not run under load (auth 12, outbound 26; a first run under load failed 5 timing tests that pass alone) |
+| clippy `-D warnings` | docs-coedit, docs-coedit-web, docserver: clean |
+| Playwright `coedit-docs.spec.ts`, whole file | 13 passed (9.7 min): the 8 earlier, 3 WP8, 2 WP9 (protected document, plugin run) |
+| Co-edit wasm, brotli (`brotli -q 11 --lgwin=24`) | 10,314,679 B against 10,346,784 (headroom 32,105; WP9 alone 10,311,587, so WP8 adds 3,092). JS glue 21,229 against 24,576 |
+| Default Docs wasm | untouched: no wordcraft patch, `docs-coedit` is not linked into `docs-web` without `coedit` (9,979,728 of 10,002,720 as before) |
+
+Screenshots: `docs/phase9/evidence/wp8/` (comments, tracked changes). The latency numbers of the older spec were taken on a loaded PC
+(remote p50 1.3 s) and say nothing about WP8.

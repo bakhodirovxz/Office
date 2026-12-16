@@ -595,6 +595,8 @@ test('a comment session sends its own comments only; a forged author and a text 
   await expect.poll(() => r.closed(), { timeout: 20_000 }).toBe(true);
   expect(a.problems).toEqual([]);
   await closeAll([a]);
+});
+
 // WP9 (PLAN 10.3, O5): a protected document (Restrict Editing, `w:documentProtection` enforced) has one editor. The first holds the edit; a later
 // joiner opens view-only with the notice, sees the first one's edits live, and its typing never reaches the wire. The server enforces it (the
 // room refuses a later joiner's steps as `protected`: `room.rs` tests); the client part is what is checked here.
