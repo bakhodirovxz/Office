@@ -186,6 +186,8 @@ impl Bridge {
             app.session.clamp_selection();
         }
         let base = app.session.doc.clone();
+        // a plugin invocation locks the model's input with a temporary protection: it is not part of the shared document
+        room::set_local_view(Some(docs_plugins::bridge::without_lock));
         room::install(&mut app.session, Room::new(&base, o.seq, o.slot as u32));
         let mut l = Link::new(o.slot, o.edit);
         l.queue = std::mem::take(&mut self.backlog);
@@ -221,6 +223,7 @@ impl Bridge {
         }
         // an open input method composition: remote groups wait until it is committed (PLAN 11, R9)
         let composing = !app.canvas.ime_preedit.is_empty();
+        l.plugin = docs_plugins::bridge::locked();
         l.pump(&mut app.session, composing, now);
         if !l.out.is_empty() {
             out.push(Outgoing::Send(std::mem::take(&mut l.out)));

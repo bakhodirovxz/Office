@@ -1251,6 +1251,7 @@ name = "docs-coedit-web"
 version = "0.1.0"
 dependencies = [
  "docs-coedit",
+ "docs-plugins",
  "egui",
  "js-sys",
  "log",
