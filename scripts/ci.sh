@@ -163,10 +163,13 @@ check_quarantine_format() {
 }
 
 # cargo fmt --check without the diff flood: the full diff goes to the log, the terminal gets the file list.
-fmt_check() { # <name> [manifest]
-  local name="$1" out rc; local -a m=(); [ -n "${2:-}" ] && m=(--manifest-path "$2")
-  echo "--- fmt-$name: cargo fmt --all --check ${m[*]:-}" | tee -a "$JOB_LOG"
-  out=$(cargo fmt --all --check "${m[@]}" -- --color never 2>&1); rc=$?
+# `members`: the workspace's own packages only; `--all` also walks path dependencies (services -> domains/docs, upstream since Phase 9).
+fmt_check() { # <name> [manifest] [members]
+  local name="$1" out rc all=--all d; local -a m=(); [ -n "${2:-}" ] && m=(--manifest-path "$2")
+  if [ "${3:-}" = members ]; then all=; for d in $(tr -d '\r' <"$2" | sed -n 's/^members *= *\[\(.*\)\]/\1/p' | tr -d '",'); do
+    all+=" -p $(tr -d '\r' <"$(dirname "$2")/$d/Cargo.toml" | sed -n 's/^name *= *"\(.*\)"/\1/p' | head -1)"; done; fi
+  echo "--- fmt-$name: cargo fmt $all --check ${m[*]:-}" | tee -a "$JOB_LOG"
+  out=$(cargo fmt $all --check "${m[@]}" -- --color never 2>&1); rc=$?
   echo "$out" >>"$JOB_LOG"; STEPS="${STEPS:+$STEPS,}\"fmt-$name:$rc\""
   if [ $rc -ne 0 ]; then
     echo "$out" | sed -n 's/^Diff in //p' | sed 's/:[0-9]*:\r*$//; s#.*[\\/]office[\\/]##; s#\\#/#g' | sort | uniq -c | sed 's/^/    not fmt-clean: /'
@@ -638,7 +641,7 @@ cli_build() { local d rc=0; for d in docs sheets slides pdf; do bstep "build-$d-
 
 job_convert() {
   local rc=0 r line
-  fmt_check services services/Cargo.toml || rc=1
+  fmt_check services services/Cargo.toml members || rc=1
   bstep clippy-services env CARGO_TARGET_DIR="$SVC_T" cargo clippy --manifest-path services/Cargo.toml --workspace --all-targets --locked -j 6 -- -D warnings || rc=1
   bstep nextest-services env CARGO_TARGET_DIR="$SVC_T" cargo nextest run --manifest-path services/Cargo.toml --workspace --locked --profile ci --config-file ci/nextest.toml --build-jobs 4 --test-threads 4 || rc=1
   command -v cargo-deny >/dev/null 2>&1 || { note "cargo-deny not found on PATH"; return 2; }
@@ -702,7 +705,7 @@ pw_step() { # <name> <config file in ci/web-smoke> [VAR=value...]: the Playwrigh
 job_docserver() {
   local rc=0 dist="${CI_DIST_ROOT:-$OFFICE_TARGET/dist}" m=services/Cargo.toml rehearsal=0
   [ "${1:-}" = rehearsal ] || [ "${CI_DOCKER_REHEARSAL:-0}" = 1 ] && rehearsal=1
-  fmt_check services $m || rc=1
+  fmt_check services $m members || rc=1
   bstep clippy-docserver env CARGO_TARGET_DIR="$SVC_T" cargo clippy --manifest-path $m -p docserver -p fake-hrm -p suite-serve --all-targets --locked -j 6 -- -D warnings || rc=1
   bstep test-docserver env CARGO_TARGET_DIR="$SVC_T" cargo test --manifest-path $m -p docserver -p fake-hrm -p suite-serve --locked -j 4 || rc=1
   if skip_no_build "Playwright specs need the built binaries and dists"; then :; else

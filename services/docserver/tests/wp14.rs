@@ -269,7 +269,8 @@ async fn encrypted_files_round_trip_hold_no_plaintext_and_survive_a_restart() {
     let (sid, tok) = session(&ds, &r, "k1", &bytes).await;
     let v2 = docx("second version");
     ds.put_version(&sid, &v2, "emp-1", true, now()).unwrap();
-    ds.put_autosave(&sid, &docx("autosaved"), None, now()).unwrap();
+    ds.put_autosave(&sid, &docx("autosaved"), None, now())
+        .unwrap();
     // round trip through the routes (document = newest, history = version 1)
     assert_eq!(
         call(&r, &format!("/ds/session/{sid}/document"), Some(&tok))
