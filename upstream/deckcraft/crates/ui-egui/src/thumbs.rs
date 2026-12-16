@@ -49,7 +49,8 @@ fn list(app: &mut SlideApp, ui: &mut Ui) {
     let cur = st.selection.slide;
     let multi = st.selection.slides.clone();
     let width = ui.available_width();
-    let tw = (width - 40.0).max(60.0);
+    // office overlay (deckcraft/0196): the 84-point phone rail keeps the picture inside it (30 points of number column).
+    let tw = (width - 40.0).max(60.0).min(width - 34.0);
     let th = tw * (doc.slide_size.height / doc.slide_size.width.max(1.0)) as f32;
     let ppp = ui.ctx().pixels_per_point();
     let mut budget = 3u32;

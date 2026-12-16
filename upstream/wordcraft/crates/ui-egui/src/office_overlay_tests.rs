@@ -394,3 +394,11 @@ fn the_ribbon_drop_down_waits_a_frame_for_a_focused_field() {
     assert_eq!(close_step(true, false, false, true, false), (true, false), "a command closes it at once");
     assert_eq!(close_step(false, false, false, true, false), (false, false));
 }
+
+#[test]
+fn the_ribbon_drop_down_survives_the_keyboard_hiding_during_a_tap() {
+    use o::peek_kept;
+    assert!(peek_kept(true, false), "a short window keeps it");
+    assert!(peek_kept(false, true), "the window grew (keyboard hidden) while a finger is down or a flyout is open: it stays");
+    assert!(!peek_kept(false, false), "a tall window with nothing under way puts it away (a turn to portrait)");
+}

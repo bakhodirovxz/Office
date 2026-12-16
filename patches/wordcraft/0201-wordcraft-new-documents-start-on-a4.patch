@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: new documents start on A4 in every interface language
+
+QA 2026-12-16 M9: a new Docs document was US Letter (12240 x 15840 twips) because only the Uzbek and Russian interfaces asked for A4 (wordcraft/0135) and the web build took the browser's en-US region. The suite targets Uzbekistan, so set_interface_a4(true) always; Options > Region (prefs.region) still chooses another paper. Test new_document_is_a4_in_an_english_interface.
+---
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index e42ef61f..fd977403 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -2048,8 +2048,9 @@ impl WordApp {
+         // (a Polish interface: Polish spelling, grammar and hyphenation from the first word).
+         if self.applied_editing != Some(lang) {
+             self.session.set_editing_language(lang.editing_lang());
+-            // office overlay (wordcraft/0135): an Uzbek or Russian interface starts new documents on A4 (owner decision Q6).
+-            self.session.set_interface_a4(matches!(lang.code(), "ru" | "uz-latn" | "uz-cyrl"));
++            // office overlay (wordcraft/0135, 0201): new documents start on A4 in every interface language (owner decision Q6; the suite
++            // targets Uzbekistan); Options › Region (`prefs.region`) still picks another paper.
++            self.session.set_interface_a4(true);
+             self.applied_editing = Some(lang);
+         }
+         options::sync(self);
+@@ -6921,6 +6922,16 @@ mod tests {
+         assert!(!old.session.view.nav_pane, "no saved value: closed");
+     }
+ 
++    /// wordcraft/0201: an English interface starts a new document on A4, not the en-US Letter.
++    #[test]
++    fn new_document_is_a4_in_an_english_interface() {
++        let mut a = app();
++        let ctx = egui::Context::default();
++        a.logic(&ctx);
++        let s = &a.session.doc.last_section;
++        assert_eq!((s.page_w.round(), s.page_h.round()), (595.0, 842.0));
++    }
++
+     #[test]
+     fn prefs_without_user_name_keep_default() {
+         let mut a = app();

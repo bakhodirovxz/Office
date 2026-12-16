@@ -64,6 +64,13 @@ run() {
   overlay_prepare || return 1
   # msvc host toolchain (after the overlay step, which uses the default gnu one): build scripts such as winresource pick rc.exe only when the host is msvc
   [ -n "$msvc" ] && export RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc
+  # Release builds ship: panic locations and file!() would carry this machine's paths (the cargo home holds the user name, QA 2026-12-16 L14).
+  # Per-target env rustflags are merged with .cargo/config.toml's (the msvc DEPENDENTLOADFLAG stays); stable cargo has no trim-paths yet.
+  local ch rp; ch=$(cygpath -w "${CARGO_HOME:-$HOME/.cargo}"); rp=$(cygpath -w "$PWD")
+  if [ -n "$release" ]; then
+    local remap="--remap-path-prefix=$ch=/cargo --remap-path-prefix=$rp=/src"
+    export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="$remap" CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="$remap" CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$remap"
+  fi
   local t0=$SECONDS; echo "== $d $what ${release:+release} start $(date -Is) fonts=${CRAFT_FONTS_DIR:-unset} wrapper=${RUSTC_WRAPPER:-none} overlay=${OFFICE_OVERLAY_DIR:-none}"
   case "$what" in
     desktop) cargo build --locked -j 4 $mt ${release:+--release} --manifest-path "$mf" -p "$d-desktop" ;;
@@ -71,7 +78,8 @@ run() {
              else dp=""; case "$d" in docs|sheets) dp="-p $d-diff";; esac   # WP12 compare tools, shipped next to the apps
                   cargo build --locked -j 4 $mt ${release:+--release} --manifest-path "$mf" -p "$d-cli" $dp; fi ;;
     web)     # sccache cannot spawn rustc for web-sys (command line too long on Windows), so web builds run without it
-             (unset RUSTC_WRAPPER; cd "domains/$d/apps/$d-web" && TRUNK_BUILD_DIST="$OFFICE_TARGET/dist/$d-web" trunk build ${release:+--release} --locked) ;;
+             (unset RUSTC_WRAPPER; cd "domains/$d/apps/$d-web" && TRUNK_BUILD_DIST="$OFFICE_TARGET/dist/$d-web" trunk build ${release:+--release} --locked) &&
+             { [ -z "$release" ] || ! grep -a -q -F -e "$ch" -e "$rp" "$OFFICE_TARGET/dist/$d-web/"*.wasm || { echo "build.sh: a local path is still in the $d wasm" >&2; false; }; } ;;
     *) echo "unknown target $what"; return 2 ;;
   esac
   local rc=$?; local secs=$((SECONDS - t0))

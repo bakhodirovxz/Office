@@ -227,7 +227,7 @@ impl Default for Prefs {
         Prefs {
             enter_direction: "down".into(),
             autocomplete: true,
-            user_name: "GridCraft User".into(),
+            user_name: format!("{} User", option_env!("OFFICE_PRODUCT_NAME").unwrap_or("GridCraft")),
             default_font: gridcraft_model::NEW_WORKBOOK_FONT.into(),
             default_font_size: gridcraft_model::NEW_WORKBOOK_FONT_SIZE,
             sheets_in_new_workbook: 1,

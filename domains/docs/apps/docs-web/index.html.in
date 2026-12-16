@@ -37,5 +37,11 @@
 <body>
   <canvas id="wordcraft_canvas"></canvas>
   <div id="wordcraft_loading">Loading {{APP_NAME}}&hellip;</div>
+  <script>
+    /* The cover text follows the shell's ?lang= (uz-Latn, uz-Cyrl, ru, en), else the browser's; the name is the brand substitution. */
+    (() => { const l = (new URLSearchParams(location.search).get('lang') || navigator.language || 'en').toLowerCase();
+      const t = l.startsWith('ru') ? ['Загрузка ', '…'] : l.startsWith('uz') ? (l.includes('cyrl') ? ['', ' юкланмоқда…'] : ['', ' yuklanmoqda…']) : null;
+      if (t) document.getElementById('wordcraft_loading').textContent = t[0] + '{{APP_NAME}}' + t[1]; })();
+  </script>
 </body>
 </html>
