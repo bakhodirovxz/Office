@@ -220,10 +220,19 @@ const PEEK: &str = "office-ribbon-peek";
 /// Whether a short window's ribbon is dropped down over the page; a window that is no longer short puts it away (a turn to portrait).
 pub fn ribbon_peek(ctx: &egui::Context) -> bool {
     let on = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PEEK))).unwrap_or(false);
-    if on && !short(ctx) {
+    // wordcraft/0203: a tap on the ribbon takes the page's focus and the soft keyboard goes down, which makes the window tall in the middle
+    // of that tap. The drop-down stays while a finger is down or a flyout is open, or the ribbon would switch to its inline layout under the
+    // finger and the flyout would never open (QA 2026-12-16 M5).
+    let keep = peek_kept(short(ctx), ctx.input(|i| i.pointer.any_down()) || egui::Popup::is_any_open(ctx));
+    if on && !keep {
         set_ribbon_peek(ctx, false);
     }
-    on && short(ctx)
+    on && keep
+}
+
+/// Does the drop-down stay: the window is short, or a tap or flyout is under way.
+pub(crate) fn peek_kept(short: bool, busy: bool) -> bool {
+    short || busy
 }
 
 pub fn set_ribbon_peek(ctx: &egui::Context, on: bool) {

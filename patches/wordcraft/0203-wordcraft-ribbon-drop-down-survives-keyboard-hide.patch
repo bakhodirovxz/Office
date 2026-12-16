@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: the dropped-down ribbon stays while a tap or flyout is under way
+
+QA 2026-12-16 M5: on a short window (soft keyboard up) a tab drops the ribbon down. A tap on a group takes the page's focus, the keyboard goes down in the middle of that tap, the window turns tall, ribbon_peek reset itself and the ribbon switched to its inline layout under the finger, so the group's flyout never opened (about half of the tries). ribbon_peek now stays on while a pointer is down or a popup is open (peek_kept); a tall window with nothing under way still puts it away. Test the_ribbon_drop_down_survives_the_keyboard_hiding_during_a_tap.
+---
+diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
+index ecb83ff2..b8e9c3ce 100644
+--- a/crates/ui-egui/src/office_overlay.rs
++++ b/crates/ui-egui/src/office_overlay.rs
+@@ -220,10 +220,19 @@ const PEEK: &str = "office-ribbon-peek";
+ /// Whether a short window's ribbon is dropped down over the page; a window that is no longer short puts it away (a turn to portrait).
+ pub fn ribbon_peek(ctx: &egui::Context) -> bool {
+     let on = ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PEEK))).unwrap_or(false);
+-    if on && !short(ctx) {
++    // wordcraft/0203: a tap on the ribbon takes the page's focus and the soft keyboard goes down, which makes the window tall in the middle
++    // of that tap. The drop-down stays while a finger is down or a flyout is open, or the ribbon would switch to its inline layout under the
++    // finger and the flyout would never open (QA 2026-12-16 M5).
++    let keep = peek_kept(short(ctx), ctx.input(|i| i.pointer.any_down()) || egui::Popup::is_any_open(ctx));
++    if on && !keep {
+         set_ribbon_peek(ctx, false);
+     }
+-    on && short(ctx)
++    on && keep
++}
++
++/// Does the drop-down stay: the window is short, or a tap or flyout is under way.
++pub(crate) fn peek_kept(short: bool, busy: bool) -> bool {
++    short || busy
+ }
+ 
+ pub fn set_ribbon_peek(ctx: &egui::Context, on: bool) {
+diff --git a/crates/ui-egui/src/office_overlay_tests.rs b/crates/ui-egui/src/office_overlay_tests.rs
+index cb4e7ef5..0ad7ac3e 100644
+--- a/crates/ui-egui/src/office_overlay_tests.rs
++++ b/crates/ui-egui/src/office_overlay_tests.rs
+@@ -394,3 +394,11 @@ fn the_ribbon_drop_down_waits_a_frame_for_a_focused_field() {
+     assert_eq!(close_step(true, false, false, true, false), (true, false), "a command closes it at once");
+     assert_eq!(close_step(false, false, false, true, false), (false, false));
+ }
++
++#[test]
++fn the_ribbon_drop_down_survives_the_keyboard_hiding_during_a_tap() {
++    use o::peek_kept;
++    assert!(peek_kept(true, false), "a short window keeps it");
++    assert!(peek_kept(false, true), "the window grew (keyboard hidden) while a finger is down or a flyout is open: it stays");
++    assert!(!peek_kept(false, false), "a tall window with nothing under way puts it away (a turn to portrait)");
++}
