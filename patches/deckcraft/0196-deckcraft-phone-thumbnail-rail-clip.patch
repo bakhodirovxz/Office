@@ -1,0 +1,21 @@
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] deckcraft: thumbnails stay inside the 84-point phone rail
+
+QA 2026-12-16 (L8): the thumbnail picture was at least 60 points wide, starting 30 points in, so it ran past the 84-point rail. Its width is capped at the rail width less 34 points.
+- thumbs.rs.
+---
+diff --git a/crates/ui-egui/src/thumbs.rs b/crates/ui-egui/src/thumbs.rs
+index bdafa700..e88f588c 100644
+--- a/crates/ui-egui/src/thumbs.rs
++++ b/crates/ui-egui/src/thumbs.rs
+@@ -49,7 +49,8 @@ fn list(app: &mut SlideApp, ui: &mut Ui) {
+     let cur = st.selection.slide;
+     let multi = st.selection.slides.clone();
+     let width = ui.available_width();
+-    let tw = (width - 40.0).max(60.0);
++    // office overlay (deckcraft/0196): the 84-point phone rail keeps the picture inside it (30 points of number column).
++    let tw = (width - 40.0).max(60.0).min(width - 34.0);
+     let th = tw * (doc.slide_size.height / doc.slide_size.width.max(1.0)) as f32;
+     let ppp = ui.ctx().pixels_per_point();
+     let mut budget = 3u32;

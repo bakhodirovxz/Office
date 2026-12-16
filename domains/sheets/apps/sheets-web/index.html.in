@@ -36,6 +36,12 @@
 </head>
 <body>
   <canvas id="gridcraft_canvas"></canvas>
-  <div id="gridcraft_loading">Loading {{APP_NAME}}&hellip;</div>
+  <div data-name="{{APP_NAME}}" id="gridcraft_loading">Loading {{APP_NAME}}&hellip;</div>
+  <script>
+    /* The loading line follows the page language: ?lang= (the shell's), else the browser's. English is the markup's own text. */
+    (() => { const l = (new URLSearchParams(location.search).get('lang') || navigator.language || 'en').toLowerCase(), e = document.getElementById('gridcraft_loading'), n = e.dataset.name,
+        f = l.startsWith('ru') ? 'Загрузка ' + n + '…' : l.startsWith('uz') ? (/cyrl/.test(l) ? n + ' юкланмоқда…' : n + ' yuklanmoqda…') : null;
+      if (f) e.textContent = f; })();
+  </script>
 </body>
 </html>

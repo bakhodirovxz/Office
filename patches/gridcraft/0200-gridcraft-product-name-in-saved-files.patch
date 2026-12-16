@@ -1,0 +1,98 @@
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: saved files name the branded product, not GridCraft
+
+QA 2026-12-16 (M7): xlsx docProps/app.xml Application, the PDF export's Producer and Creator and the default comment author (GridCraft User) now come from OFFICE_PRODUCT_NAME at build time, with the upstream name as the fallback.
+- xlsx write.rs, pdf lib.rs and its test, engine lib.rs; xlsx tests/app_name.rs.
+---
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+index bac02681..e0a94bee 100644
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -227,7 +227,7 @@ impl Default for Prefs {
+         Prefs {
+             enter_direction: "down".into(),
+             autocomplete: true,
+-            user_name: "GridCraft User".into(),
++            user_name: format!("{} User", option_env!("OFFICE_PRODUCT_NAME").unwrap_or("GridCraft")),
+             default_font: gridcraft_model::NEW_WORKBOOK_FONT.into(),
+             default_font_size: gridcraft_model::NEW_WORKBOOK_FONT_SIZE,
+             sheets_in_new_workbook: 1,
+diff --git a/crates/pdf/src/lib.rs b/crates/pdf/src/lib.rs
+index 6882c19f..4669d93a 100644
+--- a/crates/pdf/src/lib.rs
++++ b/crates/pdf/src/lib.rs
+@@ -802,8 +802,9 @@ impl PdfDoc {
+         objects.push((1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()));
+         let kids_s: Vec<String> = kids.iter().map(|k| format!("{k} 0 R")).collect();
+         objects.push((2, format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids_s.join(" "), kids.len()).into_bytes()));
+-        let creator = if self.info.creator.is_empty() { "GridCraft" } else { &self.info.creator };
+-        let mut info = format!("<< /Producer {} /Creator {}", pdf_text_string("GridCraft PDF"), pdf_text_string(creator));
++        let product = option_env!("OFFICE_PRODUCT_NAME").unwrap_or("GridCraft");
++        let creator = if self.info.creator.is_empty() { product } else { &self.info.creator };
++        let mut info = format!("<< /Producer {} /Creator {}", pdf_text_string(&format!("{product} PDF")), pdf_text_string(creator));
+         if !self.info.title.is_empty() {
+             let _ = write!(info, " /Title {}", pdf_text_string(&self.info.title));
+         }
+diff --git a/crates/pdf/src/tests.rs b/crates/pdf/src/tests.rs
+index 9a92f454..dbcf2035 100644
+--- a/crates/pdf/src/tests.rs
++++ b/crates/pdf/src/tests.rs
+@@ -266,7 +266,7 @@ fn ascii_info_strings_stay_literal_and_escaped() {
+     doc.info.title = r"Q1 (draft) a\b".into();
+     let pdf = doc.finish();
+     assert!(find(&pdf, br"/Title (Q1 \(draft\) a\\b)").is_some());
+-    assert!(find(&pdf, b"/Producer (GridCraft PDF)").is_some());
++    assert!(find(&pdf, format!("/Producer ({} PDF)", option_env!("OFFICE_PRODUCT_NAME").unwrap_or("GridCraft")).as_bytes()).is_some());
+ }
+ 
+ #[test]
+diff --git a/crates/xlsx/src/tests/app_name.rs b/crates/xlsx/src/tests/app_name.rs
+new file mode 100644
+index 00000000..9ac2141d
+--- /dev/null
++++ b/crates/xlsx/src/tests/app_name.rs
+@@ -0,0 +1,18 @@
++// Added by the office overlay patch queue. MIT OR Apache-2.0.
++//! The saved package names the product the build was branded with (`OFFICE_PRODUCT_NAME`), not the engine.
++
++use std::io::Read;
++
++use gridcraft_model::Workbook;
++
++use crate::write_xlsx;
++
++#[test]
++fn app_xml_names_the_branded_product() {
++    let bytes = write_xlsx(&Workbook::default()).unwrap();
++    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
++    let mut app = String::new();
++    archive.by_name("docProps/app.xml").unwrap().read_to_string(&mut app).unwrap();
++    let want = option_env!("OFFICE_PRODUCT_NAME").unwrap_or("GridCraft");
++    assert!(app.contains(&format!("<Application>{want}</Application>")), "{app}");
++}
+diff --git a/crates/xlsx/src/tests/mod.rs b/crates/xlsx/src/tests/mod.rs
+index 14a17315..ac52d6ba 100644
+--- a/crates/xlsx/src/tests/mod.rs
++++ b/crates/xlsx/src/tests/mod.rs
+@@ -1,5 +1,6 @@
+ //! Integration-style tests: round trips, hand-written fixtures, hostile input and CSV.
+ 
++mod app_name;
+ mod array_export;
+ mod chart_bool_default;
+ mod csv_tests;
+diff --git a/crates/xlsx/src/write.rs b/crates/xlsx/src/write.rs
+index 06761f01..3716c2d8 100644
+--- a/crates/xlsx/src/write.rs
++++ b/crates/xlsx/src/write.rs
+@@ -427,7 +427,8 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
+     core.push_str("</cp:coreProperties>");
+     out.part("docProps/core.xml", Some("application/vnd.openxmlformats-package.core-properties+xml"), core.into_bytes());
+     let mut app = String::from(XML_DECL);
+-    app.push_str("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><Application>GridCraft</Application>");
++    app.push_str("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">");
++    let _ = write!(app, "<Application>{}</Application>", esc(option_env!("OFFICE_PRODUCT_NAME").unwrap_or("GridCraft")));
+     if !p.company.is_empty() {
+         let _ = write!(app, "<Company>{}</Company>", esc(&p.company));
+     }

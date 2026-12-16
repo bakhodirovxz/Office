@@ -339,3 +339,24 @@ fn a_tiny_window_keeps_its_height_for_the_slide() {
     let full = editor(915.0, 200.0, false);
     assert!(count(&full, "Insert") > 0, "the full ribbon keeps its tab row");
 }
+
+/// deckcraft/0195: a narrow window (a phone) plays the plain full-screen show; its rows do not fit Presenter View.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_narrow_window_skips_presenter_view() {
+    use egui_kittest::kittest::Queryable as _;
+    for (width, presenter) in [(360.0, false), (1100.0, true)] {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 700.0)).build_ui_state(
+            |ui, app: &mut crate::SlideApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            crate::SlideApp::new(deckcraft_engine::Session::with_new(), crate::Services::default()),
+        );
+        h.state_mut().run("show.presenter", serde_json::json!({"on": true})).unwrap();
+        h.state_mut().run("show.start", serde_json::json!({"from": 0})).unwrap();
+        h.run_steps(4);
+        assert!(h.state().show.is_some(), "{width}: the show runs");
+        assert_eq!(h.query_all_by_label("End Show").count() > 0, presenter, "{width}: presenter view shown = {presenter}");
+    }
+}

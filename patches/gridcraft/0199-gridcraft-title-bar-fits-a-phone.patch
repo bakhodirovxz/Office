@@ -1,0 +1,148 @@
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: the title bar controls do not overlap at 360 points
+
+QA 2026-12-16 (L7): the left (AutoSave, Home, Save, Undo, undo list, Redo, More) and right (Search, Share, Comments, Dark Mode) title-bar controls overlapped. In a narrow window (under 640 points) the AutoSave switch, the undo list and the quick Dark Mode switch give way.
+- ribbon.rs title_bar; tests/title_bar_phone.rs.
+---
+diff --git a/crates/ui-egui/src/ribbon.rs b/crates/ui-egui/src/ribbon.rs
+index 17bd7172..c8d5b5c6 100644
+--- a/crates/ui-egui/src/ribbon.rs
++++ b/crates/ui-egui/src/ribbon.rs
+@@ -53,20 +53,24 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
+             let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+         }
++        // A narrow window (a phone in the desktop UI, gridcraft/0199): the AutoSave switch, the undo list and the quick Dark Mode switch (File > Display theme has it) give way, so the left and right controls do not overlap.
++        let narrow = crate::office_overlay::narrow(ui.ctx());
+         ui.horizontal_centered(|ui| {
+             ui.add_space(TITLE_LEFT_PAD);
+             // AutoSave toggle (saves after each change when the workbook has a file).
+-            ui.label(egui::RichText::new(app.ui.language.tr("AutoSave")).font(theme::ui_font(12.5)).color(t.text_dim));
+-            let on = app.grid.autosave();
+-            let (r, resp) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
+-            ui.painter().rect_filled(r, 8.0, if on { t.accent } else { Color32::TRANSPARENT });
+-            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, if on { t.accent } else { t.text_dim }), StrokeKind::Inside);
+-            let knob = if on { pos2(r.right() - 8.0, r.center().y) } else { pos2(r.left() + 8.0, r.center().y) };
+-            ui.painter().circle_filled(knob, 5.0, if on { Color32::WHITE } else { t.text_dim });
+-            if resp.on_hover_text(app.ui.language.tr("AutoSave: save after every change (workbooks saved to a file)")).clicked() {
+-                app.grid.toggle_autosave();
++            if !narrow {
++                ui.label(egui::RichText::new(app.ui.language.tr("AutoSave")).font(theme::ui_font(12.5)).color(t.text_dim));
++                let on = app.grid.autosave();
++                let (r, resp) = ui.allocate_exact_size(vec2(30.0, 16.0), Sense::click());
++                ui.painter().rect_filled(r, 8.0, if on { t.accent } else { Color32::TRANSPARENT });
++                ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, if on { t.accent } else { t.text_dim }), StrokeKind::Inside);
++                let knob = if on { pos2(r.right() - 8.0, r.center().y) } else { pos2(r.left() + 8.0, r.center().y) };
++                ui.painter().circle_filled(knob, 5.0, if on { Color32::WHITE } else { t.text_dim });
++                if resp.on_hover_text(app.ui.language.tr("AutoSave: save after every change (workbooks saved to a file)")).clicked() {
++                    app.grid.toggle_autosave();
++                }
++                ui.add_space(6.0);
+             }
+-            ui.add_space(6.0);
+             let __k = icon_button(ui, Icon::Home, t.text_dim, "Home", vec2(26.0, ch));
+             control_keytip(app, ui, &__k, "start");
+             if __k.clicked() {
+@@ -86,19 +90,21 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
+             if icon_button(ui, Icon::Undo, if can_undo { t.text_dim } else { t.text_disabled }, "Undo (⌘Z)", vec2(26.0, ch)).clicked() && can_undo {
+                 app.run_or_alert("edit.undo", json!({}));
+             }
+-            let undo_list = icon_button(ui, Icon::Chevron, t.text_dim, "Undo list", vec2(14.0, ch));
+-            egui::Popup::menu(&undo_list).show(|ui| {
+-                let labels: Vec<String> =
+-                    app.session.active().map(|d| d.undo.iter().rev().take(20).map(|e| e.label.clone()).collect()).unwrap_or_default();
+-                if labels.is_empty() {
+-                    ui.label("Can't Undo");
+-                }
+-                for (i, l) in labels.iter().enumerate() {
+-                    if ui.button(format!("Undo {l}")).clicked() {
+-                        app.run_or_alert("edit.undo", json!({"steps": i + 1}));
++            if !narrow {
++                let undo_list = icon_button(ui, Icon::Chevron, t.text_dim, "Undo list", vec2(14.0, ch));
++                egui::Popup::menu(&undo_list).show(|ui| {
++                    let labels: Vec<String> =
++                        app.session.active().map(|d| d.undo.iter().rev().take(20).map(|e| e.label.clone()).collect()).unwrap_or_default();
++                    if labels.is_empty() {
++                        ui.label("Can't Undo");
+                     }
+-                }
+-            });
++                    for (i, l) in labels.iter().enumerate() {
++                        if ui.button(format!("Undo {l}")).clicked() {
++                            app.run_or_alert("edit.undo", json!({"steps": i + 1}));
++                        }
++                    }
++                });
++            }
+             if icon_button(ui, Icon::Redo, if can_redo { t.text_dim } else { t.text_disabled }, "Redo (⌘Y)", vec2(26.0, ch)).clicked() && can_redo {
+                 app.run_or_alert("edit.redo", json!({}));
+             }
+@@ -153,13 +159,15 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
+                     // Quick light/dark switch (#194); right-click offers System as well. The same
+                     // choice lives in File › Display theme and the View tab.
+                     let lang = app.ui.language;
+-                    let theme = icon_button(ui, Icon::Appearance, t.text_dim, "Dark Mode", vec2(28.0, 26.0));
+-                    let dark = ui.ctx().theme() == egui::Theme::Dark;
+-                    theme.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, dark, lang.tr("Dark Mode")));
+-                    if theme.clicked() {
+-                        act(app, "view.darkMode", json!({}));
++                    if !narrow {
++                        let theme = icon_button(ui, Icon::Appearance, t.text_dim, "Dark Mode", vec2(28.0, 26.0));
++                        let dark = ui.ctx().theme() == egui::Theme::Dark;
++                        theme.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, dark, lang.tr("Dark Mode")));
++                        if theme.clicked() {
++                            act(app, "view.darkMode", json!({}));
++                        }
++                        theme.context_menu(|ui| theme_choices(app, ui));
+                     }
+-                    theme.context_menu(|ui| theme_choices(app, ui));
+                     ui.min_rect().left()
+                 })
+                 .inner;
+diff --git a/crates/ui-egui/tests/title_bar_phone.rs b/crates/ui-egui/tests/title_bar_phone.rs
+new file mode 100644
+index 00000000..a9274f5d
+--- /dev/null
++++ b/crates/ui-egui/tests/title_bar_phone.rs
+@@ -0,0 +1,40 @@
++// Added by the office overlay patch queue. MIT OR Apache-2.0.
++//! gridcraft/0199: at 360 points the title bar's left controls (Home, Save, Undo, Redo, More) and its right controls (Search, Share,
++//! Comments, Dark Mode) do not overlap. The toolbar mode is process-wide, so the test takes no other state but runs alone in this file.
++
++use egui::os::OperatingSystem;
++use egui_kittest::kittest::NodeT as _;
++use gridcraft_engine::Session;
++use gridcraft_ui_egui::{SheetApp, office_toolbar};
++
++#[test]
++fn the_title_bar_controls_do_not_overlap_at_360_points() {
++    office_toolbar::set_simple(true);
++    let mut s = Session::new();
++    s.new_workbook();
++    let mut h = egui_kittest::Harness::builder().with_os(OperatingSystem::Nix).with_size(egui::vec2(360.0, 640.0)).build_ui_state(
++        |ui, app: &mut SheetApp| {
++            app.logic(ui.ctx());
++            app.ui(ui);
++        },
++        SheetApp::new(s, Default::default()),
++    );
++    h.run_steps(5);
++    // The title bar's icon buttons carry no accessible name: take every button in the bar's row.
++    let mut rects: Vec<egui::Rect> = h
++        .root()
++        .children_recursive()
++        .filter(|n| n.accesskit_node().bounding_box().is_some())
++        .map(|n| n.rect())
++        .filter(|r| r.min.y < 38.0 && (20.0..=30.0).contains(&r.height()) && r.width() <= 90.0)
++        .collect();
++    rects.dedup();
++    rects.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
++    assert!(rects.len() >= 7, "title bar controls found: {rects:?}");
++    for (i, ra) in rects.iter().enumerate() {
++        assert!(ra.max.x <= 360.0, "{ra:?} is off the window");
++        for rb in &rects[i + 1..] {
++            assert!(!ra.intersects(*rb), "{ra:?} overlaps {rb:?}");
++        }
++    }
++}
