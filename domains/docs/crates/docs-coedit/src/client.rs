@@ -314,6 +314,8 @@ impl Client {
     pub fn on_entries_mapping(&mut self, entries: &[Entry], local: &mut Document, positions: &mut [Pos]) -> Vec<Event> {
         let mut events = Vec::new();
         let mut remote: Vec<Step> = Vec::new();
+        // the server stamped an own group (author, date: PLAN 10.2): the editor takes the logged form
+        let mut stamped = false;
         for e in entries {
             // an answer to the batch in flight, even when this client already holds the entry (a resend acked again)
             if let Some(cseq) = e.mine {
@@ -335,7 +337,9 @@ impl Client {
                         self.rebase(std::mem::take(&mut remote), local, &mut events, positions);
                     }
                     let p = self.pending.remove(0);
-                    self.confirm(e.seq, &p.steps, Some(p.cseq));
+                    let logged = decode(&e.payload).ok().filter(|l| !e.payload.is_empty() && *l != p.steps);
+                    stamped |= logged.is_some();
+                    self.confirm(e.seq, logged.as_deref().unwrap_or(&p.steps), Some(p.cseq));
                     self.last_logged = p.cseq;
                     self.stats.acks += 1;
                     continue;
@@ -366,7 +370,7 @@ impl Client {
                 }
             }
         }
-        if !remote.is_empty() {
+        if !remote.is_empty() || stamped {
             self.rebase(remote, local, &mut events, positions);
         }
         // only acks: the editor already holds these changes; its model stays as it is

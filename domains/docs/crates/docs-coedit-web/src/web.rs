@@ -77,6 +77,39 @@ fn probe(app: &mut WordApp, b: &Bridge) -> String {
         });
     let text = doc.plain_text(wordcraft_doc::StoryRef::Body);
     let comments = doc.comments.len();
+    // WP8 specs: who wrote which comment and revision, when (the server's stamps), and where the comment is anchored
+    let body = wordcraft_doc::StoryRef::Body;
+    let comment_list: Vec<serde_json::Value> = doc
+        .comments
+        .iter()
+        .map(|(id, c)| {
+            let anchored = doc.para_paths(body).iter().any(|p| {
+                doc.para(body, p).is_some_and(|p| {
+                    p.object_offsets().into_iter().any(|o| {
+                        matches!(p.object_at(o), Some(wordcraft_doc::InlineObject::CommentStart { id: x }) if x == id)
+                    })
+                })
+            });
+            serde_json::json!({"id": id, "author": c.author, "date": c.date, "parent": c.parent, "resolved": c.resolved,
+                "text": doc.plain_text(wordcraft_doc::StoryRef::Part(c.part)), "anchored": anchored})
+        })
+        .collect();
+    // paragraphs with a run that is a tracked insertion or deletion
+    let tracked = doc
+        .para_paths(body)
+        .iter()
+        .filter(|p| {
+            doc.para(body, p).is_some_and(|p| {
+                p.run_ranges()
+                    .any(|(r, c)| !r.is_empty() && (c.ins.is_some() || c.del.is_some()))
+            })
+        })
+        .count();
+    let revisions: Vec<serde_json::Value> = doc
+        .revisions
+        .ids()
+        .map(|(id, r)| serde_json::json!({"id": id, "kind": format!("{:?}", r.kind), "author": r.author, "date": r.date}))
+        .collect();
     let tables = doc
         .body
         .iter()
@@ -103,6 +136,9 @@ fn probe(app: &mut WordApp, b: &Bridge) -> String {
         "n": FRAMES.with(|f| f.get()),
         "text": text,
         "comments": comments,
+        "commentList": comment_list,
+        "tracked": tracked,
+        "revisions": revisions,
         "tables": tables,
         "lastRun": RUNS.with(|r| r.borrow().1.clone()),
         "hash": format!("{hash:016x}"),

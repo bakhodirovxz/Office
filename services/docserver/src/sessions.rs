@@ -61,6 +61,22 @@ pub struct Perms {
     pub comment: bool,
 }
 
+impl Perms {
+    /// What a co-editing room lets this session send (PLAN 10.2): edit, else review, else comment, else nothing.
+    pub fn level(&self) -> docs_coedit::policy::Level {
+        use docs_coedit::policy::Level;
+        if self.edit {
+            Level::Edit
+        } else if self.review {
+            Level::Review
+        } else if self.comment {
+            Level::Comment
+        } else {
+            Level::View
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct VersionRec {
     pub n: u64,
@@ -353,12 +369,16 @@ impl Docserver {
         // a type the provider does not edit here (`edit_types`, an operator's choice since every bridge has the read-only open and the save
         // acknowledgement, docs/phase5/r6.md) opens as a view
         let edit = edit && p.edit_types.contains(&ft);
+        // review and comment count only in an edit-mode config of a type the provider edits (they are checked either way)
+        let (review, comment) = (flag(pm, "review", false)?, flag(pm, "comment", false)?);
+        let sends = mode == "edit" && p.edit_types.contains(&ft);
         let perms = Perms {
             edit,
             download: flag(pm, "download", true)?,
             print: flag(pm, "print", true)?,
-            review: flag(pm, "review", false)?,
-            comment: flag(pm, "comment", false)?,
+            // a view-mode config reviews and comments nothing (PLAN 10.2: the level is what the room lets this session send)
+            review: sends && review,
+            comment: sends && comment,
         };
         let expires = c
             .get("exp")

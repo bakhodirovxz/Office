@@ -16,6 +16,8 @@ pub enum Server {
         last: u64,
         max_step: usize,
         edit: bool,
+        /// the session's name as the server knows it: the author of this editor's comments and tracked changes (PLAN 10.2)
+        name: String,
         records: Vec<Entry>,
         by: Vec<(u64, u64)>,
     },
@@ -66,6 +68,11 @@ struct Msg<'a> {
     #[serde(borrow)]
     data: Option<&'a RawValue>,
     edit: Option<bool>,
+    #[serde(default)]
+    name: String,
+    /// an ack of a group the server stamped (author, date): the logged payload
+    #[serde(default, borrow)]
+    steps: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -112,17 +119,20 @@ pub fn parse(text: &str, slot: u64) -> Server {
             last: m.last,
             max_step: m.max_step,
             edit: m.edit != Some(false),
+            name: m.name,
             records: entries(&m.records, m.client),
             by: authors(&m.records),
         },
         "remote" => Server::Entries(entries(&m.records, slot), authors(&m.records)),
-        // the ack's group is already in the editor: its payload is not needed (`Client::on_entries`)
+        // the ack's group is already in the editor: its payload is not needed (`Client::on_entries`), unless the server stamped it
         "ack" => match m.cseq {
             Some(c) => Server::Entries(
                 vec![Entry {
                     seq: m.seq,
                     mine: Some(c),
-                    payload: Vec::new(),
+                    payload: m
+                        .steps
+                        .map_or_else(Vec::new, |s| s.get().as_bytes().to_vec()),
                 }],
                 Vec::new(),
             ),

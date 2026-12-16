@@ -310,3 +310,32 @@ fn a_fresh_client_of_the_same_session_continues_after_its_last_group() {
     let out = c.outgoing();
     assert_eq!((out[0].cseq, out[0].prev), (8, 7));
 }
+
+/// WP8: the server stamps a comment's author and date; the sender takes the logged form and holds the same model as everyone.
+#[test]
+fn a_stamped_ack_replaces_the_senders_own_values() {
+    use wordcraft_doc::Comment;
+    let mut local = Document::new();
+    let mut c = Client::new(local.clone(), 0, 2);
+    let mk = |date: &str| Comment { author: "Ana".into(), date: date.into(), ..Default::default() };
+    let mine = Step::CommentSet { id: 2 << 21, c: Some(mk("browser clock")) };
+    // the editor already holds its own step
+    apply_group(&mut local, std::slice::from_ref(&mine));
+    c.local(vec![mine], true);
+    let g = c.outgoing().remove(0);
+    // the server stamped the date
+    let logged = encode(&[Step::CommentSet { id: 2 << 21, c: Some(mk("server clock")) }]);
+    assert_ne!(logged, g.payload);
+    let ev = c.on_entries(&[Entry { seq: 1, mine: Some(g.cseq), payload: logged.clone() }], &mut local);
+    assert!(ev.is_empty(), "{ev:?}");
+    assert_eq!(local.comments.get(&(2 << 21)).map(|c| c.date.as_str()), Some("server clock"));
+    assert_eq!(c.pending_groups(), 0);
+    // an ack without a payload (nothing was stamped) leaves the editor's model as it is
+    let mine = Step::CommentSet { id: (2 << 21) + 1, c: Some(mk("same")) };
+    apply_group(&mut local, std::slice::from_ref(&mine));
+    c.local(vec![mine], true);
+    let g = c.outgoing().remove(0);
+    let before = local.clone();
+    c.on_entries(&[Entry { seq: 2, mine: Some(g.cseq), payload: Vec::new() }], &mut local);
+    assert_eq!(local, before);
+}

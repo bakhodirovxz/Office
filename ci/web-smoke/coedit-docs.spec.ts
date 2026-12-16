@@ -64,6 +64,8 @@ test.beforeAll(async () => {
   fs.mkdirSync(path.join(dir, 'docs'));
   fs.copyFileSync(DOCX, path.join(dir, 'docs/sample.docx'));
   fs.copyFileSync(LARGE, path.join(dir, 'docs/large.docx'));
+  // one fresh copy per review test: the host keeps the saved file of an earlier test under its name
+  for (const n of ['review-a', 'review-b', 'review-c']) fs.copyFileSync(DOCX, path.join(dir, `docs/${n}.docx`));
   fs.copyFileSync(PROTECTED, path.join(dir, 'docs/protected.docx'));
   [dsPort, hostPort, intPort] = [await free(), await free(), await free()];
   DS = `http://127.0.0.1:${dsPort}`;
@@ -102,7 +104,8 @@ test.afterAll(async () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-type Probe = { room: boolean; seq: number; pending: number; online: boolean; slot: number; text: string; hash: string; comments: number; tables: number;
+type Probe = { commentList: { id: number; author: string; date: string; parent: number | null; resolved: boolean; text: string; anchored: boolean }[];
+  revisions: { id: number; kind: string; author: string; date: string }[]; tracked: number; room: boolean; seq: number; pending: number; online: boolean; slot: number; text: string; hash: string; comments: number; tables: number;
   carets: { name: string; line: number[] | null; rects: number }[]; stats: Record<string, number>; lastRun: { id: string; ok: boolean; error: string | null; n: number } | null;
   peers: Record<string, unknown>; focus: unknown; sentGroups: number; n: number };
 type Tab = { ctx: BrowserContext; page: Page; ed: Frame; wr: Frame; name: string; problems: string[] };
@@ -110,13 +113,15 @@ type Tab = { ctx: BrowserContext; page: Page; ed: Frame; wr: Frame; name: string
 let roomN = 0;
 const newKey = () => `coedit_${Date.now().toString(36)}_${roomN++}`;
 // the co-edit build's test seams exist only when the page's storage asks for them (docs-coedit-web web.rs)
-async function context() {
+async function context(skewDays = 0) {
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
   await ctx.addInitScript(() => { try { localStorage.setItem('wordcraft.coeditTest', '1'); } catch { /* no storage */ } });
+  // a browser clock that is wrong: the server's time, not this one, is what a comment or a revision carries (WP8)
+  if (skewDays) await ctx.addInitScript((d) => { const now = Date.now.bind(Date); Date.now = () => now() + d * 86_400_000; }, skewDays);
   return ctx;
 }
-async function open(key: string, user: string, name: string, mode = 'edit', doc = 'sample.docx'): Promise<Tab> {
-  const ctx = await context();
+async function open(key: string, user: string, name: string, mode = 'edit', doc = 'sample.docx', skewDays = 0): Promise<Tab> {
+  const ctx = await context(skewDays);
   const page = await ctx.newPage();
   const problems: string[] = [];
   page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
@@ -436,6 +441,160 @@ test('a view-only member sees the edits live and sends nothing', async () => {
   // nothing went out and nothing was refused: the viewer's typing never reached the wire
   expect([pv.sentGroups, pv.stats.refused]).toEqual([0, 0]);
   await closeAll([a, v]);
+});
+
+// ---- WP8 (docs/phase9/wp8.md): comments and tracked changes under co-editing; the server stamps author and date and enforces the level
+
+const isoNow = (d: string) => Math.abs(Date.parse(d) - Date.now()) < 10 * 60_000;
+const selectWord = async (t: Tab, edge: 'docStart' | 'docEnd') => {
+  await focus(t); await run(t, `caret.${edge}`);
+  await t.page.keyboard.press(edge === 'docStart' ? 'Shift+Control+ArrowRight' : 'Shift+Control+ArrowLeft');
+};
+
+test('two users: comment, reply, resolve, delete under the anchor, delete the comment; the server stamps author and date (WP8)', async () => {
+  const key = newKey();
+  // Alice's clock is a year fast: the date on her comment must be the server's
+  const a = await open(key, 'ua', 'Alice', 'edit', 'review-a.docx', 365);
+  const b = await open(key, 'ub', 'Bob', 'edit', 'review-a.docx');
+  await selectWord(a, 'docStart');
+  expect((await run(a, 'review.newComment', { text: 'Alice asks' })).ok).toBe(true);
+  let p = await converged([a, b]);
+  let pb = await probe(b);
+  expect(pb.commentList.length).toBe(1);
+  const [c1] = pb.commentList;
+  expect([c1.author, c1.text.trim(), c1.anchored, c1.resolved]).toEqual(['Alice', 'Alice asks', true, false]);
+  expect(isoNow(c1.date), `server time, not Alice's fast clock: ${c1.date}`).toBe(true);
+  expect(c1.id >>> 21, 'an id from Alice\'s own range').toBe((await probe(a)).slot);
+  // a reply from Bob (his range, his name, the parent's id)
+  expect((await run(b, 'review.reply', { id: c1.id, text: 'Bob answers' })).ok).toBe(true);
+  p = await converged([a, b]);
+  const reply = (await probe(a)).commentList.find((c) => c.parent === c1.id)!;
+  expect([reply.author, reply.text.trim()]).toEqual(['Bob', 'Bob answers']);
+  expect(reply.id >>> 21).toBe((await probe(b)).slot);
+  // Alice resolves her thread; Bob resolves nothing of hers by accident: author and date stay what the server stamped
+  expect((await run(a, 'review.resolveComment', { id: c1.id })).ok).toBe(true);
+  await converged([a, b]);
+  const resolved = (await probe(b)).commentList.find((c) => c.id === c1.id)!;
+  expect([resolved.resolved, resolved.author, resolved.date]).toEqual([true, 'Alice', c1.date]);
+  // Bob, an editor, reopens it: the author and date of Alice's comment do not change
+  expect((await run(b, 'review.resolveComment', { id: c1.id, value: false })).ok).toBe(true);
+  await converged([a, b]);
+  const reopened = (await probe(a)).commentList.find((c) => c.id === c1.id)!;
+  expect([reopened.resolved, reopened.author, reopened.date]).toEqual([false, 'Alice', c1.date]);
+  // delete under the anchor: Bob deletes the commented word while Alice holds the comment; both converge on the same model
+  await selectWord(b, 'docStart');
+  await b.page.keyboard.press('Delete');
+  p = await converged([a, b]);
+  console.log('after the delete under the anchor:', JSON.stringify((await probe(a)).commentList.map((c) => [c.id, c.anchored])), JSON.stringify(p.text.slice(0, 40)));
+  // Alice deletes the whole thread
+  expect((await run(a, 'review.deleteComment', { id: c1.id })).ok).toBe(true);
+  p = await converged([a, b]);
+  expect(p.comments).toBe(0);
+  expect(a.problems.concat(b.problems)).toEqual([]);
+  await a.page.screenshot({ path: path.join(SHOTS, 'wp8-comments-a.png') });
+  await closeAll([a, b]);
+});
+
+test('tracked typing by two users, accept by a third, reject by the third; revisions carry the server\'s author and date (WP8)', async () => {
+  const key = newKey();
+  const [a, b, c] = [await open(key, 'ua', 'Alice', 'edit', 'review-b.docx', 365), await open(key, 'ub', 'Bob', 'edit', 'review-b.docx'), await open(key, 'uc', 'Carol', 'edit', 'review-b.docx')];
+  expect((await run(a, 'review.trackChanges', { value: true })).ok).toBe(true);
+  await converged([a, b, c]);
+  await focus(a); await run(a, 'caret.docStart'); await typeIn(a, 'ALPHA ', 30);
+  await focus(b); await run(b, 'caret.docEnd'); await typeIn(b, ' OMEGA', 30);
+  let p = await converged([a, b, c]);
+  expect(p.text).toContain('ALPHA');
+  expect(p.text).toContain('OMEGA');
+  expect((await probe(c)).tracked, 'the typed runs are marked').toBeGreaterThan(0);
+  const revs = (await probe(c)).revisions;
+  expect(new Set(revs.map((r) => r.author))).toEqual(new Set(['Alice', 'Bob']));
+  for (const r of revs) expect(isoNow(r.date), `${r.author} ${r.date}`).toBe(true);
+  // the ids come from each author's own range
+  const slots = { Alice: (await probe(a)).slot, Bob: (await probe(b)).slot };
+  for (const r of revs) expect(r.id >>> 21, r.author).toBe(slots[r.author as 'Alice' | 'Bob']);
+  await c.page.screenshot({ path: path.join(SHOTS, 'wp8-tracked-c.png') });
+  // Carol accepts Alice's insertion (the words at the start) and rejects Bob's (the words at the end)
+  // (two words each way: a selection over text nobody tracked changes nothing, and a word edge may leave a tracked space out)
+  await selectWord(c, 'docStart'); await c.page.keyboard.press('Shift+Control+ArrowRight');
+  expect((await run(c, 'review.accept')).ok).toBe(true);
+  await selectWord(c, 'docEnd'); await c.page.keyboard.press('Shift+Control+ArrowLeft');
+  expect((await run(c, 'review.reject')).ok).toBe(true);
+  p = await converged([a, b, c]);
+  expect(p.text, 'Alice\'s accepted text stays').toContain('ALPHA');
+  expect(p.text, 'Bob\'s rejected text is gone').not.toContain('OMEGA');
+  // no run is marked as a tracked insertion or deletion any more (the engine keeps the revision records until a save)
+  const after = await probe(a);
+  console.log('after accept and reject:', JSON.stringify({ text: after.text.slice(0, 60), tracked: after.tracked, revisions: after.revisions }));
+  expect(after.tracked, 'no tracked run is left').toBe(0);
+  expect(a.problems.concat(b.problems, c.problems)).toEqual([]);
+  await closeAll([a, b, c]);
+});
+
+/// a session of a given level, joined over the live socket by this test (no editor): what a modified client could send
+async function rawSession(key: string, user: string, name: string, perm: 'comment' | 'review') {
+  const cfg = await (await fetch(`${HOST}/config?doc=review-c.docx&key=${key}&user=${user}&uname=${name}&perm=${perm}`)).json();
+  const r = await fetch(`${DS}/ds/session`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ origin: HOST, config: cfg }) });
+  expect(r.status, await r.clone().text()).toBe(200);
+  const s = await r.json();
+  // the document is read once before the room is joined (the session's first version, as the editor does)
+  expect((await fetch(`${DS}/ds/session/${s.sid}/document`, { headers: { Authorization: `Bearer ${s.token}` } })).status).toBe(200);
+  const msgs: any[] = [];
+  let closed = false;
+  const ws = new WebSocket(`ws://127.0.0.1:${dsPort}/ds/session/${s.sid}/live`);
+  ws.onmessage = (e) => msgs.push(JSON.parse(String(e.data)));
+  ws.onclose = () => { closed = true; };
+  await new Promise<void>((ok, bad) => { ws.onopen = () => ok(); ws.onerror = () => bad(new Error('socket')); });
+  ws.send(JSON.stringify({ t: 'hello', token: s.token, seq: 0 }));
+  const wait = async (t: string) => { await expect.poll(() => msgs.some((m) => m.t === t), { timeout: 20_000 }).toBe(true); return msgs.splice(msgs.findIndex((m) => m.t === t), 1)[0]; };
+  const welcome = await wait('welcome');
+  const send = (cseq: number, steps: object[], base = 0, prev = 0) => ws.send(JSON.stringify({ t: 'steps', base, cseq, prev, steps: { v: 1, steps } }));
+  return { s, ws, msgs, wait, welcome, send, closed: () => closed };
+}
+const auditLines = () => { try { return fs.readFileSync(path.join(dir, 'data/audit.jsonl'), 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+
+test('a comment session sends its own comments only; a forged author and a text step are refused, audited, and end its socket (WP8)', async () => {
+  const key = newKey();
+  const a = await open(key, 'ua', 'Alice', 'edit', 'review-c.docx');
+  const k = await rawSession(key, 'uk', 'Carol', 'comment');
+  expect([k.welcome.edit, k.welcome.level, k.welcome.name]).toEqual([true, 'comment', 'Carol']);
+  const id = (k.welcome.client * 2 ** 21) + 1;
+  const comment = (author: string, date: string) => ({ commentSet: { id, c: { author, initials: 'C', date, parent: null, resolved: false, part: id + 1 } } });
+  const part = { partSet: { id: id + 1, part: { kind: 'comment', blocks: [] } } };
+  const anchor = { textIns: { s: 'body', p: [0], off: 0, text: '\u{FFFC}', runs: [{ len: 3 }], objs: [{ type: 'commentStart', id }] } };
+  // a valid comment: accepted; the ack carries the logged form with the server's date; Alice's editor shows it
+  k.send(1, [part, comment('Carol', '1999-01-01T00:00:00Z'), anchor]);
+  const ack = await k.wait('ack');
+  const logged = ack.steps.steps.find((s: any) => s.commentSet).commentSet.c;
+  expect([logged.author, isoNow(logged.date)]).toEqual(['Carol', true]);
+  await expect.poll(async () => (await probe(a)).commentList.map((c) => c.author), { timeout: 30_000 }).toEqual(['Carol']);
+  // a forged author: refused, audited, the socket ends
+  const n0 = auditLines().length;
+  k.send(2, [comment('Alice', '2000-01-01T00:00:00Z')], ack.seq, 1);
+  expect((await k.wait('refused')).reason).toBe('forged');
+  await expect.poll(() => k.closed(), { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => auditLines().slice(n0).filter((l) => /coedit\.refused/.test(l) && /forged/.test(l)).length, { timeout: 20_000 }).toBeGreaterThan(0);
+  expect((await probe(a)).commentList.length, 'nothing of the forgery was logged').toBe(1);
+  // the same session, a new socket: typing is not a comment
+  const k2 = await rawSession(key, 'uk', 'Carol', 'comment');
+  k2.send(1, [{ textIns: { s: 'body', p: [0], off: 0, text: 'x', runs: [{ len: 1 }] } }], k2.welcome.head);
+  expect((await k2.wait('refused')).reason).toBe('forbidden');
+  await expect.poll(() => k2.closed(), { timeout: 20_000 }).toBe(true);
+  expect(auditLines().slice(n0).filter((l) => /forbidden/.test(l)).length).toBeGreaterThan(0);
+  expect((await probe(a)).text).not.toContain('x\u{FFFC}');
+  // a review session: tracked text is allowed, untracked text is not
+  const r = await rawSession(key, 'ur', 'Rita', 'review');
+  const rid = (r.welcome.client * 2 ** 21) + 1;
+  const rev = { revSet: { id: rid, rev: { kind: 'insert', author: 'Rita', date: 'x' } } };
+  r.send(1, [rev, { textIns: { s: 'body', p: [0], off: 0, text: 'rev ', runs: [{ len: 4, props: { ins: rid } }] } }], r.welcome.head);
+  const rack = await r.wait('ack');
+  expect(isoNow(rack.steps.steps[0].revSet.rev.date)).toBe(true);
+  await expect.poll(async () => (await probe(a)).text, { timeout: 30_000 }).toContain('rev ');
+  expect((await probe(a)).revisions.map((v) => v.author)).toContain('Rita');
+  r.send(2, [{ textIns: { s: 'body', p: [0], off: 0, text: 'plain', runs: [{ len: 5 }] } }], rack.seq, 1);
+  expect((await r.wait('refused')).reason).toBe('forbidden');
+  await expect.poll(() => r.closed(), { timeout: 20_000 }).toBe(true);
+  expect(a.problems).toEqual([]);
+  await closeAll([a]);
 });
 
 // WP9 (PLAN 10.3, O5): a protected document (Restrict Editing, `w:documentProtection` enforced) has one editor. The first holds the edit; a later

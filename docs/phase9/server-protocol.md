@@ -56,11 +56,11 @@ payload no replica can read (`bad_steps`) and a passthrough `mediaSet` (`passthr
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `welcome` | `protocol`, `room`, `client`, `last`, `max_step`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `last` is this session's last group in the log (`cseq`, 0 = none): a new client continues at `last + 1` with `prev = last`; `max_step` is the most bytes one group's `steps` may have (`coedit_max_step_kb`; WP6: the editor refuses a larger group itself, since a message past the frame limit closes the socket instead of being answered); `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps, `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
+| `welcome` | `protocol`, `room`, `client`, `last`, `max_step`, `head`, `snapshot`, `edit`, `reason`, `peers`, `records` | `last` is this session's last group in the log (`cseq`, 0 = none): a new client continues at `last + 1` with `prev = last`; `max_step` is the most bytes one group's `steps` may have (`coedit_max_step_kb`; WP6: the editor refuses a larger group itself, since a message past the frame limit closes the socket instead of being answered); `client` is your slot (1 to 1023, stable per editing session, never reused in a room: the high bits of the ids you allocate; **0 for a session that may not edit**, which also sends no presence; an editor past slot 1023 joins read-only with `reason` `slots_full`); `head` is the synced head; `snapshot` the seq the stored snapshot holds; `edit` false = you may not send steps (WP8: true for any session that may send something: edit, review or comment), `level` (`view`, `comment`, `review`, `edit`: what the server lets you send, `wp8.md`), `name` (the session's display name: the only author your comments and tracked changes may carry), `reason` `"protected"` when it is a later joiner of a protected document; `peers` = `{client, user, name, edit, presence}`; `records` = the log after your `seq` |
 | `remote` | `records` | other users' records, in order |
-| `ack` | `seq`, `cseq` | your group is `seq` in the log (after the sync to disk) |
+| `ack` | `seq`, `cseq`, `steps`? | your group is `seq` in the log (after the sync to disk); `steps` = the logged payload when the server stamped author or date on it (WP8): take it instead of your own |
 | `reject` | `head`, `cseq` | stale base, see above |
-| `refused` | `reason`, `cseq`? | not taken: `read_only`, `protected`, `not_joined`, `rate`, `too_large`, `log_full`, `room_closed`, `storage`, or a step policy's reason; `quota`, `bad_steps` (a payload with a line break: one group is one line); at join: `unsupported`, `not_loaded`, `room_full`, `bad_seq`, `unauthorized`, `room_closed` (the room is being finished, or this session already closed: reload and open again), `resync` (the records the client lacks went to the archive: reload the document) |
+| `refused` | `reason`, `cseq`? | not taken: `read_only`, `protected`, `not_joined`, `rate`, `too_large`, `log_full`, `room_closed`, `storage`, or a step policy's reason (`forbidden`: a step the session's level may not send; `forged`: an author other than the session's on a record of your own id range; `bad_steps`; `passthrough`; each of these four also ends the socket, audited); `quota`, `bad_steps` (a payload with a line break: one group is one line); at join: `unsupported`, `not_loaded`, `room_full`, `bad_seq`, `unauthorized`, `room_closed` (the room is being finished, or this session already closed: reload and open again), `resync` (the records the client lacks went to the archive: reload the document) |
 | `joined`, `left` | `peer` / `client` | a user came or went |
 | `presence` | `client`, `data` | someone's caret |
 | `keeper` | `client` | this client uploads the room's recovery copy (below) |
@@ -106,8 +106,8 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
 ## Limits and refusals (config keys, `packaging/docserver/README.md`)
 
 `coedit_max_users` per room, `coedit_max_step_kb` per message, `coedit_max_msgs_per_s` per member, `coedit_max_log_mb` per room (the log since the last snapshot; one editor may use a quarter; a snapshot moves the older frames to `steps.archive` and the live log shrinks), `coedit_fsync_ms` and 64 records per
-sync. A view session receives records and presence and sends none. A comment or review session is refused steps (`read_only`) until WP8 extends
-`DocsPolicy` (`coedit::DocsPolicy`, which already reads the step kinds) with the comment and review rules. The protection rule
+sync. A view session receives records and presence and sends none. A comment or review session sends what its level allows
+(`DocsPolicy`, `docs_coedit::policy`, `wp8.md`). The protection rule
 (PLAN 10.3) is by the document: `w:documentProtection` with enforcement on makes the first editor the only one who may type.
 
 ## The web client (WP6/WP7)
@@ -119,6 +119,4 @@ Docs (`/docs-coedit/`, `docs-coedit-web`): `docs/phase9/wp6-wp7.md`.
 
 - `docs-cli coedit-apply <base> <steps.jsonl> -o <out>` (one `steps` payload per line, log order) is the command the server runs; if
   steps.md fixes another shape, change `headless.rs` only.
-- Server stamping of comment and revision `author` and `date` (PLAN 10.2): `DocsPolicy` reads the payload now (`docs_coedit::decode`);
-  the stamping itself is WP8.
 - The keeper's autosave timer, the seq bookkeeping, rebase and the presence throttle (10 Hz) are the client's.

@@ -33,6 +33,8 @@ pub struct Link {
     pub slot: u64,
     /// The session may send steps (an editing member, `welcome.edit`).
     pub may_send: bool,
+    /// The name the server stamps on this member's comments and tracked changes (`welcome.name`); empty before the first welcome.
+    pub author: String,
     /// The wrapper's socket is up and the last `welcome` was applied.
     pub online: bool,
     /// The server's limit on one group's payload (`welcome.max_step`, 0 = unknown).
@@ -141,6 +143,11 @@ impl Link {
         }
         // a save's stamp stays in the saved copy, never in the room (`room::unstamp`)
         room::unstamp(s);
+        // the author of a comment or a tracked change is the session's user, whatever the editor's own setting says (the server
+        // refuses any other, PLAN 10.2)
+        if !self.author.is_empty() && s.author != self.author {
+            s.author = self.author.clone();
+        }
         // a composition holds only what would change the model under it (acks and rejects do not), and not for ever (review Low)
         let hold = hold && !self.queue.iter().all(|t| quiet(t, self.slot));
         self.hold_since = if hold {
@@ -204,10 +211,14 @@ impl Link {
                     last,
                     max_step,
                     edit,
+                    name,
                     records,
                     by,
                 } => {
                     self.max_step = max_step;
+                    if !name.is_empty() {
+                        self.author = name;
+                    }
                     self.receive(s, &mut entries, now);
                     // the batch in flight is gone with the old connection: pending groups go again (the server acks a resend)
                     room::reconnect(s);

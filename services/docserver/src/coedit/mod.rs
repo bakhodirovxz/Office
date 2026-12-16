@@ -415,6 +415,18 @@ impl Docserver {
         self.coedit_announce_left(rec, &l);
     }
 
+    /// The socket `out` of `rec` ended: the session leaves unless it has joined again on another connection.
+    pub(crate) fn coedit_left_conn(
+        self: &Arc<Self>,
+        rec: &SessionRecord,
+        room: &Room,
+        out: &Arc<Outbox>,
+        now: u64,
+    ) {
+        let l = room.leave_conn(&rec.sid, Some(out), now);
+        self.coedit_announce_left(rec, &l);
+    }
+
     fn coedit_announce_left(self: &Arc<Self>, rec: &SessionRecord, l: &room::Left) {
         if l.was_member && l.was_editor && l.changed && !l.users.is_empty() {
             let (ds, rec, users, user) =
@@ -808,28 +820,38 @@ impl Docserver {
     }
 }
 
-/// The engine layer's step check (PLAN 10.2), the server's default: an edit session's payload must be a group every replica can
-/// read (`docs_coedit::decode`: one unreadable group would leave the editors and the headless apply out of step, review H1), and
-/// may not plant passthrough parts (a macro project in a .docm, for one) that the editor's UI never makes.
+/// The engine layer's step check and stamping (PLAN 10.2, WP8), the server's default: a payload must be a group every replica can
+/// read (`docs_coedit::decode`: one unreadable group would leave the editors and the headless apply out of step, review H1), may not
+/// plant passthrough parts (a macro project in a .docm, for one), must fit the session's level (`docs_coedit::policy`), and has its
+/// comment and revision authors and dates stamped from the session and the server's clock.
 pub struct DocsPolicy;
 
 impl StepPolicy for DocsPolicy {
     fn admit(
         &self,
-        perms: &crate::sessions::Perms,
-        _user: &str,
+        who: &room::Who,
+        known: room::Known,
         steps: &serde_json::value::RawValue,
-    ) -> Result<(), &'static str> {
-        if !perms.edit {
-            return Err("read_only");
-        }
-        let steps = docs_coedit::decode(steps.get().as_bytes()).map_err(|_| "bad_steps")?;
-        if steps
-            .iter()
-            .any(|s| matches!(s, docs_coedit::Step::MediaSet { pass: true, .. }))
-        {
-            return Err("passthrough");
-        }
-        Ok(())
+    ) -> Result<room::Stamped, &'static str> {
+        let w = docs_coedit::policy::Who {
+            level: who.perms.level(),
+            slot: who.slot,
+            name: &who.name,
+            now_ms: who.now_ms,
+        };
+        let a = docs_coedit::policy::admit(&w, known, steps.get().as_bytes())?;
+        let payload = match a.payload {
+            Some(b) => Some(
+                serde_json::value::RawValue::from_string(
+                    String::from_utf8(b).map_err(|_| "bad_steps")?,
+                )
+                .map_err(|_| "bad_steps")?,
+            ),
+            None => None,
+        };
+        Ok(room::Stamped {
+            payload,
+            records: a.records,
+        })
     }
 }
