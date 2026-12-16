@@ -14,6 +14,7 @@
 //! Locks: `st` guards the state and is never held across disk I/O; the log writer thread owns the log file.
 use crate::atrest::AtRest;
 use crate::sessions::Perms;
+use docs_coedit::policy::{Kind, Level};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -51,6 +52,9 @@ pub struct Record {
     /// server time, milliseconds
     pub ts: u64,
     pub steps: Box<RawValue>,
+    /// the server rewrote the payload (author, date): the sender's ack carries the logged form (WP8)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stamped: bool,
 }
 
 /// The limits of one room (config keys `coedit_*`).
@@ -67,14 +71,39 @@ pub struct Limits {
 /// Decides, from the session's permissions, whether a payload may be sequenced (PLAN 10.2). The server holds no engine, so it cannot read
 /// step kinds itself: the engine layer supplies this check (comment and review sessions need it); the default admits edit sessions only.
 pub trait StepPolicy: Send + Sync {
-    fn admit(&self, perms: &Perms, user: &str, steps: &RawValue) -> Result<(), &'static str>;
+    /// `known`: the (author, date) the room stamped on a comment or revision record when it was made. Ok = may be sequenced, with the
+    /// payload rewritten when stamping changed it.
+    fn admit(&self, who: &Who, known: Known, steps: &RawValue) -> Result<Stamped, &'static str>;
+}
+
+/// The sender of a payload, as the room knows it (never as the client says).
+pub struct Who {
+    pub perms: Perms,
+    pub user: String,
+    pub name: String,
+    pub slot: u32,
+    /// server time, milliseconds
+    pub now_ms: u64,
+}
+
+pub type Known<'a> = &'a dyn Fn(Kind, u32) -> Option<(String, String)>;
+
+/// The server's stamps on one accepted payload: the rewritten payload (when stamping changed it) and the records to remember.
+#[derive(Default)]
+pub struct Stamped {
+    pub payload: Option<Box<RawValue>>,
+    pub records: Vec<(Kind, u32, String, String)>,
 }
 
 pub struct EditOnly;
 
 impl StepPolicy for EditOnly {
-    fn admit(&self, perms: &Perms, _user: &str, _steps: &RawValue) -> Result<(), &'static str> {
-        if perms.edit { Ok(()) } else { Err("read_only") }
+    fn admit(&self, who: &Who, _known: Known, _steps: &RawValue) -> Result<Stamped, &'static str> {
+        if who.perms.edit {
+            Ok(Stamped::default())
+        } else {
+            Err("read_only")
+        }
     }
 }
 
@@ -126,8 +155,11 @@ pub struct Member {
     pub user: String,
     pub name: String,
     pub perms: Perms,
-    /// may send steps: an edit session with a slot, and not a later joiner of a protected document
+    /// a full editor: an edit session with a slot, and not a later joiner of a protected document
     pub edit: bool,
+    /// may send steps (what, is the policy's call): an edit, review or comment session with a slot, not a later joiner of a protected
+    /// document
+    pub send: bool,
     pub out: Arc<Outbox>,
     pub poll: bool,
     pub token_exp: u64,
@@ -159,6 +191,7 @@ pub struct JoinReq {
 pub struct Joined {
     pub slot: u32,
     pub edit: bool,
+    pub send: bool,
     /// the user ids of the connected editors, this one included
     pub users: Vec<String>,
     /// the set of connected editors is not what it was: the host is told (status 1)
@@ -232,6 +265,8 @@ struct State {
     finishing: bool,
     retired: bool,
     failed: bool,
+    /// who made which comment and revision record, as stamped (WP8); rebuilt from the records kept at a restart
+    stamps: HashMap<(Kind, u32), (String, String)>,
 }
 
 enum Job {
@@ -286,6 +321,28 @@ fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         sync_dir(d);
     }
     Ok(())
+}
+
+fn level_name(l: Level) -> &'static str {
+    match l {
+        Level::View => "view",
+        Level::Comment => "comment",
+        Level::Review => "review",
+        Level::Edit => "edit",
+    }
+}
+
+/// The ack of a record to its sender; a stamped one carries the logged payload (the sender takes it, `Client::on_entries`).
+fn ack_msg(r: &Record) -> String {
+    let steps = if r.stamped {
+        format!(",\"steps\":{}", r.steps.get())
+    } else {
+        String::new()
+    };
+    msg(
+        "ack",
+        &format!("\"seq\":{},\"cseq\":{}{steps}", r.seq, r.cseq),
+    )
 }
 
 fn rec_json(r: &Record) -> String {
@@ -796,9 +853,10 @@ impl Room {
         }
         let owner_ok = s.meta.protected_owner.as_ref().is_none_or(|o| *o == r.sid);
         // only editors take a slot; past 1023 a further one joins as a viewer
+        let can_send = r.perms.level() != Level::View;
         let slot = match s.meta.slots.get(&r.sid) {
             Some(n) => *n,
-            None if r.perms.edit && owner_ok && s.meta.next_slot <= MAX_SLOT => {
+            None if can_send && owner_ok && s.meta.next_slot <= MAX_SLOT => {
                 let n = s.meta.next_slot;
                 s.meta.next_slot += 1;
                 s.meta.slots.insert(r.sid.clone(), n);
@@ -808,6 +866,7 @@ impl Room {
             None => 0,
         };
         let edit = r.perms.edit && owner_ok && slot != 0;
+        let send = can_send && owner_ok && slot != 0;
         let before = Self::editors(s);
         if let Some(old) = s.members.remove(&r.sid) {
             old.out.push(msg("replaced", ""));
@@ -826,6 +885,7 @@ impl Room {
             name: r.name.clone(),
             perms: r.perms.clone(),
             edit,
+            send,
             out: r.out.clone(),
             poll: r.poll,
             token_exp: r.token_exp,
@@ -845,7 +905,7 @@ impl Room {
             .filter(|x| x.seq > r.seq && x.seq <= synced)
             .map(|x| rec_json(x))
             .collect();
-        let reason = if r.perms.edit && !edit {
+        let reason = if can_send && !send {
             if owner_ok { "slots_full" } else { "protected" }
         } else {
             ""
@@ -853,10 +913,12 @@ impl Room {
         // this session's last group in the log: a client made fresh for a reload continues after it (steps.md 3, review N3)
         let last = s.last.get(&slot).map_or(0, |l| l.0);
         let w = format!(
-            "\"protocol\":{PROTOCOL},\"room\":\"{}\",\"client\":{slot},\"last\":{last},\"max_step\":{},\"head\":{synced},\"snapshot\":{},\"edit\":{edit},\"reason\":\"{reason}\",\"peers\":[{}],\"records\":[{}]",
+            "\"protocol\":{PROTOCOL},\"room\":\"{}\",\"client\":{slot},\"last\":{last},\"max_step\":{},\"head\":{synced},\"snapshot\":{},\"edit\":{send},\"level\":\"{}\",\"name\":{},\"reason\":\"{reason}\",\"peers\":[{}],\"records\":[{}]",
             self.id,
             self.lim.max_step_bytes,
             s.meta.snap_seq,
+            level_name(r.perms.level()),
+            serde_json::to_string(&r.name).unwrap_or_else(|_| "\"\"".into()),
             peers.join(","),
             tail.join(",")
         );
@@ -872,6 +934,7 @@ impl Room {
             Joined {
                 slot,
                 edit,
+                send,
                 users,
                 changed,
             },
@@ -881,9 +944,17 @@ impl Room {
 
     /// The connection of `sid` is gone (the session stays in the room until it is closed).
     pub fn leave(&self, sid: &str, now: u64) -> Left {
+        self.leave_conn(sid, None, now)
+    }
+
+    /// [`Room::leave`] for the end of one connection: when `out` is given and the session has joined again meanwhile (a client that
+    /// reconnects before the old socket's cleanup ran, as after a refusal that ends the socket), the new connection stays.
+    pub fn leave_conn(&self, sid: &str, out: Option<&Arc<Outbox>>, now: u64) -> Left {
         let mut s = self.st();
         let before = Self::editors(&s);
-        let Some(m) = s.members.remove(sid) else {
+        let replaced =
+            out.is_some_and(|o| s.members.get(sid).is_some_and(|m| !Arc::ptr_eq(&m.out, o)));
+        let Some(m) = (!replaced).then(|| s.members.remove(sid)).flatten() else {
             return Left {
                 was_member: false,
                 was_editor: false,
@@ -958,7 +1029,7 @@ impl Room {
         let Some(m) = s.members.get_mut(sid) else {
             return;
         };
-        if !m.edit {
+        if !m.send {
             return; // viewers have no id of their own
         }
         m.presence = Some(data.clone());
@@ -1051,7 +1122,7 @@ impl Room {
         steps: Box<RawValue>,
         now: u64,
     ) -> Result<(), Refuse> {
-        let (perms, user) = {
+        let who = {
             let mut s = self.st();
             if s.retired || s.failed || s.finishing {
                 return Err(Refuse::Reason("room_closed"));
@@ -1060,12 +1131,14 @@ impl Room {
             let Some(m) = s.members.get_mut(sid) else {
                 return Err(Refuse::Reason("not_joined"));
             };
-            if !m.edit {
-                return Err(Refuse::Reason(if protected && m.perms.edit {
-                    "protected"
-                } else {
-                    "read_only"
-                }));
+            if !m.send {
+                return Err(Refuse::Reason(
+                    if protected && m.perms.level() != Level::View {
+                        "protected"
+                    } else {
+                        "read_only"
+                    },
+                ));
             }
             let win = now / 1000;
             if m.win.0 != win {
@@ -1083,17 +1156,25 @@ impl Room {
             if text.contains(['\n', '\r']) {
                 return Err(Refuse::Reason("bad_steps"));
             }
-            (m.perms.clone(), m.user.clone())
+            Who {
+                perms: m.perms.clone(),
+                user: m.user.clone(),
+                name: m.name.clone(),
+                slot: m.slot,
+                now_ms: now,
+            }
         };
-        if let Err(why) = self.policy.admit(&perms, &user, &steps) {
-            return Err(Refuse::Reason(why));
-        }
+        let known = |k: Kind, id: u32| self.st().stamps.get(&(k, id)).cloned();
+        let stamped = self
+            .policy
+            .admit(&who, &known, &steps)
+            .map_err(Refuse::Reason)?;
         let mut s = self.st();
         if s.retired || s.failed || s.finishing {
             return Err(Refuse::Reason("room_closed"));
         }
         let head = s.base + s.recs.len() as u64;
-        let Some(m) = s.members.get(sid).filter(|m| m.edit) else {
+        let Some(m) = s.members.get(sid).filter(|m| m.send) else {
             return Err(Refuse::Reason("not_joined")); // it left (or was replaced) while its payload was checked
         };
         let (slot, user, name) = (m.slot, m.user.clone(), m.name.clone());
@@ -1104,8 +1185,13 @@ impl Room {
             // a resend after a reconnect: the group is already in the log. Its ack goes out once it is synced (the first send's
             // delivery does it, to the member as it is then); an unsynced one is not acknowledged here.
             if cseq == c && q <= s.synced {
-                m.out
-                    .push(msg("ack", &format!("\"seq\":{q},\"cseq\":{cseq}")));
+                let rec = q
+                    .checked_sub(s.base + 1)
+                    .and_then(|i| s.recs.get(i as usize));
+                m.out.push(rec.filter(|r| r.seq == q).map_or_else(
+                    || msg("ack", &format!("\"seq\":{q},\"cseq\":{cseq}")),
+                    |r| ack_msg(r),
+                ));
             }
             return Ok(());
         }
@@ -1129,6 +1215,7 @@ impl Room {
             }
             return Ok(());
         }
+        let stamped_now = stamped.payload.is_some();
         let rec = Record {
             seq: head + 1,
             client: slot,
@@ -1137,7 +1224,8 @@ impl Room {
             user,
             name,
             ts: now,
-            steps,
+            steps: stamped.payload.unwrap_or(steps),
+            stamped: stamped_now,
         };
         let json = serde_json::to_vec(&rec).map_err(|_| Refuse::Reason("bad_steps"))?;
         let framed = self
@@ -1158,6 +1246,9 @@ impl Room {
         s.log_bytes += flen;
         *s.quota.entry(slot).or_insert(0) += flen;
         s.last.insert(slot, (cseq, rec.seq));
+        for (k, id, author, date) in stamped.records {
+            s.stamps.insert((k, id), (author, date));
+        }
         let rec = Arc::new(rec);
         s.recs.push(rec.clone());
         s.sizes.push(flen as u32);
@@ -1170,9 +1261,9 @@ impl Room {
         let mut s = self.st();
         let Some(last) = batch.last() else { return };
         s.synced = last.seq;
-        let lines: Vec<(u64, u32, u64, String)> = batch
+        let lines: Vec<(u64, u32, String, String)> = batch
             .iter()
-            .map(|r| (r.seq, r.client, r.cseq, rec_json(r)))
+            .map(|r| (r.seq, r.client, ack_msg(r), rec_json(r)))
             .collect();
         for m in s.members.values_mut() {
             // in log order: a run of other members' records is one `remote`, flushed before each own `ack` (an ack overtaking an
@@ -1187,14 +1278,13 @@ impl Room {
                     remote.clear();
                 }
             };
-            for (seq, client, cseq, json) in &lines {
+            for (seq, client, ack, json) in &lines {
                 if *seq <= m.sent_upto {
                     continue;
                 }
                 if *client == m.slot && m.slot != 0 {
                     flush(&mut remote, &m.out);
-                    m.out
-                        .push(msg("ack", &format!("\"seq\":{seq},\"cseq\":{cseq}")));
+                    m.out.push(ack.clone());
                 } else {
                     remote.push(json.as_str());
                 }
@@ -1360,6 +1450,7 @@ impl State {
             *quota.entry(r.client).or_insert(0) += u64::from(*z);
         }
         let base = recs.first().map_or(meta.snap_seq, |r| r.seq - 1);
+        let stamps = stamps_of(&recs);
         State {
             synced: base + recs.len() as u64,
             log_bytes,
@@ -1380,8 +1471,33 @@ impl State {
             finishing: false,
             retired: false,
             failed: false,
+            stamps,
         }
     }
+}
+
+/// The stamps in the records kept: a record of a member's own id range names its author and date (a restart forgets none that is
+/// still in the log; one already compacted away is not known, and a later edit of it keeps what the editor sent).
+fn stamps_of(recs: &[Arc<Record>]) -> HashMap<(Kind, u32), (String, String)> {
+    let mut out = HashMap::new();
+    for r in recs {
+        let t = r.steps.get();
+        if !(t.contains("\"commentSet\"") || t.contains("\"revSet\"")) {
+            continue;
+        }
+        for st in docs_coedit::decode(t.as_bytes()).unwrap_or_default() {
+            match st {
+                docs_coedit::Step::CommentSet { id, c: Some(c) } if id >> 21 == r.client => {
+                    out.insert((Kind::Comment, id), (c.author, c.date));
+                }
+                docs_coedit::Step::RevSet { id, rev: Some(v) } if id >> 21 == r.client => {
+                    out.insert((Kind::Revision, id), (v.author, v.date));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// Moves the frames of seq `first..=upto` out of `steps.log` into `steps.archive` (the log keeps the rest). Returns the new first seq.
@@ -2671,6 +2787,302 @@ mod tests {
             .collect();
         assert_eq!(got, [json!(10)]);
         room.retire(9);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ---- WP8: levels, stamping and the registry (PLAN 10.2)
+
+    fn lperms(level: &str) -> Perms {
+        Perms {
+            edit: level == "edit",
+            download: true,
+            print: true,
+            review: level == "review",
+            comment: level == "comment",
+        }
+    }
+
+    fn join_as(room: &Room, sid: &str, level: &str, seq: u64) -> Peer {
+        let out = Arc::new(Outbox::default());
+        room.join(JoinReq {
+            sid: sid.into(),
+            user: format!("user-{sid}"),
+            name: format!("Name {sid}"),
+            perms: lperms(level),
+            seq,
+            out: out.clone(),
+            poll: false,
+            token_exp: u64::MAX,
+            now: 100,
+        })
+        .unwrap();
+        Peer {
+            out,
+            cur: 0,
+            seen: vec![],
+        }
+    }
+
+    fn policy_room(tag: &str) -> (PathBuf, Arc<Room>) {
+        let d = dir(tag);
+        let mut l = lim();
+        l.max_step_bytes = 64 << 10;
+        l.max_users = 8;
+        let room = Room::create(
+            &d,
+            "r1",
+            "p",
+            "k",
+            "docx",
+            b"base",
+            None,
+            l,
+            None,
+            Arc::new(super::super::DocsPolicy),
+            1,
+        )
+        .unwrap();
+        (d, room)
+    }
+
+    fn payload(steps: Vec<Value>) -> Box<RawValue> {
+        raw(&serde_json::json!({"v": 1, "steps": steps}).to_string())
+    }
+    fn comment_step(id: u64, author: &str, date: &str) -> Value {
+        serde_json::json!({"commentSet": {"id": id, "c": {"author": author, "initials": "", "date": date, "parent": null, "resolved": false, "part": 0}}})
+    }
+    fn anchor_step(id: u64) -> Value {
+        serde_json::json!({"textIns": {"s": "body", "p": [0], "off": 0, "text": "\u{FFFC}", "runs": [{"len": 3}], "objs": [{"type": "commentStart", "id": id}]}})
+    }
+    fn typed(txt: &str, rev: u64) -> Value {
+        serde_json::json!({"textIns": {"s": "body", "p": [0], "off": 0, "text": txt, "runs": [{"len": txt.len(), "props": {"ins": rev}}]}})
+    }
+
+    #[test]
+    fn a_session_sends_what_its_level_allows_and_a_refusal_names_the_row() {
+        let (d, room) = policy_room("levels");
+        let mut v = join_as(&room, "v", "view", 0);
+        let w = v.wait("welcome");
+        assert_eq!(
+            (w["edit"].clone(), w["level"].clone()),
+            (false.into(), "view".into())
+        );
+        let mut c = join_as(&room, "c", "comment", 0);
+        let w = c.wait("welcome");
+        assert_eq!(
+            (
+                w["edit"].clone(),
+                w["level"].clone(),
+                w["name"].clone(),
+                w["client"].clone()
+            ),
+            (true.into(), "comment".into(), "Name c".into(), 1.into())
+        );
+        let mut r = join_as(&room, "r", "review", 0);
+        assert_eq!(r.wait("welcome")["level"], "review");
+        let mut e = join_as(&room, "e", "edit", 0);
+        assert_eq!(e.wait("welcome")["client"], 3);
+        let (cs, rs) = (1u64 << 21, 2u64 << 21);
+        // view: nothing
+        assert_eq!(
+            room.submit("v", 0, 1, payload(vec![typed("a", 1)]), 5),
+            Err(Refuse::Reason("read_only"))
+        );
+        // comment: its own comment and anchor in; text, someone else's comment, a revision, structure out
+        assert_eq!(
+            room.submit(
+                "c",
+                0,
+                1,
+                payload(vec![
+                    comment_step(cs + 1, "Name c", "x"),
+                    anchor_step(cs + 1)
+                ]),
+                5
+            ),
+            Ok(())
+        );
+        for bad in [
+            vec![typed("hi", cs + 5)],
+            vec![comment_step(rs + 1, "Name c", "x")],
+            vec![
+                serde_json::json!({"revSet": {"id": cs + 2, "rev": {"kind": "insert", "author": "Name c", "date": "x"}}}),
+            ],
+            vec![serde_json::json!({"textDel": {"s": "body", "p": [0], "from": 0, "to": 1}})],
+            vec![serde_json::json!({"blockDel": {"s": "body", "p": [0]}})],
+        ] {
+            assert_eq!(
+                room.submit("c", room.head(), 100, payload(bad.clone()), 5),
+                Err(Refuse::Reason("forbidden")),
+                "{bad:?}"
+            );
+        }
+        // review: tracked text in, untracked out, accept (clear the mark) out
+        let rev = serde_json::json!({"revSet": {"id": rs + 1, "rev": {"kind": "insert", "author": "Name r", "date": "x"}}});
+        assert_eq!(
+            room.submit(
+                "r",
+                room.head(),
+                1,
+                payload(vec![rev, typed("hi", rs + 1)]),
+                5
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            room.submit("r", room.head(), 2, payload(vec![typed("hi", 0)]), 5),
+            Err(Refuse::Reason("forbidden"))
+        );
+        let accept = serde_json::json!({"textFmt": {"s": "body", "p": [0], "from": 0, "to": 2, "set": {}, "clear": ["ins"]}});
+        assert_eq!(
+            room.submit("r", room.head(), 2, payload(vec![accept]), 5),
+            Err(Refuse::Reason("forbidden"))
+        );
+        // edit: all, and accept/reject of the review session's change
+        let reject = vec![
+            serde_json::json!({"textDel": {"s": "body", "p": [0], "from": 0, "to": 2}}),
+            serde_json::json!({"revSet": {"id": rs + 1}}),
+        ];
+        assert_eq!(room.submit("e", room.head(), 1, payload(reject), 5), Ok(()));
+        // a payload that does not parse, and a passthrough part, are refused to every level
+        assert_eq!(
+            room.submit("e", room.head(), 2, raw("{}"), 5),
+            Err(Refuse::Reason("bad_steps"))
+        );
+        let pass =
+            serde_json::json!({"mediaSet": {"pass": true, "key": "vbaProject.bin", "b64": "AA=="}});
+        assert_eq!(
+            room.submit("e", room.head(), 2, payload(vec![pass]), 5),
+            Err(Refuse::Reason("passthrough"))
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_server_stamps_acks_the_logged_form_and_remembers_who_made_what() {
+        let (d, room) = policy_room("stamp");
+        let mut a = join_as(&room, "a", "edit", 0);
+        a.wait("welcome");
+        let mut b = join_as(&room, "b", "edit", 0);
+        b.wait("welcome");
+        let (a_id, now) = ((1u64 << 21) + 1, 1_800_000_000_000u64);
+        // A's comment: the date is the server's, the author is A's name, and A's ack carries the logged payload
+        room.submit(
+            "a",
+            0,
+            1,
+            payload(vec![comment_step(a_id, "Name a", "browser clock")]),
+            now,
+        )
+        .unwrap();
+        let ack = a.wait("ack");
+        let logged = ack["steps"]["steps"][0]["commentSet"]["c"].clone();
+        assert_eq!(
+            (logged["author"].clone(), logged["date"].clone()),
+            ("Name a".into(), "2027-01-15T08:00:00Z".into())
+        );
+        let rec = b.wait("remote");
+        assert_eq!(
+            rec["records"][0]["steps"]["steps"][0]["commentSet"]["c"]["date"],
+            "2027-01-15T08:00:00Z"
+        );
+        assert_eq!(rec["records"][0]["name"], "Name a");
+        // B resolves A's comment, claiming another author and date: the room's stamp wins
+        let mut forged = comment_step(a_id, "Mallory", "1999-01-01T00:00:00Z");
+        forged["commentSet"]["c"]["resolved"] = true.into();
+        room.submit("b", 1, 1, payload(vec![forged]), now + 5000)
+            .unwrap();
+        let ack = b.wait("ack");
+        let c = &ack["steps"]["steps"][0]["commentSet"]["c"];
+        assert_eq!(
+            (
+                c["author"].clone(),
+                c["date"].clone(),
+                c["resolved"].clone()
+            ),
+            ("Name a".into(), "2027-01-15T08:00:00Z".into(), true.into())
+        );
+        // a payload that needs no stamp is acked plain
+        room.submit("a", 2, 2, payload(vec![typed("x", 0)]), now)
+            .unwrap();
+        assert!(a.wait("ack").get("steps").is_none());
+        // a forged author on the sender's own range is refused and nothing is logged
+        let head = room.head();
+        assert_eq!(
+            room.submit(
+                "a",
+                head,
+                3,
+                payload(vec![comment_step(a_id + 1, "Boss", "x")]),
+                now
+            ),
+            Err(Refuse::Reason("forged"))
+        );
+        assert_eq!(room.head(), head);
+        // a restart rebuilds the registry from the records kept: B still cannot change who made A's comment
+        room.barrier();
+        drop((a, b));
+        drop(room);
+        std::thread::sleep(Duration::from_millis(50));
+        let mut l = lim();
+        l.max_step_bytes = 64 << 10;
+        let room = Room::open(&d, "r1", l, None, Arc::new(super::super::DocsPolicy)).unwrap();
+        let mut b = join_as(&room, "b", "edit", room.head());
+        b.wait("welcome");
+        room.submit(
+            "b",
+            room.head(),
+            2,
+            payload(vec![comment_step(a_id, "Mallory", "1999-01-01T00:00:00Z")]),
+            now + 9000,
+        )
+        .unwrap();
+        let c = &b.wait("ack")["steps"]["steps"][0]["commentSet"]["c"];
+        assert_eq!(
+            (c["author"].clone(), c["date"].clone()),
+            ("Name a".into(), "2027-01-15T08:00:00Z".into())
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_protected_document_takes_no_steps_from_comment_or_review_sessions() {
+        let d = dir("prot-wp8");
+        let mut l = lim();
+        l.max_step_bytes = 64 << 10;
+        l.max_users = 8;
+        let room = Room::create(
+            &d,
+            "r1",
+            "p",
+            "k",
+            "docx",
+            b"base",
+            Some("e".into()),
+            l,
+            None,
+            Arc::new(super::super::DocsPolicy),
+            1,
+        )
+        .unwrap();
+        let mut e = join_as(&room, "e", "edit", 0);
+        e.wait("welcome");
+        let mut c = join_as(&room, "c", "comment", 0);
+        let w = c.wait("welcome");
+        assert_eq!(
+            (w["edit"].clone(), w["reason"].clone()),
+            (false.into(), "protected".into())
+        );
+        assert_eq!(
+            room.submit(
+                "c",
+                0,
+                1,
+                payload(vec![comment_step((2u64 << 21) + 1, "Name c", "x")]),
+                5
+            ),
+            Err(Refuse::Reason("protected"))
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

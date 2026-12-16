@@ -75,7 +75,10 @@ capture). Apply goes through the `Document`/`Paragraph` primitives only, never a
 
 ### 2.1 Fields the server may read (WP8, permissions and stamping, PLAN 10.2)
 
-- `commentSet.c.author`, `.initials`, `.date` and `revSet.rev.author`, `.date`: overwrite with the session identity and server time.
+- `commentSet.c.author`, `.date`, `.dateUtc` and `revSet.rev.author`, `.date` (implemented in WP8, `docs_coedit::policy`, `wp8.md`):
+  on a record of the sender's own id range the author must be the session's user name (else `forged`) and the date is the server's
+  (the date the server first stamped on that id, when it knows it); on a record of another member's range the author and date the
+  server stamped are put back. The server sends the stamped payload back in the sender's `ack` (`steps`), and the editor takes it.
   (Replies and resolves are `commentSet` on an existing id.)
 - Every session: a `mediaSet` into the passthrough map (`pass: true`) is refused (`passthrough`: it could plant a part such as a
   macro project; the editor's UI never makes one).

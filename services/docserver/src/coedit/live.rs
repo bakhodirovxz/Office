@@ -62,6 +62,16 @@ fn on_message(
             match room.submit_ordered(sid, base, cseq, m.prev, steps, now_ms()) {
                 Ok(()) => {}
                 Err(Refuse::Reason(r)) => {
+                    // a step the session may not send, a forged author, or a payload no replica can read: the socket closes (PLAN
+                    // 10.2), after the group's refusal went out; every such refusal is audited (the socket ends it, no rate limit)
+                    if matches!(r, "forbidden" | "forged" | "bad_steps" | "passthrough") {
+                        ds.audit(
+                            "coedit.refused",
+                            json!({"session": crate::audit::sid_ref(sid), "reason": r, "cseq": cseq, "close": true}),
+                        );
+                        room.refuse(sid, r, Some(cseq));
+                        return Err(r);
+                    }
                     ds.audit_once(
                         &format!("coedit.refuse.{sid}.{r}"),
                         "coedit.refused",
@@ -232,7 +242,16 @@ async fn ws_conn(
                         let _ = blk(move || d.touch(&s, convert_api::jwt::now())).await;
                     }
                     if let Err(why) = on_message(&ds, &room, &sid, &mut exp, t.as_str()) {
-                        bad(&ds, &sid, why);
+                        // the refusal queued for this message goes out before the socket ends
+                        let (msgs, _) = out.take(cur);
+                        for m in msgs {
+                            if !send(&mut sock, Message::Text(m.into())).await {
+                                break;
+                            }
+                        }
+                        if !matches!(why, "forbidden" | "forged" | "bad_steps" | "passthrough") {
+                            bad(&ds, &sid, why);
+                        }
                         if why != "bye" {
                             say(&mut sock, "error", why).await;
                         }
@@ -262,7 +281,7 @@ async fn ws_conn(
     })
     .await;
     let d = ds.clone();
-    let _ = blk(move || d.coedit_left(&rec, &room, now())).await;
+    let _ = blk(move || d.coedit_left_conn(&rec, &room, &out, now())).await;
 }
 
 fn refused(why: &str) -> Response {
@@ -307,7 +326,7 @@ pub(crate) async fn poll_post(
         {
             Ok(Ok((_, j))) => {
                 ds.coedit_announce(&rec, &j);
-                axum::Json(json!({"ok": true, "client": j.slot, "edit": j.edit})).into_response()
+                axum::Json(json!({"ok": true, "client": j.slot, "edit": j.send})).into_response()
             }
             Ok(Err(why)) => refused(why),
             Err(e) => e.into_response(),
@@ -326,7 +345,13 @@ pub(crate) async fn poll_post(
             axum::Json(json!({"ok": true})).into_response()
         }
         Err(why) => {
-            bad(&ds, &sid, why);
+            if matches!(why, "forbidden" | "forged" | "bad_steps" | "passthrough") {
+                // audited where it was refused; the member leaves as a closed socket's would (its queue keeps the refusal for the poll)
+                let (d, rec) = (ds.clone(), rec);
+                let _ = blk(move || d.coedit_left(&rec, &room, now())).await;
+            } else {
+                bad(&ds, &sid, why);
+            }
             refused(why)
         }
     }

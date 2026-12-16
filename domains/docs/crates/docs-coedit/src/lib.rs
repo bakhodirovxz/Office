@@ -15,6 +15,7 @@ pub mod apply;
 pub mod capture;
 pub mod client;
 pub mod delta;
+pub mod policy;
 pub mod rebase;
 pub mod sequencer;
 pub mod step;

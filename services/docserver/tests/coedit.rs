@@ -212,6 +212,45 @@ impl W {
         c.as_object_mut().unwrap().remove("token");
         c["editorConfig"]["user"] = json!({"id": user, "name": format!("Name of {user}")});
         c["document"]["permissions"]["edit"] = json!(edit);
+        // a view session is one that neither edits nor comments (a commenting one sends, WP8)
+        c["document"]["permissions"]["comment"] = json!(edit);
+        let token = convert_api::jwt::sign(self.secret.as_bytes(), &c);
+        c["token"] = json!(token);
+        let (s, v, _) = call(
+            &self.r,
+            "POST",
+            "/ds/session",
+            None,
+            json!({"origin": "https://app.test", "config": c})
+                .to_string()
+                .into_bytes(),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let u = U {
+            sid: v["sid"].as_str().unwrap().into(),
+            tok: v["token"].as_str().unwrap().into(),
+            user: user.into(),
+        };
+        let (s, _, _) = call(
+            &self.r,
+            "GET",
+            &format!("/ds/session/{}/document", u.sid),
+            Some(&u.tok),
+            vec![],
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        u
+    }
+
+    /// A session that only comments (`edit` false, `comment` true).
+    async fn open_commenter(&self, user: &str) -> U {
+        let mut c = self.cfg.clone();
+        c.as_object_mut().unwrap().remove("token");
+        c["editorConfig"]["user"] = json!({"id": user, "name": format!("Name of {user}")});
+        c["document"]["permissions"]["edit"] = json!(false);
+        c["document"]["permissions"]["comment"] = json!(true);
         let token = convert_api::jwt::sign(self.secret.as_bytes(), &c);
         c["token"] = json!(token);
         let (s, v, _) = call(
@@ -1219,4 +1258,75 @@ async fn without_the_engine_tool_the_final_file_is_the_newest_save() {
         "the saved version is the final file: no older file was promoted over it"
     );
     assert_eq!(rec.versions.last().unwrap().sha256, saved);
+}
+
+/// WP8 (PLAN 10.2): a commenting session sends its own comment (stamped by the server), and a forged author or a text step is refused,
+/// audited, and ends that session's socket; the editors in the room are not disturbed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commenting_session_is_stamped_and_a_forgery_is_refused_audited_and_closed() {
+    let w = world("wp8", "", package("v1", None)).await;
+    let (a, c) = (w.open("alice", true).await, w.open_commenter("carol").await);
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    let mut wc = w.connect(&c, 0).await;
+    let wel = wc.next("welcome").await;
+    assert_eq!(
+        (
+            wel["edit"].clone(),
+            wel["level"].clone(),
+            wel["name"].clone()
+        ),
+        (json!(true), json!("comment"), json!("Name of carol"))
+    );
+    let id = wel["client"].as_u64().unwrap() << 21;
+    let comment = |author: &str, date: &str| json!({"commentSet": {"id": id + 1, "c": {"author": author, "initials": "C", "date": date, "parent": null, "resolved": false, "part": 0}}});
+    let send = |cseq: u64, base: u64, steps: Value| json!({"t": "steps", "base": base, "cseq": cseq, "prev": cseq - 1, "steps": {"v": 1, "steps": [steps]}});
+    wc.send(send(1, 0, comment("Name of carol", "1999-01-01T00:00:00Z")))
+        .await;
+    let ack = wc.next("ack").await;
+    let c1 = &ack["steps"]["steps"][0]["commentSet"]["c"];
+    assert_eq!(c1["author"], "Name of carol");
+    assert_ne!(
+        c1["date"], "1999-01-01T00:00:00Z",
+        "the server's time, not the client's"
+    );
+    let rem = wa.next("remote").await;
+    assert_eq!(
+        rem["records"][0]["steps"]["steps"][0]["commentSet"]["c"]["date"], c1["date"],
+        "the editors get the stamped form"
+    );
+    // a forged author: refused, then the socket ends
+    wc.send(send(2, 1, comment("Name of alice", "2000-01-01T00:00:00Z")))
+        .await;
+    assert_eq!(wc.next("refused").await["reason"], "forged");
+    assert_eq!(wc.next("error").await["reason"], "forged");
+    assert!(
+        matches!(
+            wc.s.next().await,
+            None | Some(Ok(Message::Close(_))) | Some(Err(_))
+        ),
+        "the socket ends"
+    );
+    // typing is not a comment (a second connection of the same session): refused and closed too
+    let mut wc = w.connect(&c, 1).await;
+    wc.next("welcome").await;
+    wc.send(send(
+        2,
+        1,
+        json!({"textIns": {"s": "body", "p": [0], "off": 0, "text": "x", "runs": [{"len": 1}]}}),
+    ))
+    .await;
+    assert_eq!(wc.next("refused").await["reason"], "forbidden");
+    assert_eq!(wc.next("error").await["reason"], "forbidden");
+    let audit = std::fs::read_to_string(w.dir.join("data/audit.jsonl")).unwrap();
+    let lines: Vec<&str> = audit
+        .lines()
+        .filter(|l| l.contains("coedit.refused"))
+        .collect();
+    assert!(
+        lines.iter().any(|l| l.contains("forged")) && lines.iter().any(|l| l.contains("forbidden")),
+        "{lines:?}"
+    );
+    wa.steps(1, 1, json!({"n": 1})).await;
+    assert_eq!(wa.next("ack").await["seq"], 2, "the editor goes on");
 }

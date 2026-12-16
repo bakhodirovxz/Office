@@ -68,7 +68,9 @@ http.createServer(async (req, res) => {
     if (u.pathname === '/config') {
       const d = docs[name], ext = name.split('.').pop();
       if (!d) return send(res, 404, '{}');
-      const edit = u.searchParams.get('mode') !== 'view';
+      // ?perm=comment|review: a session that may not edit but comments or reviews (PLAN phase 9 WP8); mode stays edit
+      const perm = u.searchParams.get('perm');
+      const edit = u.searchParams.get('mode') !== 'view' && !perm;
       const cfg = {
         ...(u.searchParams.get('type') ? { type: u.searchParams.get('type') } : {}), // signed with the rest
         documentType: TYPES[ext],
@@ -76,10 +78,10 @@ http.createServer(async (req, res) => {
           // ?key= names the document key (co-editing: the same key is the same room, PLAN phase 9); else a fresh one per open
           fileType: ext, title: name, key: u.searchParams.get('key') || `${name.replace(/\W/g, '_')}_v${d.version}_${crypto.randomBytes(4).toString('hex')}`,
           url: `${SELF_URL}/file?doc=${name}&t=${sign({ doc: name, exp: Math.floor(Date.now() / 1000) + 3600 })}`,
-          permissions: { edit, download: true, print: true, review: false, comment: edit },
+          permissions: { edit, download: true, print: true, review: perm === 'review', comment: edit || perm === 'comment' || perm === 'review' },
         },
         editorConfig: {
-          mode: edit ? 'edit' : 'view', lang: u.searchParams.get('lang') || 'en', user: { id: u.searchParams.get('user') || 'u1', name: u.searchParams.get('uname') || 'Test User' },
+          mode: edit || perm ? 'edit' : 'view', lang: u.searchParams.get('lang') || 'en', user: { id: u.searchParams.get('user') || 'u1', name: u.searchParams.get('uname') || 'Test User' },
           ...(edit ? { callbackUrl: `${SELF_URL}/callback?doc=${name}`, customization: { forcesave: true } } : {}),
         },
       };
