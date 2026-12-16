@@ -1077,6 +1077,20 @@ impl Room {
         Some((s.base + s.recs.len() as u64, s.meta.snap_seq))
     }
 
+    /// Gives the room back after a finish that could not make a file at its head (WP11 4.3): `sid` is an open session of the room
+    /// again (an editing one when `edit`), so its idle close (or the restart's) tries the final copy again; anyone may join meanwhile.
+    pub fn unfinish(&self, sid: &str, edit: bool) {
+        let mut s = self.st();
+        if s.retired {
+            return;
+        }
+        s.finishing = false;
+        s.closed_sids.remove(sid);
+        if edit {
+            s.sessions.insert(sid.to_string());
+        }
+    }
+
     /// A member's caret: relayed to the others at most once per `PRESENCE_WINDOW_MS`; one that comes sooner is not dropped but kept
     /// (the newest wins) and relayed when the window ends, so the last caret of a burst always arrives (p9-web review: a dropped last
     /// caret left the others with a stale one until the next move). Never logged; kept for the next joiner's `peers`.
@@ -1254,14 +1268,16 @@ impl Room {
             }
             return Ok(());
         }
-        if prev != last.map_or(0, |l| l.0) {
-            return Err(Refuse::Reason("out_of_order"));
-        }
         let own_after = base <= head
             && base >= s.base
             && s.recs[(base - s.base) as usize..]
                 .iter()
                 .all(|r| r.client == slot);
+        // a stale group is rejected whatever came before it: the rest of a batch whose first group was stale is stale too, and is
+        // answered as such, not `out_of_order` (WP11 4.4); the order is checked for the groups that could be taken
+        if own_after && prev != last.map_or(0, |l| l.0) {
+            return Err(Refuse::Reason("out_of_order"));
+        }
         if !own_after {
             let Some(m) = s.members.get_mut(sid) else {
                 return Err(Refuse::Reason("not_joined"));
@@ -2298,6 +2314,42 @@ mod tests {
         assert_eq!((room.head(), fresh.idle(), fresh.seq), (5, true, 5));
         room.retire(99);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// WP11 4.4: a batch of three groups on a stale base is rejected group by group, each told the head; none is refused
+    /// `out_of_order` because the one before it was stale. The resent batch on the new head is taken whole, in order.
+    #[test]
+    fn the_rest_of_a_stale_batch_is_rejected_not_refused_out_of_order() {
+        let d = dir("stalebatch");
+        let room = make(&d, lim());
+        let mut a = Peer::join(&room, "a", true, 0).unwrap();
+        let mut b = Peer::join(&room, "b", true, 0).unwrap();
+        a.wait("welcome");
+        b.wait("welcome");
+        room.submit_ordered("a", 0, 1, 0, raw("{}"), 5).unwrap();
+        a.wait("ack");
+        for c in 1..=3 {
+            assert_eq!(
+                room.submit_ordered("b", 0, c, c - 1, raw("{}"), 6),
+                Ok(()),
+                "group {c} of the stale batch"
+            );
+        }
+        let rejects: Vec<(u64, u64)> = (0..3)
+            .map(|_| {
+                let r = b.wait("reject");
+                (r["cseq"].as_u64().unwrap(), r["head"].as_u64().unwrap())
+            })
+            .collect();
+        assert_eq!(rejects, [(1, 1), (2, 1), (3, 1)]);
+        assert!(!b.seen.iter().any(|m| m["t"] == "refused"), "{:?}", b.seen);
+        for c in 1..=3 {
+            room.submit_ordered("b", 1, c, c - 1, raw("{}"), 7).unwrap();
+        }
+        let seqs: Vec<u64> = (0..3)
+            .map(|_| b.wait("ack")["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, [2, 3, 4]);
     }
 
     #[test]

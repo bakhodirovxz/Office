@@ -44,7 +44,7 @@ fn off() -> Response {
 
 /// One message of a connected member. Err names why the connection must end.
 fn on_message(
-    ds: &Docserver,
+    ds: &Arc<Docserver>,
     room: &Arc<Room>,
     sid: &str,
     exp: &mut u64,
@@ -72,7 +72,7 @@ fn on_message(
                         room.refuse(sid, r, Some(cseq));
                         return Err(r);
                     }
-                    ds.audit_once(
+                    ds.audit_once_bg(
                         &format!("coedit.refuse.{sid}.{r}"),
                         "coedit.refused",
                         json!({"session": crate::audit::sid_ref(sid), "reason": r}),
@@ -107,9 +107,9 @@ fn on_message(
     }
 }
 
-fn bad(ds: &Docserver, sid: &str, why: &str) {
+fn bad(ds: &Arc<Docserver>, sid: &str, why: &str) {
     if why != "bye" {
-        ds.audit_once(
+        ds.audit_once_bg(
             &format!("coedit.bad.{sid}"),
             "coedit.refused",
             json!({"session": crate::audit::sid_ref(sid), "reason": why}),
@@ -239,7 +239,9 @@ async fn ws_conn(
                     if now() >= touched + 60 {
                         touched = now();
                         let (d, s) = (ds.clone(), sid.clone());
-                        let _ = blk(move || d.touch(&s, convert_api::jwt::now())).await;
+                        // not awaited: the session file is written under the sessions' one lock with a disk sync, and a wave of
+                        // them (every editor of a restart reconnects at once) held this loop, its acks and relays, for seconds (WP11 4.2)
+                        drop(tokio::spawn(blk(move || d.touch(&s, convert_api::jwt::now()))));
                     }
                     if let Err(why) = on_message(&ds, &room, &sid, &mut exp, t.as_str()) {
                         // the refusal queued for this message goes out before the socket ends

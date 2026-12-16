@@ -205,7 +205,7 @@ impl Default for Config {
             coedit_max_msgs_per_s: 50,
             coedit_max_log_mb: 64,
             coedit_grace_s: 10,
-            coedit_fsync_ms: 50,
+            coedit_fsync_ms: 10,
             coedit_cli: None,
             plain_http: false,
         }

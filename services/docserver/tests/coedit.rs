@@ -61,6 +61,25 @@ impl HeadlessApply for Double {
     }
 }
 
+/// The engine tool while it cannot make the file (`fail`), else [`Double`].
+struct Flaky(Arc<std::sync::atomic::AtomicBool>);
+
+impl HeadlessApply for Flaky {
+    fn apply(
+        &self,
+        ft: &str,
+        base: &[u8],
+        base_model: bool,
+        steps: &[Box<RawValue>],
+        out_model: bool,
+    ) -> Result<Vec<u8>, String> {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the engine tool is busy".into());
+        }
+        Double.apply(ft, base, base_model, steps, out_model)
+    }
+}
+
 struct W {
     hrm: FakeHrm,
     ds: Arc<Docserver>,
@@ -711,6 +730,50 @@ async fn the_last_client_crashing_gets_its_final_copy_from_the_headless_apply() 
         "the log applied to the snapshot"
     );
     assert!(w.hrm.rejected().is_empty());
+}
+
+/// WP11 4.3: a final file the engine tool cannot make now (busy past its wait, or failing) is never replaced by a stale one: no status
+/// 2 goes out, the session stays open and the room keeps its log, and the next idle close sends the file at the head.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_final_copy_the_engine_cannot_make_is_retried_never_sent_stale() {
+    let w = world("deferred", "", package("v1", None)).await;
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    w.ds.coedit
+        .set_headless(Some(Arc::new(Flaky(fail.clone()))));
+    let a = w.open("a", true).await;
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    // the tab is killed: no close request, no copy
+    drop(wa);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (ds, t) = (w.ds.clone(), convert_api::jwt::now() + 3600);
+    tokio::task::spawn_blocking(move || ds.close_idle(t))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        w.hrm.callbacks().iter().all(|c| c.status != 2),
+        "no status 2 with a file behind the head"
+    );
+    assert_eq!(w.hrm.object(Kind::File, 7), Some(package("v1", None)));
+    assert!(
+        w.ds.load_session(&a.sid).unwrap().closed.is_none(),
+        "the session stays open"
+    );
+    // the engine tool works again: the next idle close makes the file at the head
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let ds = w.ds.clone();
+    tokio::task::spawn_blocking(move || ds.close_idle(t + 3600))
+        .await
+        .unwrap();
+    assert_eq!(w.hrm.callbacks().last().map(|c| c.status), Some(2));
+    assert_eq!(
+        w.hrm.object(Kind::File, 7),
+        Some(package(&format!("applied:{}", pay(&json!({"n": 1}))), None)),
+        "the log applied to the snapshot"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

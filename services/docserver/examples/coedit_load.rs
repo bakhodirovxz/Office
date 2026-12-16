@@ -44,7 +44,7 @@ fn main() {
         Some("serve") => rt.block_on(serve(&a)),
         Some("run") => rt.block_on(run(&a)),
         _ => eprintln!(
-            "usage: coedit_load serve --config F --internal PORT --public PORT [--threads N]\n       coedit_load run --dir D --cli docs-cli --rooms R --users U --rate S --secs T [--warm S] [--restart-every S] [--server-threads N] [--out F] [--report S] [--fsync-ms N] [--no-final] [--grace S]"
+            "usage: coedit_load serve --config F --internal PORT --public PORT [--threads N]\n       coedit_load run --dir D --cli docs-cli --rooms R --users U --rate S --secs T [--warm S] [--restart-every S] [--server-threads N] [--out F] [--report S] [--fsync-ms N] [--no-final] [--grace S] [--server-exe F]"
         ),
     }
 }
@@ -263,6 +263,18 @@ fn relay_us(sent: u64) -> u32 {
     (now + 10_000_000_000 - sent) as u32 % 10_000_000
 }
 
+/// puts a group answered `reject` or `refused` back in the queue, in cseq order (it goes again with the next batch)
+fn requeue(queue: &mut VecDeque<Group>, g: Group) {
+    let i = queue
+        .iter()
+        .position(|q| q.cseq > g.cseq)
+        .unwrap_or(queue.len());
+    queue.insert(i, g);
+}
+
+/// Groups in one batch, as the editor's client (`docs_coedit::client::MAX_BATCH`).
+const MAX_BATCH: usize = 16;
+
 /// the group `cseq` that was answered: out of the batch in flight, or out of the queue when a reject already took it back
 fn take_group(inflight: &mut Vec<Group>, queue: &mut VecDeque<Group>, cseq: u64) -> Option<Group> {
     if let Some(i) = inflight.iter().position(|g| g.cseq == cseq) {
@@ -307,7 +319,6 @@ async fn client(
     let mut next_due = start + period.mul_f64(((room * 7 + idx * 13) % 100) as f64 / 100.0 + 0.01);
     let mut queue: VecDeque<Group> = VecDeque::new();
     let mut inflight: Vec<Group> = Vec::new();
-    let mut last_base = 0u64;
     let mut fails = 0u32;
     let (mut flagged, m_done) = (false, ctl.clone());
     let mut last_ping = Instant::now();
@@ -418,13 +429,20 @@ async fn client(
         }
         let mut base = known;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
+        // as the editor's client (`docs_coedit::client`): after a reject nothing goes before the head it named; after `rate`/`quota`
+        // nothing for a second (`RETRY_MS`)
+        let (mut wait_head, mut hold) = (0u64, Instant::now());
         loop {
-            // send the next group when none is in flight
-            // (as the editor does: all it has queued goes out as one batch on one base, and the next batch waits for the answers)
-            if inflight.is_empty() && !queue.is_empty() {
-                last_base = base;
+            // send the next batch when none is in flight
+            // (as the editor does: what it has queued goes out as one batch on one base, and the next batch waits for the answers)
+            if inflight.is_empty()
+                && !queue.is_empty()
+                && base >= wait_head
+                && Instant::now() >= hold
+            {
                 let mut dead = false;
-                for mut g in queue.drain(..) {
+                let n = queue.len().min(MAX_BATCH);
+                for mut g in queue.drain(..n) {
                     if g.text.is_empty() {
                         g.text = format!("{:0width$}", us_now() % 10_000_000_000, width = TEXT_LEN);
                     }
@@ -459,7 +477,9 @@ async fn client(
             } else {
                 Duration::from_secs(3600)
             };
+            let held = hold > Instant::now();
             tokio::select! {
+                () = tokio::time::sleep_until(hold.into()), if held => {}
                 () = tokio::time::sleep(due_in), if sending => {
                     o.cseq += 1;
                     queue.push_back(Group { due: next_due, cseq: o.cseq, text: String::new(), spanned: false });
@@ -518,19 +538,17 @@ async fn client(
                         },
                         "reject" => {
                             m.rejects.fetch_add(1, Relaxed);
-                            // the records up to `head` reached us before this message (server-protocol.md): send the same group again on it
+                            // the records up to `head` reached us before this message (server-protocol.md): the group goes again once
+                            // the whole batch is answered, on that head
                             let h = v["head"].as_u64().unwrap_or(base);
-                            base = base.max(h);
-                            // the first reject of a batch sends it again (the others of that batch name an older head)
-                            if h > last_base { for g in std::mem::take(&mut inflight).into_iter().rev() { queue.push_front(g); } }
+                            wait_head = wait_head.max(h);
+                            if let Some(i) = inflight.iter().position(|g| Some(g.cseq) == v["cseq"].as_u64()) { requeue(&mut queue, inflight.remove(i)); }
                         }
                         "refused" => {
                             let r = v["reason"].as_str().unwrap_or("?").to_string();
                             m.refuse(&r);
-                            if r == "rate" || r == "quota" { // hold and retry the same group
-                                for g in std::mem::take(&mut inflight).into_iter().rev() { queue.push_front(g); }
-                                tokio::time::sleep(Duration::from_millis(200)).await;
-                            }
+                            if let Some(i) = inflight.iter().position(|g| Some(g.cseq) == v["cseq"].as_u64()) { requeue(&mut queue, inflight.remove(i)); }
+                            if r == "rate" || r == "quota" { hold = Instant::now() + Duration::from_secs(1); }
                         }
                         "error" | "replaced" | "closed" => { m.refuse(&format!("live:{}", v["t"].as_str().unwrap())); break; }
                         _ => {}
@@ -724,14 +742,18 @@ frame_origins = ["https://app.test"]
             p("server.key"),
             p("data"),
             users.max(20),
-            n("--fsync-ms", "50"),
+            n("--fsync-ms", "10"),
             cli.to_string_lossy().replace('\\', "/"),
             p("prov.key"),
             b = hrm.base_url(),
         ),
     )
     .unwrap();
-    let exe = std::env::current_exe().unwrap();
+    // `--server-exe`: another build's server under this build's clients (to tell a server effect from a client one)
+    let exe = a.iter().position(|x| x == "--server-exe").map_or_else(
+        || std::env::current_exe().unwrap(),
+        |i| PathBuf::from(&a[i + 1]),
+    );
     let slog = dir.join("server.log");
     let mut child = spawn_server(&exe, &cfg_path, internal, public, sthreads, &slog);
     wait_ready(public).await;

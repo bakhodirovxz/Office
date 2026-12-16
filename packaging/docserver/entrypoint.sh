@@ -152,7 +152,7 @@ coedit_max_step_kb = ${DOCSERVER_COEDIT_MAX_STEP_KB:-256}
 coedit_max_msgs_per_s = ${DOCSERVER_COEDIT_MAX_MSGS_PER_S:-50}
 coedit_max_log_mb = ${DOCSERVER_COEDIT_MAX_LOG_MB:-64}
 coedit_grace_s = ${DOCSERVER_COEDIT_GRACE_S:-10}
-coedit_fsync_ms = ${DOCSERVER_COEDIT_FSYNC_MS:-50}
+coedit_fsync_ms = ${DOCSERVER_COEDIT_FSYNC_MS:-10}
 $([ -z "$CLI" ] || echo "coedit_cli = $(q "$CLI")")
 
 [[docserver.providers]]
