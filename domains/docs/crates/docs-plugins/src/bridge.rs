@@ -113,7 +113,8 @@ fn lock(s: &mut Session) {
 
 /// Every save, autosave and recovery snapshot goes through `io::save_bytes_opts`, which calls this: our temporary protection is never
 /// written. The lock is only ever put on a document that had no protection, so the user's own protection is never touched.
-fn without_lock(d: &wordcraft_doc::Document) -> Option<wordcraft_doc::Document> {
+/// Co-editing (WP9) reads the model through it too, so the lock never becomes a step.
+pub fn without_lock(d: &wordcraft_doc::Document) -> Option<wordcraft_doc::Document> {
     if !with(|b| b.lock_ours) || d.settings.protection.as_deref() != Some("readOnly") {
         return None;
     }

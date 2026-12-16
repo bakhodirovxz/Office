@@ -7,6 +7,15 @@ use wordcraft_engine::{Coedit, Session};
 use crate::capture::capture_checked;
 use crate::client::{Client, Entry, Event, Submit};
 
+/// A view of the session's model without a purely local state (the plugin bridge's temporary input lock, WP9): `Some` when the model
+/// carries one. The room captures and keeps `last` from the view, so the lock never becomes a step; set once by the host.
+pub type LocalView = fn(&Document) -> Option<Document>;
+static LOCAL_VIEW: std::sync::RwLock<Option<LocalView>> = std::sync::RwLock::new(None);
+
+pub fn set_local_view(f: Option<LocalView>) {
+    *LOCAL_VIEW.write().unwrap_or_else(|e| e.into_inner()) = f;
+}
+
 pub struct Room {
     pub client: Client,
     /// The editor's model as this room last saw it (shares blocks with the session's, so a capture walks pointers).
@@ -29,7 +38,15 @@ impl Room {
 
 impl Coedit for Room {
     fn changed(&mut self, doc: &mut Document, new_unit: bool) {
-        let (cap, exact) = capture_checked(&self.last, doc);
+        let view = (*LOCAL_VIEW.read().unwrap_or_else(|e| e.into_inner())).and_then(|f| f(doc));
+        // a model that is put to `d` keeps its local lock
+        let put = |doc: &mut Document, mut d: Document| {
+            if view.is_some() {
+                d.settings.protection = doc.settings.protection.clone();
+            }
+            *doc = d;
+        };
+        let (cap, exact) = capture_checked(&self.last, view.as_ref().unwrap_or(doc));
         if cap.steps.is_empty() {
             return;
         }
@@ -38,7 +55,7 @@ impl Coedit for Room {
             // taken back here and its text shown, rather than kept by this editor alone
             let text: String = cap.steps.iter().map(crate::step::Step::told).collect();
             self.events.push(Event::Dropped(text));
-            *doc = self.last.clone();
+            put(doc, self.last.clone());
             return;
         }
         if !exact {
@@ -46,11 +63,11 @@ impl Coedit for Room {
             self.capture_misses += 1;
             let mut d = self.last.clone();
             crate::apply::apply_group(&mut d, &cap.steps);
-            *doc = d;
+            put(doc, d);
         }
         self.coarse += cap.coarse as u64;
         self.client.local(cap.steps, new_unit);
-        self.last = doc.clone();
+        self.last = view.unwrap_or_else(|| doc.clone());
     }
 
     fn undo(&mut self, doc: &mut Document, redo: bool) -> bool {

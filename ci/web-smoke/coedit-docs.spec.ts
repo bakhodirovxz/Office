@@ -21,6 +21,10 @@ const DIST = process.env.DIST ?? path.join(TARGET, 'dist');
 const DOCX = path.join(ROOT, 'domains/docs/crates/docs-translit/tests/fixtures/word/01-split-runs.docx');
 // a synthetic document whose saved copy is over the keepalive budget (60 KiB): the close goes through /autosave?seq= and a bodiless close
 const LARGE = path.join(__dirname, 'fixtures/coedit-large.docx');
+// the sample with Restrict Editing on (`w:documentProtection` tracked changes, enforced): WP9, a protected document has one editor
+const PROTECTED = path.join(__dirname, 'fixtures/coedit-protected.docx');
+// WP9: the built uz-translit plugin module (`cargo xt plugin build uz-translit`) and the published TEST signing key (ci/plugins/signing)
+const PLUGIN_WASM = process.env.UZ_TRANSLIT_PLUGIN_WASM ?? 'E:/office-target/p7-translit-keep/uz_translit_plugin.wasm';
 const CUT_S = Number(process.env.COEDIT_CUT_S ?? 300);
 const SHOTS = process.env.SHOTS ?? path.join(ROOT, 'docs/phase9/evidence/wp6');
 const METRICS = process.env.METRICS ?? path.join(TARGET, 'coedit-metrics.json');
@@ -37,7 +41,7 @@ const free = () => new Promise<number>((ok) => { const s = net.createServer().li
 let dir: string, ds: ChildProcess | null = null, host: ChildProcess, browser: Browser, dsLog = '';
 let dsPort: number, hostPort: number, intPort: number, DS: string, HOST: string, toml = '';
 
-async function startDs() {
+async function startDs(waitMs = 30_000) {
   const env = { ...process.env } as Record<string, string>;
   for (const t of ['DOCS', 'SHEETS', 'SLIDES', 'PDF']) env[`CONVERT_${t}_CLI`] = 'unused';
   ds = spawn(DS_BIN, ['--config', path.join(dir, 'api.toml'), '--dist', DIST, '--shell', path.join(DIST, 'shell'), '--brand', path.join(ROOT, 'brand/brand.toml')], { env });
@@ -46,7 +50,7 @@ async function startDs() {
     ds!.stdout!.on('data', (d) => { out += d; if (/listening on http:/.test(out)) ok(); });
     ds!.stderr!.on('data', (d) => { out += d; dsLog += d; });
     ds!.on('exit', (c) => bad(new Error(`server exited early (${c}): ${out}`)));
-    setTimeout(() => bad(new Error('server did not start: ' + out)), 30000);
+    setTimeout(() => bad(new Error('server did not start: ' + out)), waitMs);
   });
 }
 async function stopDs() {
@@ -62,6 +66,7 @@ test.beforeAll(async () => {
   fs.copyFileSync(LARGE, path.join(dir, 'docs/large.docx'));
   // one fresh copy per review test: the host keeps the saved file of an earlier test under its name
   for (const n of ['review-a', 'review-b', 'review-c']) fs.copyFileSync(DOCX, path.join(dir, `docs/${n}.docx`));
+  fs.copyFileSync(PROTECTED, path.join(dir, 'docs/protected.docx'));
   [dsPort, hostPort, intPort] = [await free(), await free(), await free()];
   DS = `http://127.0.0.1:${dsPort}`;
   HOST = `http://localhost:${hostPort}`;
@@ -122,6 +127,12 @@ async function open(key: string, user: string, name: string, mode = 'edit', doc 
   page.on('pageerror', (e) => problems.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error' || /Content Security Policy|Refused to/i.test(m.text())) problems.push(m.text()); });
   page.on('response', (r) => { if (r.status() >= 400) console.log(`[${name}] ${r.status()} ${r.request().method()} ${r.url().replace(/\?.*$/, '')}${r.url().includes('seq=') ? ' (seq)' : ''}`); });
+  // WP9: every text the wrapper's status line shows (a notice is shown for a few seconds only)
+  await page.addInitScript(() => {
+    const w = window as any; w.__notes = [];
+    new MutationObserver(() => { const s = document.querySelector('body > p')?.textContent; if (s && w.__notes[w.__notes.length - 1] !== s) w.__notes.push(s); })
+      .observe(document, { subtree: true, childList: true, characterData: true });
+  });
   await page.goto(`${HOST}/host?doc=${doc}&mode=${mode}&key=${key}&user=${user}&uname=${encodeURIComponent(name)}`);
   await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 120_000 }).toMatch(/ready|error/);
   expect(`${await page.locator('body').getAttribute('data-state')}|${await page.locator('#detail').textContent()}`).toBe('ready|');
@@ -584,4 +595,98 @@ test('a comment session sends its own comments only; a forged author and a text 
   await expect.poll(() => r.closed(), { timeout: 20_000 }).toBe(true);
   expect(a.problems).toEqual([]);
   await closeAll([a]);
+// WP9 (PLAN 10.3, O5): a protected document (Restrict Editing, `w:documentProtection` enforced) has one editor. The first holds the edit; a later
+// joiner opens view-only with the notice, sees the first one's edits live, and its typing never reaches the wire. The server enforces it (the
+// room refuses a later joiner's steps as `protected`: `room.rs` tests); the client part is what is checked here.
+test('a protected document: the second editor opens view-only with the notice and sees the first editor live', async () => {
+  const key = newKey();
+  const a = await open(key, 'ua', 'Alice', 'edit', 'protected.docx');
+  const b = await open(key, 'ub', 'Bob', 'edit', 'protected.docx');
+  const notes = await b.wr.evaluate(() => (window as any).__notes as string[]);
+  expect(notes.some((n) => /protected/i.test(n)), `the notice: ${JSON.stringify(notes)}`).toBe(true);
+  expect((await a.wr.evaluate(() => (window as any).__notes as string[])).some((n) => /protected/i.test(n)), 'the first editor gets no notice').toBe(false);
+  // the first editor types (tracked changes are what the protection allows) and the second sees it
+  await focus(a); await run(a, 'caret.docEnd'); await typeIn(a, ' ALICEWRITES', 20);
+  await expect.poll(async () => (await probe(b)).text, { timeout: 30_000 }).toContain('ALICEWRITES');
+  await focus(b); await b.page.keyboard.type('BOBNOPE', { delay: 20 });
+  await b.page.waitForTimeout(1500);
+  const [pa, pb] = [await probe(a), await probe(b)];
+  expect(pb.text).not.toContain('BOBNOPE');
+  expect(pb.text).toBe(pa.text);
+  expect([pb.sentGroups, pb.stats.refused]).toEqual([0, 0]);
+  expect(pa.text).not.toContain('BOBNOPE');
+  record('protected', { notes, sentGroupsBob: pb.sentGroups, seq: pa.seq });
+  await closeAll([a, b]);
+});
+
+// WP9 (PLAN 10.4, F17): a plugin run by one user while another types. The invocation holds the remote groups until the page has answered, so the
+// text-map apply is not refused as stale; the plugin's own steps then go out as the user's and the held ones are applied under them.
+test('the uz-translit plugin run during remote typing applies once, correctly, on every replica and in the saved file', async () => {
+  test.skip(!fs.existsSync(PLUGIN_WASM), `no plugin module at ${PLUGIN_WASM}`);
+  const sha = (b: Buffer | string) => crypto.createHash('sha256').update(b).digest('hex');
+  const SIGN = path.join(ROOT, 'ci/plugins/signing');
+  const seed = Buffer.from(fs.readFileSync(path.join(SIGN, 'test-a.seed'), 'utf8').trim(), 'hex');
+  const pkcs8 = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
+  const pub = fs.readFileSync(path.join(SIGN, 'test-a.pub'), 'utf8').trim();
+  const pkg = path.join(dir, 'plugins/uz-translit/1.0.0');
+  fs.mkdirSync(pkg, { recursive: true });
+  const w = fs.readFileSync(PLUGIN_WASM), manifest = fs.readFileSync(path.join(ROOT, 'plugins/uz-translit/plugin.toml'), 'utf8');
+  fs.writeFileSync(path.join(pkg, 'plugin.toml'), manifest); fs.writeFileSync(path.join(pkg, 'plugin.wasm'), w);
+  const msg = `plugin-package-signature-v1\nplugin.toml ${sha(manifest)}\nplugin.wasm ${sha(w)}\n`;
+  fs.writeFileSync(path.join(pkg, 'SIGNATURE'), `ed25519 ${pub} ${crypto.sign(null, Buffer.from(msg), pkcs8).toString('hex')}\n`);
+  const plain = toml;
+  await stopDs();
+  // the provider's `plugins` key belongs to the [[docserver.providers]] table, which is the last one of the file
+  fs.writeFileSync(path.join(dir, 'api.toml'), `${plain}\nplugins = [{ id = "uz-translit", version = "1.0.0", sha256 = "${sha(w)}" }]\n[docserver.plugins]\ndir = "${path.join(dir, 'plugins').replace(/\\/g, '/')}"\ntrusted_keys = ["${pub}"]\n`);
+  await startDs();
+  try {
+    const key = newKey();
+    const a = await open(key, 'ua', 'Alice');
+    const b = await open(key, 'ub', 'Bob');
+    expect((await probe(a)).text).toMatch(/Shahar/);
+    await expect.poll(() => a.wr.evaluate(() => (window as any).PluginHost?.last?.plugins.map((p: any) => p.d.id)), { timeout: 60_000 }).toEqual(['uz-translit']);
+    // the editor knows the plugin's commands once the page host's register message has crossed: a run before that is refused (`ok` false) and is sent again
+    const cmd = async (t: Tab) => {
+      for (let i = 0; i < 60; i++) {
+        const r = await run(t, 'plugin.uz-translit.toCyrillic');
+        if (r.ok) return;
+        await t.page.waitForTimeout(500);
+      }
+      throw new Error('the plugin command was never accepted');
+    };
+    // Bob types digits (the plugin leaves them alone) all through the invocation: the Worker's load alone takes seconds
+    await focus(b); await run(b, 'caret.docStart');
+    const DIGITS = '0123456789'.repeat(5);
+    const typing = b.page.keyboard.type(DIGITS, { delay: 120 });
+    await b.page.waitForTimeout(600);
+    await cmd(a);
+    await typing;
+    // the plugin ran (the document is Cyrillic on both) and the digits are all there once
+    await expect.poll(async () => (await probe(a)).text, { timeout: 90_000 }).not.toMatch(/Shahar/);
+    const p = await converged([a, b], 90_000);
+    expect(p.text).toContain('Шаҳар');
+    const [pa, pb] = [await probe(a), await probe(b)];
+    expect(pb.hash).toBe(pa.hash);
+    expect(pa.text.match(/\d/g)?.length, 'every digit once').toBe(DIGITS.length);
+    // (sample.docx carries what the earlier specs saved into it: only the fixture's own Latin words are checked)
+    expect(pa.text).not.toMatch(/Shahar|Chiroyli|Splitting|Chilonzor|Yoqub/i);
+    const said = await a.wr.evaluate(() => (window as any).__notes as string[]);
+    expect(said.some((n) => /Plugin stopped|could not finish/i.test(n)), `the plugin was not refused: ${JSON.stringify(said)}`).toBe(false);
+    // the saved file (both close, the host keeps the last copy) holds the same
+    await a.page.evaluate(() => (window as any).__editor.close());
+    await expect.poll(() => a.page.locator('body').getAttribute('data-state'), { timeout: 60_000 }).toBe('closed');
+    const s0 = (await (await fetch(`http://127.0.0.1:${hostPort}/state`)).json()).received.length;
+    await b.page.evaluate(() => (window as any).__editor.close());
+    await expect.poll(() => b.page.locator('body').getAttribute('data-state'), { timeout: 60_000 }).toBe('closed');
+    await expect.poll(async () => (await (await fetch(`http://127.0.0.1:${hostPort}/state`)).json()).received.slice(s0).map((r: any) => r.status).includes(2), { timeout: 60_000 }).toBe(true);
+    const xml = documentXml(Buffer.from(await (await fetch(`http://127.0.0.1:${hostPort}/download?doc=sample.docx`)).arrayBuffer()));
+    expect(xml).toContain('Шаҳар');
+    expect(xml.replace(/<[^>]+>/g, '').match(/\d/g)?.length).toBe(DIGITS.length);
+    record('pluginDuringRemoteTyping', { digits: DIGITS.length, hash: pa.hash, seq: pa.seq, rebases: [pa.stats.rebases, pb.stats.rebases] });
+    await closeAll([a, b]);
+  } finally {
+    await stopDs();
+    fs.writeFileSync(path.join(dir, 'api.toml'), plain);
+    await startDs();
+  }
 });
