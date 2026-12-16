@@ -202,8 +202,9 @@ impl Docserver {
     pub fn callback_closed(&self, sid: &str) -> Option<Cb> {
         let rec = self.load_session(sid)?;
         let c = rec.closed.as_ref().filter(|c| !c.notified)?;
-        // a view session has nothing to report (PLAN 5): no callback, and no failure for a config that has no callbackUrl
-        let r = if !rec.perms.edit {
+        // a view session has nothing to report (PLAN 5): no callback, and no failure for a config that has no callbackUrl; unless it left
+        // the final file of a room nobody edits (the last comment session, review L2)
+        let r = if !rec.perms.edit && !(c.status == 2 && rec.room.is_some()) {
             Cb::Ok
         } else if c.status == 4 {
             self.send_callback(&rec, 4, None)
@@ -353,7 +354,7 @@ impl Docserver {
 
 /// A status 2 whose sending never started (see `recover_unnotified`); the retention sweep keeps such a session too.
 pub(crate) fn owes_status_2(r: &crate::sessions::SessionRecord) -> bool {
-    r.perms.edit
+    (r.perms.edit || r.room.is_some())
         && !r.versions.is_empty()
         && r.closed
             .as_ref()
