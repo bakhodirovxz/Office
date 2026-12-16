@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: the title bar's search box yields to the left items
+ (Home stays reachable on a phone)
+
+The search box was a fixed 260 points laid out from the right, so at phone widths (checked at 540 x 1200 on the emulator) it covered
+half of the Home icon that wordcraft/0198 added; Home is the only way back to the suite shell there. The box now takes
+min(260, the room the left items leave) and its placeholder text is clipped to it; the box is still clickable. Wider bars are
+unchanged. Kittest `title_bar_home_is_not_covered_by_the_search_box_on_a_narrow_bar` (360, 412, 540 points).
+---
+ crates/ui-egui/src/chrome.rs | 40 ++
+ 1 file changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/crates/ui-egui/src/chrome.rs b/crates/ui-egui/src/chrome.rs
+index 106621eb..99e612ea 100644
+--- a/crates/ui-egui/src/chrome.rs
++++ b/crates/ui-egui/src/chrome.rs
+@@ -379,7 +379,9 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
+                         ui.add_space(8.0);
+                     }
+                     // Search ("Tell me").
+-                    let (r, resp) = ui.allocate_exact_size(vec2(260.0, control_h), Sense::click());
++                    // Up to 260 points, but never under the left items (Home must stay reachable on a phone); the label is clipped.
++                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().clamp(0.0, 260.0), control_h), Sense::hover());
++                    let resp = ui.interact(r, qat_button_id("app.search"), Sense::click());
+                     ui.painter().rect(r, 6.0, if resp.hovered() { t.input } else { t.ribbon }, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                     icons::paint(
+                         ui.painter(),
+@@ -392,7 +394,7 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
+                     let pfont = TypeRung::Control.regular();
+                     let ptrack = TypeRung::Control.tracking();
+                     paint_text(
+-                        ui.painter(),
++                        &ui.painter().with_clip_rect(r),
+                         pos2(r.min.x + 30.0, r.center().y - TypeRung::Control.line_height() / 2.0),
+                         Align2::LEFT_TOP,
+                         ph,
+@@ -899,6 +901,40 @@ mod tests {
+         assert_eq!(run(true), (true, 1), "a click on the Home icon calls the host once");
+     }
+ 
++    /// On a phone-width title bar the search box takes what the left items leave: Home stays visible and clickable.
++    #[test]
++    fn title_bar_home_is_not_covered_by_the_search_box_on_a_narrow_bar() {
++        for width in [360.0, 412.0, 540.0] {
++            let went = std::rc::Rc::new(std::cell::Cell::new(0));
++            let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
++            let count = went.clone();
++            a.host_home = Some(Box::new(move || count.set(count.get() + 1)));
++            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 300.0)).build_ui_state(
++                |ui, app: &mut WordApp| {
++                    let ctx = ui.ctx().clone();
++                    app.logic(&ctx);
++                    if app.fonts_frames < 2 {
++                        app.fonts_frames += 1;
++                        return;
++                    }
++                    title_bar(app, ui);
++                },
++                a,
++            );
++            h.run_steps(4);
++            let home = h.ctx.read_response(qat_button_id("app.home")).unwrap().rect;
++            let search = h.ctx.read_response(qat_button_id("app.search")).unwrap().rect;
++            assert!(!home.intersects(search), "{width}: Home {home:?} under the search box {search:?}");
++            let at = home.center();
++            h.event(egui::Event::PointerMoved(at));
++            for pressed in [true, false] {
++                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
++            }
++            h.run_steps(2);
++            assert_eq!(went.get(), 1, "{width}: a click on Home reaches the host");
++        }
++    }
++
+     /// #1945: Hide Quick Access Toolbar, the last item of the toolbar's menu, takes the toolbar's
+     /// buttons and its … button out of the title bar, which keeps its title; the command brings
+     /// them back.
