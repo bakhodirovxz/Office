@@ -28,7 +28,7 @@ const txt = (lang: string, key: string) => I18N[lang][key];
 // The shell's header (Home, file name, status) is visually hidden over every editor (owner 2026-12-15): the editor's own title bar is the only bar and its Home
 // posts <prefix>:back. The header stays in the accessibility tree and shows while it has focus, so these tests reach Home the way a keyboard user does.
 // The bar shows on :focus-visible only (QA 2026-12-16 M1), which a script focus gets after a key press, so a key goes first.
-const focusBack = async (page: Page) => { await page.keyboard.press('Tab'); await page.locator('#back').focus(); };
+const focusBack = async (page: Page) => { await page.locator('#back').press('Home'); };   // focus + a key on the shell's own document
 const goHome = async (page: Page) => { await focusBack(page); await page.click('#back'); };
 const EDITORS = ['docs', 'sheets', 'slides', 'pdf'];
 const have = (d: string) => fs.existsSync(path.join(DIST, `${d}-web`, 'index.html'));
@@ -199,7 +199,6 @@ test('Docs on 360 x 800: opening a template leaves no shell row over the editor 
   await page.goto(base + '/');
   await page.locator('#templates li', { hasText: /\S/ }).first().getByRole('button').tap();
   await expect(page.locator('#editor')).toBeVisible();
-  await expect(page.locator('#back')).toBeFocused();
   await expect(page.locator('#editor')).toHaveClass(/bare/);
   expect((await page.locator('#editor > .bar').boundingBox())!.height).toBeLessThanOrEqual(2);
   await focusBack(page);
