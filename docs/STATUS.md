@@ -2632,6 +2632,16 @@ installer stays the path for replacing a running ONLYOFFICE container.
   window's end (the editor's re-send removed). Full spec file 4 runs (2 without, 2 with `DOCS_CLI`, 300 s cut each): **8 of 8 every run**,
   C14 0 words missing. Default Docs wasm byte-identical to `phase-9` (SHA-256 `90d48e18...`, 9,979,728 B); co-edit build 10,292,076 B of
   10,346,784. `coedit` job (docs-coedit-web 13/13, fuzz 200: 0 diverged, 0 lost), docserver tests, `queue`, `i18n`, `notices` ok.
+- **WP9 (protected documents and plugins under co-editing) done 2026-12-16 on branch `p9-protect` (from `phase-9` e1b1df7d, not merged),
+  `docs/phase9/wp9.md`:** the protected-document rule (first editor holds the edit, later joiners view-only with the `co.protected` notice,
+  refused by the server) was already built in WP4/WP6; WP9 adds its browser spec. Plugins: remote groups are held while a plugin
+  invocation is open (`docs_plugins::bridge::locked()`, bounded by the plugin's own round deadline), so the text-map apply is not stale
+  (F17); and a leak found by the new native test is fixed: the bridge's temporary input lock was captured as a `docSet settings` step and
+  would have made every replica read-only (`docs-coedit` `set_local_view`). No patch, no upstream change. Playwright (real signed
+  uz-translit in the Worker, Alice runs it while Bob types 50 digits): same canonical hash on both replicas, digits once each, saved file
+  Cyrillic. `coedit-docs.spec.ts` 10 specs; the 8 earlier green (C14 live 134 groups, 36 of 36 words). docs-coedit-web 14/14, docs-coedit
+  tests green, fuzz 300 sessions 0 diverged. Co-edit build 10,311,587 B brotli of 10,346,784; default Docs not rebuilt (links none of the
+  changed crates).
 - **Plan:** `docs/phase9/PLAN.md`. Prior recommendation: server-ordered steps with rebase (the document server sequences steps captured by
   diffing the model around each command), CRDT (yrs) as the spike's competitor under a fixed decision rule (§4.5). Docs scope 55.5
   stream-days likely (41-84.5); Sheets +8, Slides +7 (O2). Owner decisions P9-O1..O11.

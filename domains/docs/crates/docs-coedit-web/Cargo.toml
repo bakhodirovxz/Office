@@ -16,6 +16,8 @@ workspace = true
 
 [dependencies]
 docs-coedit = { path = "../docs-coedit" }
+# WP9: `bridge::locked()` (a plugin invocation is open: remote groups wait); already in every Docs build through docs-office
+docs-plugins = { path = "../docs-plugins" }
 wordcraft-doc = { path = "../../../../upstream/wordcraft/crates/doc", features = ["coedit"] }
 wordcraft-engine = { path = "../../../../upstream/wordcraft/crates/engine", features = ["coedit"] }
 wordcraft-ui-egui = { path = "../../../../upstream/wordcraft/crates/ui-egui" }

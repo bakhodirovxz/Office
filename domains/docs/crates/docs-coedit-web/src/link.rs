@@ -53,6 +53,9 @@ pub struct Link {
     seen: u64,
     /// Since when remote groups wait for an IME composition to end.
     hold_since: Option<f64>,
+    /// A plugin invocation is open (`docs_plugins::bridge::locked()`, set by the bridge each frame): remote groups wait for it, so
+    /// its text-map apply is not refused as stale (F17). Not capped here: the bridge ends an invocation at its own deadline.
+    pub plugin: bool,
     /// Carets that came before the sender's groups they count: (c, anchor, focus, when).
     waiting: BTreeMap<u64, (u64, Pos, Pos, f64)>,
     /// The newest cseq of each member's groups applied here.
@@ -145,7 +148,8 @@ impl Link {
         } else {
             None
         };
-        if !hold || self.hold_since.is_some_and(|t| now - t >= HOLD_MAX_MS) {
+        let plugin = self.plugin && !self.queue.iter().all(|t| quiet(t, self.slot));
+        if !plugin && (!hold || self.hold_since.is_some_and(|t| now - t >= HOLD_MAX_MS)) {
             self.hold_since = None;
             self.apply_queue(s, now);
         }
@@ -641,5 +645,76 @@ mod tests {
         assert!(!l.may_send);
         assert_eq!(l.sent_groups, 0);
         assert!(l.out.is_empty(), "{:?}", l.out);
+    }
+    /// WP9 (PLAN 10.4): a plugin invocation is open (the editor is locked, the page works): remote groups wait, the bridge's input
+    /// lock never reaches the room, and the plugin's own steps go out as the user's and are rebased over the remote ones.
+    #[test]
+    fn a_plugin_invocation_holds_remote_groups_and_its_lock_stays_out_of_the_room() {
+        use docs_plugins::bridge::{self, Answer, Out, Registration};
+        const JSON: &str = r#"{"id":"test-plugin","version":"1.0.0","api":1,"apps":["docs"],"publisher":"Test",
+            "name":{"en":"Test plugin"},"permissions":{"document":"write"},"command":[{"id":"go","label":{"en":"Go"},"reads":["textmap"]}]}"#;
+        docs_plugins::clear();
+        bridge::reset();
+        bridge::set_plugins(
+            vec![Registration {
+                manifest: serde_json::from_str(JSON).unwrap(),
+                settings: None,
+                enabled: true,
+            }],
+            None,
+        );
+        room::set_local_view(Some(bridge::without_lock));
+        let mut m = M::new("abc", 1);
+        docs_plugins::register(&mut m.s, "en");
+        let go = m.s.run("plugin.test-plugin.go", &json!({})).unwrap();
+        let call = go["pending"].clone();
+        assert!(bridge::tick(&mut m.s));
+        assert!(matches!(bridge::take_out().remove(0), Out::Call { .. }));
+        m.l.plugin = bridge::locked();
+        assert!(m.l.plugin);
+        // the remote group arrives while the page works
+        let rec = r#"{"t":"remote","records":[{"seq":1,"client":2,"cseq":1,"base":0,"user":"u","name":"n","ts":0,"steps":{"v":1,"steps":[{"textIns":{"s":"body","p":[0],"off":0,"text":"X","runs":[{"len":1,"props":{}}]}}]}}]}"#;
+        m.l.queue.push(rec.to_string());
+        m.l.pump(&mut m.s, false, 10.0);
+        assert_eq!(m.text(), "abc", "the remote group waits for the invocation");
+        assert!(
+            m.l.out
+                .iter()
+                .all(|o| !o.contains("rotection") && !o.contains("settings")),
+            "the input lock is not a step: {:?}",
+            m.l.out
+        );
+        // the answer: one insert at the end, as the user's own command
+        bridge::answer(
+            &mut m.s,
+            Answer {
+                call,
+                plugin: None,
+                actions: json!([{"type": "run", "id": "text.insert", "params": {"text": "Z"}}]),
+                blobs: vec![],
+                reads: serde_json::Value::Null,
+                more: false,
+                abort: false,
+                event: false,
+            },
+        );
+        assert!(!bridge::locked());
+        m.l.plugin = bridge::locked();
+        m.l.pump(&mut m.s, false, 20.0);
+        assert!(
+            m.text().contains('X') && m.text().contains('Z'),
+            "{}",
+            m.text()
+        );
+        assert_eq!(m.s.doc.settings.protection, None);
+        assert_eq!(
+            m.l.sent_groups, 1,
+            "the plugin's change is one group of the user's"
+        );
+        assert!(
+            m.l.out.iter().all(|o| !o.contains("rotection")),
+            "{:?}",
+            m.l.out
+        );
     }
 }
