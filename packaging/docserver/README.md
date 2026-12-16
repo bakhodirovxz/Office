@@ -131,7 +131,7 @@ ONLYOFFICE's names first (same meaning), then ours (`DOCSERVER_*`). The containe
 | `DOCSERVER_COEDIT_MAX_STEP_KB`, `DOCSERVER_COEDIT_MAX_MSGS_PER_S` | `256`, `50` | The largest group of edit steps one message may carry, and how many messages one person may send per second; over either, the message is refused. |
 | `DOCSERVER_COEDIT_MAX_LOG_MB` | `64` | The edit log of one document since its last saved snapshot (a snapshot moves the older part to an archive file); one editor may use a quarter of it. At the limit new edits are refused until a snapshot is saved. |
 | `DOCSERVER_COEDIT_GRACE_S` | `10` | After the last editor leaves, the server waits this long (a page reload comes back within it) before the final save and callback status 2. |
-| `DOCSERVER_COEDIT_FSYNC_MS` | `50` | The edit log is flushed to disk every this many milliseconds (or 64 edits); an edit is acknowledged only after that. |
+| `DOCSERVER_COEDIT_FSYNC_MS` | `10` | The edit log is flushed to disk every this many milliseconds (or 64 edits); an edit is acknowledged only after that. The data directory must be on an SSD (a hard disk is not supported). |
 | `DOCSERVER_COEDIT_CLI` | `/app/diff/docs-cli` if present | The engine tool that builds the final file from the log when the last editor's browser died. Without it the newest saved copy is used and the loss is written to the audit log. |
 | `DOCSERVER_ALLOW_OPAQUE_ORIGIN` | `0` | Only for a mobile WebView with an opaque (`null`) page origin; see dropin.md D3b. |
 | `DOCSERVER_SECRETS_DIR` | `/run/secrets` | Where `server-secret` and `audit-key` (and optionally `converter-secret`) are read from. Without them `server-secret` is generated once into `/data/secrets` (a warning), the audit log is not keyed, and the converter's secret is new on every start (nothing outside uses it). |
@@ -170,24 +170,26 @@ wire format is in `docs/phase9/server-protocol.md`.
 Measured on one node with the server on 4 threads, release build, the step log on an SSD, editors typing one change a second each, in
 rooms of two. Plan for **60 % of the knee**; the knee is where the 95th percentile of the wait for an edit's acknowledgement passes 200 ms.
 
-| | default (`DOCSERVER_COEDIT_FSYNC_MS=50`) | `DOCSERVER_COEDIT_FSYNC_MS=10` |
+| | default (`DOCSERVER_COEDIT_FSYNC_MS=10`) | `DOCSERVER_COEDIT_FSYNC_MS=50` (the default before 2026-12-16) |
 |---|---|---|
-| people typing at once in one document | 3-4 (p95 130 ms with 2, 285 ms with 5) | 20 and more (p95 33 ms) |
-| open documents on the node (2 typists each) | knee at 200-300, plan for about 120 (240 editors) | knee at 300-400, plan for about 200 (400 editors) |
-| edits per second the node orders | knee about 340/s | knee about 510/s |
-| p95 acknowledgement below the knee | 124 ms | 32 ms |
+| people typing at once in one document | 20 and more (p95 33 ms) | 3-4 (p95 130 ms with 2, 285 ms with 5) |
+| open documents on the node (2 typists each) | knee at 300-400, plan for about 200 (400 editors) | knee at 200-300, plan for about 120 (240 editors) |
+| edits per second the node orders | knee about 510/s | knee about 340/s |
+| p95 acknowledgement below the knee | 32 ms | 124 ms |
 
 - **Memory:** about 9 MB + 0.2 MB for each connected editor + 0.04 MB for each open document (plus the document itself): 100 documents with 5
   editors each use about 105 MB. Memory did not grow over a 2-hour run.
 - **CPU is not the limit:** the server used 20-30 % of one core at the knee. The limit is edits that collide in one document and wait for the
-  next log sync; a smaller `DOCSERVER_COEDIT_FSYNC_MS` shortens that wait. Keep it at 5-10 only when the data directory is on an SSD.
-- **Disk:** the data directory must be on an SSD. On a busy hard disk (fsync about 130 ms) five people typing in one document gave a 1 s p95
+  next log sync; a smaller `DOCSERVER_COEDIT_FSYNC_MS` shortens that wait (the edit is still acknowledged only after the sync).
+- **Disk:** the data directory must be on an SSD; a hard disk is not supported. On a busy hard disk (fsync about 130 ms) five people typing in one document gave a 1 s p95
   and 25 documents did not work. Log growth is about 230 bytes per edit on disk plus a snapshot every 2,000 edits, about 80 MB an hour at
   100 edits a second.
 - **Restarts:** a crash or restart of the server (killed 4 times in a 2-hour run at 100 edits a second) lost no edit: every editor reconnected
   by itself and its confirmed edits matched the server's log exactly; the wait for an edit during the 40 s after a restart peaks at about 4 s.
-- **Many documents closing at once** (everybody leaves together): only two final files are built at a time from the log; the others
-  get the last snapshot (stale, audited as `coedit.final_stale`). The log stays on disk.
+- **Many documents closing at once** (everybody leaves together): two final files are built from the log at a time and the others wait
+  their turn (each up to 2 minutes; 50 documents closing together all got their full file). A file that still cannot be built is never
+  replaced by an older copy: no status 2 is sent, the session stays open with the room's log, the server tries again at the session's
+  next idle close (`DOCSERVER_CLOSE_IDLE_MINUTES`, also after a restart) and audits `coedit.final_deferred`.
 
 ## Connecting your application
 

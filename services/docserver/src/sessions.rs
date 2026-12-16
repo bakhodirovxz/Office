@@ -600,6 +600,14 @@ impl Docserver {
 
     /// `POST .../ping`: the editor page is still there (the idle close counts from the last activity).
     pub fn touch(&self, sid: &str, now: u64) -> Result<(), SessErr> {
+        // a touch within the last half minute is enough for the idle close (`close_idle_s` is at least a minute): no second write
+        // under the sessions' one lock (the editor's ping and the live channel each touch once a minute, WP11 4.2)
+        if self
+            .load_session(sid)
+            .is_some_and(|r| r.closed.is_none() && r.last_activity + 30 > now)
+        {
+            return Ok(());
+        }
         let _g = lock();
         let mut rec = self.open_session(sid)?;
         rec.last_activity = now;

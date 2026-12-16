@@ -1,0 +1,31 @@
+== final-before 16:47:02 host_cpu=[21,19,54] emulator_procs=2 args: --rooms 50 --users 2 --rate 1 --secs 60 --warm 20 --fsync-ms 10
+7	<C: SSD data dir>
+final-before: audit final_copy 20 headless, 30 stale_snapshot (run stopped in the tool's 60 s-per-bad-room final check; steady ack p95 31-33 ms, out_of_order 21)
+== final-after 16:58:40 host_cpu=[23,25,25] emulator_procs=2 args: --rooms 50 --users 2 --rate 1 --secs 60 --warm 20 --fsync-ms 10
+7	<C: SSD data dir>
+== k400-A-before 17:00:28 host_cpu=[15,12,12] emulator_procs=2 args: --rooms 400 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+50	<C: SSD data dir>
+== k400-B-newclient-oldserver 17:05:01 host_cpu=[23,7,4] emulator_procs=2 args: --rooms 400 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final --server-exe E:/office-target/p9-cap/coedit_load-before.exe
+51	<C: SSD data dir>
+== k400-C-after 17:07:35 host_cpu=[7,60,8] emulator_procs=2 args: --rooms 400 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+51	<C: SSD data dir>
+== k400-D-after-backoff 17:10:08 host_cpu=[8,4,16] emulator_procs=2 args: --rooms 400 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final --backoff
+51	<C: SSD data dir>
+== diag-C 17:14:23 host_cpu=[14,22,22] emulator_procs=2 args: --rooms 400 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+51	<C: SSD data dir>
+== diag2-C1 17:18:52 host_cpu=[84,76,37] emulator_procs=2 args: --rooms 400 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+51	<C: SSD data dir>
+== diag2-C2 17:21:30 host_cpu=[62,34,42] emulator_procs=2 args: --rooms 400 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+51	<C: SSD data dir>
+== diag3-400 17:25:41 host_cpu=[82,74,80] emulator_procs=2 args: --rooms 400 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+51	<C: SSD data dir>
+== diag3-600 17:28:23 host_cpu=[54,59,50] emulator_procs=2 args: --rooms 600 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+78	<C: SSD data dir>
+== before-600 17:31:16 host_cpu=[60,74,62] emulator_procs=2 args: --rooms 600 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+69	<C: SSD data dir>
+== diag3-800 17:36:06 host_cpu=[45,42,32] emulator_procs=2 args: --rooms 800 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+82	<C: SSD data dir>
+== diag4-600 17:41:03 host_cpu=[73,96,96] emulator_procs=2 args: --rooms 600 --users 2 --rate 1 --secs 60 --warm 60 --fsync-ms 10 --no-final
+72	<C: SSD data dir>
+== diag4-600-warm180 17:44:47 host_cpu=[88,84,42] emulator_procs=2 args: --rooms 600 --users 2 --rate 1 --secs 60 --warm 180 --fsync-ms 10 --no-final
+109	<C: SSD data dir>

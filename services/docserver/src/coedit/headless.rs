@@ -38,19 +38,9 @@ impl HeadlessApply for CliApply {
         out_model: bool,
     ) -> Result<Vec<u8>, String> {
         use std::process::{Command, Stdio};
-        // at most two at a time: each is a whole engine process holding the document in memory
-        static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        struct Slot;
-        impl Drop for Slot {
-            fn drop(&mut self) {
-                RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        if RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2 {
-            RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-            return Err("the engine tool is busy".into());
-        }
-        let _slot = Slot;
+        // a burst of closes (50 rooms at once) waits its turn instead of falling back to a stale copy (WP11 4.3); the wait is bounded
+        // by the run's own deadline, every holder ends within it
+        let _slot = engine_slot(std::time::Duration::from_secs(self.timeout_s))?;
         let mut tag = [0u8; 8];
         getrandom::getrandom(&mut tag).map_err(|e| e.to_string())?;
         let dir = self
@@ -114,5 +104,77 @@ impl HeadlessApply for CliApply {
         let r = run();
         let _ = std::fs::remove_dir_all(&dir);
         r
+    }
+}
+
+/// Engine processes allowed at once: each is a whole engine holding the document in memory.
+const MAX_RUNNING: usize = 2;
+static RUNNING: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// One of the [`MAX_RUNNING`] engine slots, freed on drop.
+pub(crate) struct Slot;
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        RUNNING.1.notify_one();
+    }
+}
+
+/// Waits up to `wait` for an engine slot; Err when none came free in time.
+pub(crate) fn engine_slot(wait: std::time::Duration) -> Result<Slot, String> {
+    let end = std::time::Instant::now() + wait;
+    let mut n = RUNNING.0.lock().unwrap_or_else(|e| e.into_inner());
+    while *n >= MAX_RUNNING {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err("the engine tool is busy".into());
+        }
+        n = RUNNING
+            .1
+            .wait_timeout(n, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    *n += 1;
+    Ok(Slot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
+
+    /// WP11 4.3: twelve final copies at once (rooms closing together) all get a slot in turn, never more than two run at once.
+    #[test]
+    fn a_burst_waits_for_a_slot_instead_of_being_refused() {
+        static NOW: AtomicUsize = AtomicUsize::new(0);
+        static PEAK: AtomicUsize = AtomicUsize::new(0);
+        let hs: Vec<_> = (0..12)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let s = engine_slot(Duration::from_secs(30))?;
+                    PEAK.fetch_max(NOW.fetch_add(1, SeqCst) + 1, SeqCst);
+                    std::thread::sleep(Duration::from_millis(30));
+                    NOW.fetch_sub(1, SeqCst);
+                    drop(s);
+                    Ok::<_, String>(())
+                })
+            })
+            .collect();
+        let refused = hs
+            .into_iter()
+            .map(|h| h.join())
+            .filter(|r| !matches!(r, Ok(Ok(()))))
+            .count();
+        assert_eq!((refused, PEAK.load(SeqCst) <= MAX_RUNNING), (0, true));
+        // and the wait is bounded: with both slots held, a third is refused after its wait
+        let (_a, _b) = (
+            engine_slot(Duration::ZERO).unwrap(),
+            engine_slot(Duration::ZERO).unwrap(),
+        );
+        assert!(engine_slot(Duration::from_millis(20)).is_err());
     }
 }

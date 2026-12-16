@@ -53,7 +53,7 @@ impl Default for CoeditCfg {
                 max_step_bytes: 256 << 10,
                 max_msgs_per_s: 50,
                 max_log_bytes: 64 << 20,
-                fsync_ms: 50,
+                fsync_ms: 10,
                 fsync_batch: 64,
             },
         }
@@ -541,7 +541,27 @@ impl Docserver {
             self.coedit_quiet_close(sid, now);
             return CloseOut::quiet();
         };
-        let (bytes, how) = self.coedit_final_bytes(sid, room, copy, head, snap);
+        let (bytes, how) = self.coedit_final_bytes(sid, room, copy.clone(), head, snap);
+        if how == "deferred" {
+            // no file at the head (the engine tool failed or stayed busy): no status 2 with a stale file. The session stays open and
+            // the room keeps its log, so the idle close tries again after `close_idle_s` (also after a restart); a copy it sent is kept
+            room.unfinish(sid, self.load_session(sid).is_some_and(|r| r.perms.edit));
+            if let Some((b, seq)) = &copy {
+                let _ = self.put_autosave(sid, b, *seq, now);
+            }
+            self.update_session(sid, |r| r.last_activity = now);
+            self.audit(
+                "coedit.final_deferred",
+                json!({"session": crate::audit::sid_ref(sid), "room": room.id, "head": head, "snapshot": snap}),
+            );
+            eprintln!(
+                "docserver: coedit: the final copy could not be made at the head; tried again at the idle close"
+            );
+            return CloseOut {
+                deferred: true,
+                ..CloseOut::quiet()
+            };
+        }
         let r = self.close_with_as(sid, bytes.as_deref(), now, how == "headless");
         let mut status = r.as_ref().ok().map(|c| c.status);
         if head > snap && status == Some(4) {
@@ -577,7 +597,8 @@ impl Docserver {
     /// the snapshot with the log applied (the server's own file, preferred to any client's); else the newest of the candidates by the
     /// seq they hold: the closing editor's copy, the newest save of any editor of the room, the closing session's recovery copy and the
     /// snapshot when it is a file (said so in the audit log when it is behind the head). `(None, "recovery_copy")`: the close promotes
-    /// the recovery copy itself.
+    /// the recovery copy itself. With the engine tool no candidate behind the head is used: `(None, "deferred")`, the caller keeps the
+    /// room and tries again later (WP11 4.3).
     fn coedit_final_bytes(
         &self,
         sid: &str,
@@ -638,8 +659,18 @@ impl Docserver {
         if !model {
             offer((snap, 0, base, "stale_snapshot"));
         }
-        let Some((s, _, bytes, how)) = best else {
-            return (None, "stale_snapshot");
+        let Some((s, _, bytes, how)) =
+            best.filter(|b| b.0 >= head || self.coedit.headless().is_none())
+        else {
+            // with the engine tool a file at the head can still be made later: nothing behind it is sent (WP11 4.3)
+            return (
+                None,
+                if self.coedit.headless().is_some() {
+                    "deferred"
+                } else {
+                    "stale_snapshot"
+                },
+            );
         };
         if s < head {
             self.audit(

@@ -1492,6 +1492,22 @@ async fn a_close_with_the_final_copy_keeps_it_and_leaves_out_a_bad_one() {
 
 /// An edit session whose page vanished without a close (the host removed the frame) ends `close_idle_s` after its last activity, like
 /// a close from the page. A ping keeps it open; a view session is never touched.
+/// WP11 4.2: a touch (a ping, the live channel's minute) within half a minute of the last one is not written again under the sessions'
+/// lock; a later one is, and a closed session is still not found.
+#[tokio::test]
+async fn a_touch_within_half_a_minute_is_not_written_again() {
+    let e = env("touch", |_| {}).await;
+    let (sid, tok) = e.open().await;
+    e.get_doc(&sid, &tok).await;
+    let t = e.ds.load_session(&sid).unwrap().last_activity;
+    e.ds.touch(&sid, t + 29).unwrap();
+    assert_eq!(e.ds.load_session(&sid).unwrap().last_activity, t);
+    e.ds.touch(&sid, t + 30).unwrap();
+    assert_eq!(e.ds.load_session(&sid).unwrap().last_activity, t + 30);
+    e.ds.close_session(&sid, t + 31).unwrap();
+    assert!(e.ds.touch(&sid, t + 32).is_err());
+}
+
 #[tokio::test]
 async fn an_edit_session_without_its_page_is_closed_when_idle() {
     let e = env("idle", |_| {}).await;

@@ -59,6 +59,26 @@ impl Docserver {
         }
     }
 
+    /// [`Docserver::audit_once`] from an async worker (the live channel's message path): the line is written on the blocking pool. The
+    /// log is one lock and a disk sync; a worker waiting on it stalls every connection it serves (WP11 4.2).
+    pub fn audit_once_bg(
+        self: &std::sync::Arc<Self>,
+        key: &str,
+        event: &'static str,
+        fields: Value,
+    ) {
+        if self.watch.once.hit(key).is_err() {
+            return;
+        }
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => {
+                let ds = self.clone();
+                drop(h.spawn_blocking(move || ds.audit(event, fields)));
+            }
+            Err(_) => self.audit(event, fields),
+        }
+    }
+
     /// A refused request, counted against the client. `Err(secs)` when the client is over its limit (the caller answers 429 instead
     /// of 401). Under the limit each refusal is an `auth.fail` line; over it only the first of a minute is written, as `limit.hit`, so a
     /// flood cannot fill the log or make every request wait for a disk sync.
