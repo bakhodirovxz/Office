@@ -220,3 +220,90 @@ fn find_and_redact_fits_a_phone() {
     let card = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("dialog").with("card"))).expect("the dialog is shown");
     assert!(card.left() >= 0.0 && card.right() <= 360.0, "dialog card {card:?} is wider than the 360-point window");
 }
+
+fn window(w: f32, hgt: f32) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(w, hgt)).build_eframe(move |_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("phone.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+        app
+    });
+    h.run_steps(6);
+    h
+}
+
+fn dialog_card(h: &Harness<'_, PdfCraftApp>) -> egui::Rect {
+    h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("dialog").with("card"))).expect("the dialog is shown")
+}
+
+/// Shows a taller dialog first (the shared dialog area kept its size), then Find text and redact.
+fn redact_search_after_a_taller_dialog(h: &mut Harness<'_, PdfCraftApp>) {
+    h.state_mut().run_command("redact.properties");
+    h.run_steps(6);
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+    h.state_mut().run_command("redact.search");
+    h.run_steps(6);
+}
+
+fn assert_redact_search_fits(h: &Harness<'_, PdfCraftApp>, screen: egui::Rect) {
+    let card = dialog_card(h);
+    assert!(screen.contains_rect(card), "dialog card {card:?} is not inside the window {screen:?}");
+    let rect = |label: &str| h.query_all_by_label_contains(label).next().unwrap_or_else(|| panic!("no {label}")).rect();
+    let title = rect("Find text and redact");
+    assert!(screen.contains_rect(title) && card.contains_rect(title), "title {title:?} is off screen (card {card:?})");
+    let field = h
+        .query_all_by_role(egui::accesskit::Role::TextInput)
+        .map(|n| n.rect())
+        .filter(|r| card.contains(r.center()))
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the search field");
+    assert!(screen.contains_rect(field), "search field {field:?} is off screen");
+    let (note, cancel) = (rect("Text in images"), rect("Cancel"));
+    if screen.contains_rect(cancel) {
+        assert!(cancel.top() - note.bottom() < 60.0, "a gap of {} points above the buttons", cancel.top() - note.bottom());
+    }
+}
+
+// office overlay (pdfcraft/0143): QA 2026-12-17 R9 follow-up, Find text and redact was taller than a phone's window (the shared dialog
+// area kept a taller dialog's size and the buttons were centred in the rest): the card stays inside the window, its top in view.
+#[test]
+fn find_and_redact_stays_inside_a_phone_window_with_its_top_in_view() {
+    for height in [640.0, 770.0] {
+        let mut h = window(360.0, height);
+        redact_search_after_a_taller_dialog(&mut h);
+        assert_redact_search_fits(&h, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, height)));
+    }
+}
+
+// office overlay (pdfcraft/0143): the dialog opens while the soft keyboard is up (a short window) and the window grows as it hides.
+#[test]
+fn find_and_redact_fits_when_the_keyboard_hides() {
+    let mut h = window(360.0, 360.0);
+    redact_search_after_a_taller_dialog(&mut h);
+    assert_redact_search_fits(&h, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 360.0)));
+    let mut y: f32 = 360.0;
+    while y < 770.0 {
+        y = (y + 30.0).min(770.0);
+        h.set_size(egui::vec2(360.0, y));
+        h.step();
+    }
+    h.run_steps(4);
+    assert_redact_search_fits(&h, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 770.0)));
+}
+
+// office overlay (pdfcraft/0143): on the desktop Find text and redact keeps its size (measured before 0143), also after a taller dialog.
+#[test]
+fn find_and_redact_keeps_its_desktop_size() {
+    for after_a_taller_one in [false, true] {
+        let mut h = window(1280.0, 800.0);
+        if after_a_taller_one {
+            redact_search_after_a_taller_dialog(&mut h);
+        } else {
+            h.state_mut().run_command("redact.search");
+            h.run_steps(6);
+        }
+        let card = dialog_card(&h);
+        assert!((card.width() - 560.0).abs() < 1.0 && (card.height() - 505.9).abs() < 2.0, "card {card:?}");
+    }
+}
