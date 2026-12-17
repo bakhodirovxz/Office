@@ -31,6 +31,23 @@ impl Xf {
     }
 }
 
+/// The English placeholder prompts of `PhType::prompt`; each is a catalog key.
+const PROMPTS: [&str; 8] = [
+    "Click to add title",
+    "Click to add subtitle",
+    "Click to add text",
+    "Click icon to add chart",
+    "Click icon to add table",
+    "Click icon to add SmartArt graphic",
+    "Click icon to add media",
+    "Click icon to add picture",
+];
+
+/// The renderer's hook (`set_prompt_translator`): an empty placeholder's prompt in the interface language.
+pub fn translate_prompt(en: &str) -> String {
+    PROMPTS.iter().find(|p| **p == en).map_or(en, |p| crate::i18n::t(p)).to_string()
+}
+
 fn mods(ui: &Ui) -> Mods {
     ui.input(|i| Mods { shift: i.modifiers.shift, alt: i.modifiers.alt, cmd: i.modifiers.command || i.modifiers.ctrl })
 }

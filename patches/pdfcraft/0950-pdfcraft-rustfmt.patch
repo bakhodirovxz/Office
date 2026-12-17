@@ -10,6 +10,22 @@ Last patch of the queue: regenerate it on every sync and after a new patch leave
  crates/ui-egui/tests/ui.rs   | 5 ++++-
  2 files changed, 6 insertions(+), 2 deletions(-)
 
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index 94becef..e0062dd 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -2004,7 +2004,10 @@ impl DocView {
+                 for p in &info.pages {
+                     let (w, h) = self.display_size(p);
+                     let size = vec2(w * s, h * s);
+-                    rects.push(Rect::from_min_size(pos2((self.side_left() + (content_w - self.side_left() - self.side() - size.x) / 2.0).max(self.side_left()), y), size));
++                    rects.push(Rect::from_min_size(
++                        pos2((self.side_left() + (content_w - self.side_left() - self.side() - size.x) / 2.0).max(self.side_left()), y),
++                        size,
++                    ));
+                     y += size.y + GAP;
+                 }
+             }
 diff --git a/crates/ui-egui/src/panels.rs b/crates/ui-egui/src/panels.rs
 index c4d0bd57..c8ac80ee 100644
 --- a/crates/ui-egui/src/panels.rs

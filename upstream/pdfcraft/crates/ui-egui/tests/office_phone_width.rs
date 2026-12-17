@@ -142,3 +142,168 @@ fn a_found_line_is_shown_below_the_find_bar_on_a_phone() {
     let y = v.glyph_screen_pos(0, 0).expect("the match is on screen").y;
     assert!(y - top >= 70.0, "the match is {} px below the top of the document area", y - top);
 }
+
+/// A finger tap as a phone's WebView delivers it: the touch's start and end arrive in one frame.
+fn tap_button(h: &mut Harness<'_, PdfCraftApp>, label: &str) {
+    let pos = h
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("no button {label}"))
+        .rect()
+        .center();
+    let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.input_mut().events.extend([egui::Event::PointerMoved(pos), press(true), press(false), egui::Event::PointerGone]);
+    h.run_steps(3);
+}
+
+fn run_in_palette(h: &mut Harness<'_, PdfCraftApp>, query: &str) {
+    h.event(egui::Event::Text(query.into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+}
+
+// office overlay (pdfcraft/0142): QA 2026-12-17, a tap (press and release in one frame) on the toolbar's search icon opened the
+// palette only once: the press counted as a click outside the rectangle the palette had when it was last open.
+#[test]
+fn the_search_icon_opens_the_palette_again_after_it_was_closed() {
+    let mut h = phone();
+    tap_button(&mut h, "Find tools and commands");
+    assert!(h.state().palette_open, "the first tap opens the palette");
+    run_in_palette(&mut h, "Find");
+    assert!(!h.state().palette_open, "running a command closes the palette");
+    tap_button(&mut h, "Close (Esc)");
+    let app = h.state();
+    assert!(app.views[app.active.unwrap()].find.is_none(), "the find bar's X closes it");
+    tap_button(&mut h, "Find tools and commands");
+    assert!(h.state().palette_open, "the icon opens the palette after a command ran from it");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().palette_open, "Escape closes the palette");
+    tap_button(&mut h, "Find tools and commands");
+    assert!(h.state().palette_open, "the icon opens the palette after Escape closed it");
+}
+
+// office overlay (pdfcraft/0142): QA 2026-12-17, Find run from the palette leaves the keyboard in the find bar's field. On the web a
+// frame without a focused text field (no IME output) blurs eframe's text agent, which hides a phone's soft keyboard.
+#[test]
+fn find_run_from_the_palette_focuses_the_find_field() {
+    let mut h = phone();
+    tap_button(&mut h, "Find tools and commands");
+    h.event(egui::Event::Text("Find".into()));
+    h.run_steps(2);
+    assert!(h.output().platform_output.ime.is_some(), "the palette field edits text");
+    let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    h.input_mut().events.push(key(true));
+    h.step();
+    assert!(h.output().platform_output.ime.is_some(), "the frame that ran Find kept a text field focused");
+    h.input_mut().events.push(key(false));
+    for frame in 0..3 {
+        h.step();
+        assert!(h.output().platform_output.ime.is_some(), "frame {frame} after Find has no focused text field");
+    }
+    let app = h.state();
+    assert!(app.views[app.active.unwrap()].find.is_some(), "Find opened the find bar");
+    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::new("find-input"))), "focus is on {:?}", h.ctx.memory(|m| m.focused()));
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.views[app.active.unwrap()].find.as_ref().map(|f| f.query.as_str()), Some("abc"), "typed text reaches the find field");
+}
+
+// office overlay (pdfcraft/0142): QA 2026-12-17, Find text and redact on a phone: the dialog card stays inside the window.
+#[test]
+fn find_and_redact_fits_a_phone() {
+    let mut h = phone();
+    h.state_mut().run_command("redact.search");
+    h.run_steps(4);
+    let card = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("dialog").with("card"))).expect("the dialog is shown");
+    assert!(card.left() >= 0.0 && card.right() <= 360.0, "dialog card {card:?} is wider than the 360-point window");
+}
+
+fn window(w: f32, hgt: f32) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(w, hgt)).build_eframe(move |_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("phone.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+        app
+    });
+    h.run_steps(6);
+    h
+}
+
+fn dialog_card(h: &Harness<'_, PdfCraftApp>) -> egui::Rect {
+    h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("dialog").with("card"))).expect("the dialog is shown")
+}
+
+/// Shows a taller dialog first (the shared dialog area kept its size), then Find text and redact.
+fn redact_search_after_a_taller_dialog(h: &mut Harness<'_, PdfCraftApp>) {
+    h.state_mut().run_command("redact.properties");
+    h.run_steps(6);
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+    h.state_mut().run_command("redact.search");
+    h.run_steps(6);
+}
+
+fn assert_redact_search_fits(h: &Harness<'_, PdfCraftApp>, screen: egui::Rect) {
+    let card = dialog_card(h);
+    assert!(screen.contains_rect(card), "dialog card {card:?} is not inside the window {screen:?}");
+    let rect = |label: &str| h.query_all_by_label_contains(label).next().unwrap_or_else(|| panic!("no {label}")).rect();
+    let title = rect("Find text and redact");
+    assert!(screen.contains_rect(title) && card.contains_rect(title), "title {title:?} is off screen (card {card:?})");
+    let field = h
+        .query_all_by_role(egui::accesskit::Role::TextInput)
+        .map(|n| n.rect())
+        .filter(|r| card.contains(r.center()))
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the search field");
+    assert!(screen.contains_rect(field), "search field {field:?} is off screen");
+    let (note, cancel) = (rect("Text in images"), rect("Cancel"));
+    if screen.contains_rect(cancel) {
+        assert!(cancel.top() - note.bottom() < 60.0, "a gap of {} points above the buttons", cancel.top() - note.bottom());
+    }
+}
+
+// office overlay (pdfcraft/0143): QA 2026-12-17 R9 follow-up, Find text and redact was taller than a phone's window (the shared dialog
+// area kept a taller dialog's size and the buttons were centred in the rest): the card stays inside the window, its top in view.
+#[test]
+fn find_and_redact_stays_inside_a_phone_window_with_its_top_in_view() {
+    for height in [640.0, 770.0] {
+        let mut h = window(360.0, height);
+        redact_search_after_a_taller_dialog(&mut h);
+        assert_redact_search_fits(&h, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, height)));
+    }
+}
+
+// office overlay (pdfcraft/0143): the dialog opens while the soft keyboard is up (a short window) and the window grows as it hides.
+#[test]
+fn find_and_redact_fits_when_the_keyboard_hides() {
+    let mut h = window(360.0, 360.0);
+    redact_search_after_a_taller_dialog(&mut h);
+    assert_redact_search_fits(&h, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 360.0)));
+    let mut y: f32 = 360.0;
+    while y < 770.0 {
+        y = (y + 30.0).min(770.0);
+        h.set_size(egui::vec2(360.0, y));
+        h.step();
+    }
+    h.run_steps(4);
+    assert_redact_search_fits(&h, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 770.0)));
+}
+
+// office overlay (pdfcraft/0143): on the desktop Find text and redact keeps its size (measured before 0143), also after a taller dialog.
+#[test]
+fn find_and_redact_keeps_its_desktop_size() {
+    for after_a_taller_one in [false, true] {
+        let mut h = window(1280.0, 800.0);
+        if after_a_taller_one {
+            redact_search_after_a_taller_dialog(&mut h);
+        } else {
+            h.state_mut().run_command("redact.search");
+            h.run_steps(6);
+        }
+        let card = dialog_card(&h);
+        assert!((card.width() - 560.0).abs() < 1.0 && (card.height() - 505.9).abs() < 2.0, "card {card:?}");
+    }
+}

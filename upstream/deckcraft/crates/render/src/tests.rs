@@ -442,6 +442,25 @@ fn placeholder_prompts_only_in_edit_view() {
 }
 
 #[test]
+fn a_layouts_custom_prompt_stays_as_the_file_says() {
+    let mut p = Presentation::default();
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let ph = p.slides[0].shapes.iter().find(|s| s.ph.is_some()).unwrap().clone();
+    let kind = ph.ph_type().unwrap();
+    assert_eq!(prompt_body(&ctx, &ph, kind).text(), kind.prompt());
+    let (lp, _) = resolve::parents(&ctx, &ph);
+    let id = lp.unwrap().id;
+    for l in &mut Arc::make_mut(&mut p.masters[0]).layouts {
+        for s in l.shapes.iter_mut().filter(|s| s.id == id) {
+            s.ph.as_mut().unwrap().has_custom_prompt = true;
+            s.text = Some(TextBody::from_text("Our own prompt"));
+        }
+    }
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    assert_eq!(prompt_body(&ctx, &ph, kind).text(), "Our own prompt");
+}
+
+#[test]
 fn png_encodes() {
     let p = Presentation::default();
     let img = render_slide(&p, 0, &RenderOpts { scale: 0.1, ..Default::default() });

@@ -360,3 +360,23 @@ fn a_narrow_window_skips_presenter_view() {
         assert_eq!(h.query_all_by_label("End Show").count() > 0, presenter, "{width}: presenter view shown = {presenter}");
     }
 }
+
+#[test]
+fn placeholder_prompts_follow_the_interface_language() {
+    use crate::i18n::{Lang, set_current, tr};
+    use deckcraft_model::PhType;
+    deckcraft_render::set_prompt_translator(crate::canvas::translate_prompt);
+    let kinds = [PhType::Title, PhType::SubTitle, PhType::Body, PhType::Chart, PhType::Table, PhType::Diagram, PhType::Media, PhType::Picture];
+    for kind in kinds {
+        let en = kind.prompt();
+        set_current(Lang::EN);
+        assert_eq!(deckcraft_render::prompt_text(kind), en);
+        for lang in ["uz-latn", "uz-cyrl", "ru"].into_iter().filter_map(Lang::from_tag).filter(|l| *l != Lang::EN) {
+            set_current(lang);
+            let shown = deckcraft_render::prompt_text(kind);
+            assert_eq!(shown, tr(lang, en), "{kind:?} in {}", lang.code());
+            assert_ne!(shown, en, "{kind:?} has no {} translation", lang.code());
+        }
+    }
+    set_current(Lang::EN);
+}
