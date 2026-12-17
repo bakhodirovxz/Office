@@ -717,7 +717,7 @@ job_docserver() {
     pw_step playwright-bridge-docs playwright.bridge-docs.config.ts DOCS_DIST="$dist/docs-web" || rc=1
     # PLAN phase 9 WP6/WP7: two and three tabs co-editing through a real room (the co-edit build, DOCSERVER_COEDIT on; plain http)
     if [ -f "$dist/docs-web-coedit/index.html" ]; then
-      pw_step playwright-coedit-docs playwright.coedit-docs.config.ts DS_BIN="$SVC_T/debug/hoshiya-serve$EXE" DIST="$dist" ${COEDIT_LONG:+COEDIT_LONG=$COEDIT_LONG} || rc=1
+      pw_step playwright-coedit-docs playwright.coedit-docs.config.ts DS_BIN="$SVC_T/debug/hoshiya-serve$EXE" DIST="$dist" ${COEDIT_LONG:+COEDIT_LONG=$COEDIT_LONG} ${DOCS_CLI:+DOCS_CLI=$DOCS_CLI} || rc=1
     else note "no $dist/docs-web-coedit (run: scripts/build.sh docs web-coedit --release): the co-editing specs did not run"; rc=1; fi
     # R6 (docs/phase5/r6.md): the Sheets, Slides and PDF bridges the server's xlsx/pptx/pdf edit sessions use
     for x in sheets slides pdf; do
