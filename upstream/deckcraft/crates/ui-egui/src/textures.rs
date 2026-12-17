@@ -287,7 +287,8 @@ impl Textures {
             master: master.as_ref().map(|m| Arc::as_ptr(m) as usize).unwrap_or(0),
             size,
             edit,
-            extra: extra ^ grayscale as u64 ^ anim_key(anim),
+            // The language is in the key: the placeholder prompts are drawn in it.
+            extra: extra ^ grayscale as u64 ^ anim_key(anim) ^ crate::i18n::current().code().bytes().fold(0, |h, b| h * 31 + u64::from(b)),
             want,
             editing_text,
         };
