@@ -80,13 +80,15 @@ fn dialogs(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let mut close = false;
     let mut next = dialog;
     let modal = widgets::show_modal(ctx, "dialog", |ui| {
-        ui.set_width(match dialog {
+        let width = match dialog {
             Dialog::Properties(_) => 640.0,
             Dialog::Print => 820.0,
             Dialog::FieldProps | Dialog::BulkFieldProps => 600.0,
             Dialog::About => 780.0,
             _ => 520.0,
-        });
+        };
+        // office overlay (pdfcraft/0142): never wider than the window (a phone), with room for the card's padding.
+        ui.set_width(f32::min(width, ui.ctx().content_rect().width() - 72.0));
         match dialog {
             Dialog::WordCount => {
                 close = crate::word_count_ui::body(ui, app);

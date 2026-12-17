@@ -577,6 +577,7 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 impl SlideApp {
     pub fn new(session: Session, mut services: Services) -> Self {
         let audio_out = services.audio_out.take();
+        deckcraft_render::set_prompt_translator(canvas::translate_prompt);
         SlideApp {
             table_pen: serde_json::json!({"width": 1.0}),
             host_home: None,

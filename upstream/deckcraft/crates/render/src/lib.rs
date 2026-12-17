@@ -2003,6 +2003,23 @@ fn arrowheads(ctx: &mut RenderContext, rctx: &Ctx, line: &Line, ph: Option<Rgba>
     }
 }
 
+static PROMPT_TRANSLATOR: std::sync::OnceLock<fn(&str) -> String> = std::sync::OnceLock::new();
+
+/// Set once by the UI: maps an English placeholder prompt to the interface language. Without it the prompts stay English. It runs on
+/// the drawing thread, so a thread-local language works; prompts are drawn in the editor view only and are never saved.
+pub fn set_prompt_translator(f: fn(&str) -> String) {
+    let _ = PROMPT_TRANSLATOR.set(f);
+}
+
+/// The prompt of an empty placeholder of this kind, in the interface language.
+pub fn prompt_text(kind: PhType) -> String {
+    let en = kind.prompt();
+    match PROMPT_TRANSLATOR.get() {
+        Some(f) if !en.is_empty() => f(en),
+        _ => en.to_string(),
+    }
+}
+
 /// The prompt shown in an empty placeholder, formatted like its content would be.
 fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType) -> TextBody {
     // Layout/master prompt text when the layout supplies a custom one.
@@ -2014,11 +2031,11 @@ fn prompt_body(rctx: &Ctx, s: &Shape, kind: PhType) -> TextBody {
     if matches!(rctx.owner, resolve::Owner::Layout | resolve::Owner::Master) {
         return TextBody::default();
     }
-    let txt = kind.prompt();
+    let txt = prompt_text(kind);
     if txt.is_empty() || kind.is_footer_kind() {
         return TextBody::default();
     }
-    let mut t = TextBody::from_text(txt);
+    let mut t = TextBody::from_text(&txt);
     if matches!(kind, PhType::Picture | PhType::Chart | PhType::Table | PhType::Media | PhType::Diagram | PhType::ClipArt) {
         t.body.anchor = Some(deckcraft_model::text::Anchor::Bottom);
         if let Some(p) = t.paragraphs.first_mut() {
