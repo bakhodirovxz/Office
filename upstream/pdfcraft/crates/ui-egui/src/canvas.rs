@@ -4358,6 +4358,16 @@ fn find_bar(view: &mut DocView, pages: usize, area: Rect, ui: &mut egui::Ui, t: 
                         if find.focus {
                             r.request_focus();
                             find.focus = false;
+                            // office overlay (pdfcraft/0142): the field takes focus after it was drawn, so this frame reports no IME, and on
+                            // the web a frame without one blurs the text agent and hides a phone's soft keyboard (Find run from the palette).
+                            let cursor = Rect::from_min_size(r.rect.left_top(), vec2(1.0, r.rect.height()));
+                            let ime = egui::output::IMEOutput {
+                                purpose: egui::IMEPurpose::Normal,
+                                rect: r.rect,
+                                cursor_rect: cursor,
+                                should_interrupt_composition: false,
+                            };
+                            ui.output_mut(|o| _ = o.ime.get_or_insert(ime));
                         }
                         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             step = Some(!ui.input(|i| i.modifiers.shift));

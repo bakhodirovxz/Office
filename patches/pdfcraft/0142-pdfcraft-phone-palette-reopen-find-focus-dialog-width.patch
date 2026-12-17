@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Thu, 17 Dec 2026 18:00:00 +0500
+Subject: [PATCH] pdfcraft: on a phone the search icon opens the palette again, Find from the palette keeps the keyboard, dialogs fit the width
+
+QA 2026-12-17 (emulator, Pixel 8 AVD, 360 CSS px wide, touch):
+- The toolbar's search icon opened the command palette once per session. A finger tap delivers its press and release in one frame;
+  palette.rs kept the rectangle of the last open palette, so the press that opened it again counted as a click outside it and closed
+  it in the same frame. The rectangle is forgotten while the palette is closed. Desktop with a mouse (press and release in separate
+  frames) never showed it; a one-frame click on the desktop search box would have.
+- Find run from the palette left the find field without the keyboard: Enter made the palette field give up focus and the find field
+  takes focus only after it is drawn, so two frames reported no IME, and on the web a frame without one blurs eframe's text agent
+  (the soft keyboard hides). The palette field keeps focus on Enter (`return_key(None)`, the palette reads Enter itself) and the find
+  bar reports its field's IME in the frame it takes focus.
+- Find text and redact (and every dialog of the shared dialog shell) was 520 points wide in a 360-point window, its left 100 points
+  off screen. The shell's width is at most the window less 72 points; the redact search body follows it.
+- tests/office_phone_width.rs: three tests.
+---
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index 22f6b662..94becef2 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -4358,6 +4358,16 @@ fn find_bar(view: &mut DocView, pages: usize, area: Rect, ui: &mut egui::Ui, t:
+                         if find.focus {
+                             r.request_focus();
+                             find.focus = false;
++                            // office overlay (pdfcraft/0142): the field takes focus after it was drawn, so this frame reports no IME, and on
++                            // the web a frame without one blurs the text agent and hides a phone's soft keyboard (Find run from the palette).
++                            let cursor = Rect::from_min_size(r.rect.left_top(), vec2(1.0, r.rect.height()));
++                            let ime = egui::output::IMEOutput {
++                                purpose: egui::IMEPurpose::Normal,
++                                rect: r.rect,
++                                cursor_rect: cursor,
++                                should_interrupt_composition: false,
++                            };
++                            ui.output_mut(|o| _ = o.ime.get_or_insert(ime));
+                         }
+                         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                             step = Some(!ui.input(|i| i.modifiers.shift));
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index a9ce383f..549261e2 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -80,13 +80,15 @@ fn dialogs(app: &mut PdfCraftApp, ctx: &egui::Context) {
+     let mut close = false;
+     let mut next = dialog;
+     let modal = widgets::show_modal(ctx, "dialog", |ui| {
+-        ui.set_width(match dialog {
++        let width = match dialog {
+             Dialog::Properties(_) => 640.0,
+             Dialog::Print => 820.0,
+             Dialog::FieldProps | Dialog::BulkFieldProps => 600.0,
+             Dialog::About => 780.0,
+             _ => 520.0,
+-        });
++        };
++        // office overlay (pdfcraft/0142): never wider than the window (a phone), with room for the card's padding.
++        ui.set_width(f32::min(width, ui.ctx().content_rect().width() - 72.0));
+         match dialog {
+             Dialog::WordCount => {
+                 close = crate::word_count_ui::body(ui, app);
+diff --git a/crates/ui-egui/src/palette.rs b/crates/ui-egui/src/palette.rs
+index a5aa4bd5..cc7e8db2 100644
+--- a/crates/ui-egui/src/palette.rs
++++ b/crates/ui-egui/src/palette.rs
+@@ -42,6 +42,9 @@ fn score(hay: &str, needle: &str) -> Option<usize> {
+ pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
+     let palette_rect_id = egui::Id::new("palette_rect");
+     if !app.palette_open {
++        // office overlay (pdfcraft/0142): forget the last rectangle, or the tap that opens the palette again (its press and release in
++        // one frame on a phone) counts as a click outside it and closes it at once.
++        ctx.data_mut(|data| data.remove::<Rect>(palette_rect_id));
+         return;
+     }
+     let t = Tokens::get(ctx);
+@@ -158,7 +161,10 @@ pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
+                             .hint_text(tl!("Search tools and commands…"))
+                             .frame(egui::Frame::NONE)
+                             .font(theme::regular(15.0))
+-                            .desired_width(f32::INFINITY),
++                            .desired_width(f32::INFINITY)
++                            // office overlay (pdfcraft/0142): Enter keeps the field focused, so the frame that runs a command (Find)
++                            // still edits text and a phone's soft keyboard is not hidden on its way to the find bar.
++                            .return_key(None),
+                     );
+                     // Enter runs the selected hit while the field is focused or relinquishing focus.
+                     if (r.has_focus() || r.lost_focus())
+diff --git a/crates/ui-egui/src/redact_ui.rs b/crates/ui-egui/src/redact_ui.rs
+index 412fc959..5b108133 100644
+--- a/crates/ui-egui/src/redact_ui.rs
++++ b/crates/ui-egui/src/redact_ui.rs
+@@ -379,7 +379,8 @@ pub(crate) fn pages_body(ui: &mut egui::Ui, d: &mut PagesDraft, pages: usize, _t
+ 
+ /// Find text and redact. Returns (search, cancel, import a word list).
+ pub(crate) fn search_body(ui: &mut egui::Ui, d: &mut SearchDraft, t: &Tokens) -> (bool, bool, bool) {
+-    ui.set_width(420.0);
++    // office overlay (pdfcraft/0142): within the dialog's width on a phone.
++    ui.set_width(420.0_f32.min(ui.available_width()));
+     ui.label(egui::RichText::new(tl!("Find text and redact")).font(crate::theme::semibold(18.0)));
+     ui.add_space(8.0);
+     widgets::radio_value(ui, &mut d.mode, SearchMode::Phrase, tl!("Single word or phrase"));
+diff --git a/crates/ui-egui/tests/office_phone_width.rs b/crates/ui-egui/tests/office_phone_width.rs
+index bc616aa1..4cc00270 100644
+--- a/crates/ui-egui/tests/office_phone_width.rs
++++ b/crates/ui-egui/tests/office_phone_width.rs
+@@ -142,3 +142,81 @@ fn a_found_line_is_shown_below_the_find_bar_on_a_phone() {
+     let y = v.glyph_screen_pos(0, 0).expect("the match is on screen").y;
+     assert!(y - top >= 70.0, "the match is {} px below the top of the document area", y - top);
+ }
++
++/// A finger tap as a phone's WebView delivers it: the touch's start and end arrive in one frame.
++fn tap_button(h: &mut Harness<'_, PdfCraftApp>, label: &str) {
++    let pos = h
++        .query_all_by_role(egui::accesskit::Role::Button)
++        .find(|n| n.accesskit_node().label().as_deref() == Some(label))
++        .unwrap_or_else(|| panic!("no button {label}"))
++        .rect()
++        .center();
++    let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
++    h.input_mut().events.extend([egui::Event::PointerMoved(pos), press(true), press(false), egui::Event::PointerGone]);
++    h.run_steps(3);
++}
++
++fn run_in_palette(h: &mut Harness<'_, PdfCraftApp>, query: &str) {
++    h.event(egui::Event::Text(query.into()));
++    h.run_steps(2);
++    h.key_press(egui::Key::Enter);
++    h.run_steps(4);
++}
++
++// office overlay (pdfcraft/0142): QA 2026-12-17, a tap (press and release in one frame) on the toolbar's search icon opened the
++// palette only once: the press counted as a click outside the rectangle the palette had when it was last open.
++#[test]
++fn the_search_icon_opens_the_palette_again_after_it_was_closed() {
++    let mut h = phone();
++    tap_button(&mut h, "Find tools and commands");
++    assert!(h.state().palette_open, "the first tap opens the palette");
++    run_in_palette(&mut h, "Find");
++    assert!(!h.state().palette_open, "running a command closes the palette");
++    tap_button(&mut h, "Close (Esc)");
++    let app = h.state();
++    assert!(app.views[app.active.unwrap()].find.is_none(), "the find bar's X closes it");
++    tap_button(&mut h, "Find tools and commands");
++    assert!(h.state().palette_open, "the icon opens the palette after a command ran from it");
++    h.key_press(egui::Key::Escape);
++    h.run_steps(3);
++    assert!(!h.state().palette_open, "Escape closes the palette");
++    tap_button(&mut h, "Find tools and commands");
++    assert!(h.state().palette_open, "the icon opens the palette after Escape closed it");
++}
++
++// office overlay (pdfcraft/0142): QA 2026-12-17, Find run from the palette leaves the keyboard in the find bar's field. On the web a
++// frame without a focused text field (no IME output) blurs eframe's text agent, which hides a phone's soft keyboard.
++#[test]
++fn find_run_from_the_palette_focuses_the_find_field() {
++    let mut h = phone();
++    tap_button(&mut h, "Find tools and commands");
++    h.event(egui::Event::Text("Find".into()));
++    h.run_steps(2);
++    assert!(h.output().platform_output.ime.is_some(), "the palette field edits text");
++    let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
++    h.input_mut().events.push(key(true));
++    h.step();
++    assert!(h.output().platform_output.ime.is_some(), "the frame that ran Find kept a text field focused");
++    h.input_mut().events.push(key(false));
++    for frame in 0..3 {
++        h.step();
++        assert!(h.output().platform_output.ime.is_some(), "frame {frame} after Find has no focused text field");
++    }
++    let app = h.state();
++    assert!(app.views[app.active.unwrap()].find.is_some(), "Find opened the find bar");
++    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::new("find-input"))), "focus is on {:?}", h.ctx.memory(|m| m.focused()));
++    h.event(egui::Event::Text("abc".into()));
++    h.run_steps(3);
++    let app = h.state();
++    assert_eq!(app.views[app.active.unwrap()].find.as_ref().map(|f| f.query.as_str()), Some("abc"), "typed text reaches the find field");
++}
++
++// office overlay (pdfcraft/0142): QA 2026-12-17, Find text and redact on a phone: the dialog card stays inside the window.
++#[test]
++fn find_and_redact_fits_a_phone() {
++    let mut h = phone();
++    h.state_mut().run_command("redact.search");
++    h.run_steps(4);
++    let card = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("dialog").with("card"))).expect("the dialog is shown");
++    assert!(card.left() >= 0.0 && card.right() <= 360.0, "dialog card {card:?} is wider than the 360-point window");
++}
