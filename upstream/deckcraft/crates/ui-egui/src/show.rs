@@ -1034,8 +1034,8 @@ pub fn ui(app: &mut SlideApp, ui: &mut Ui) {
         );
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    // Presenter view in a second window.
-    if keep && show.presenter && !show.reading {
+    // Presenter view in a second window; a narrow window (a phone, deckcraft/0195) gets the plain full-screen show, the view's rows do not fit it.
+    if keep && show.presenter && !show.reading && !crate::office_overlay::narrow(&ctx) {
         presenter_window(&ctx, &mut show, &doc, now, &mut keep);
     }
     if keep {

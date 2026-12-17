@@ -410,3 +410,19 @@ fn a_coarse_pointer_device_keeps_the_phone_layout_on_a_pointer_press_without_a_t
     assert!(touched_after(true, false, true, 0.2, false), "inside the grace");
     assert!(touched_after(false, true, false, 0.0, false), "a touch");
 }
+
+/// QA 2026-12-16 L12: Redo of the top row is dim and inert while there is nothing to redo (it was always live); Undo works with a history.
+#[test]
+fn redo_of_the_top_row_does_nothing_until_something_was_undone() {
+    let (mut s, ctx) = (session(), egui::Context::default());
+    let mut time = 1.0;
+    let _ = run_frame(&mut s, &ctx, vec![], time);
+    // 360 wide, 48 high: More | Desktop (1.4 rows) | Redo | Undo, from the right edge.
+    let (redo, undo) = (pos2(220.0, 24.0), pos2(172.0, 24.0));
+    assert!(tap_at(&mut s, &ctx, redo, &mut time).is_empty(), "nothing to redo");
+    let cmds = tap_at(&mut s, &ctx, undo, &mut time);
+    assert_eq!(cmds.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["edit.undo"]);
+    s.undo();
+    let cmds = tap_at(&mut s, &ctx, redo, &mut time);
+    assert_eq!(cmds.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["edit.redo"]);
+}

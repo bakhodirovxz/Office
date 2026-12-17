@@ -730,7 +730,7 @@ pub fn chrome(s: &mut Session, ui: &mut Ui, title: &str, c: &[Color32; color::CO
         // "Desktop" (owner 2026-11-30): the way back to the desktop UI is a labelled button on the row, not only a menu item.
         let mut buttons = vec![("More", "more", true), (SWITCH_TO_DESKTOP, "desktopLayout", true)];
         if editing {
-            buttons.extend([("Redo", "redo", enabled(s, "edit.redo")), ("Undo", "undo", enabled(s, "edit.undo"))]);
+            buttons.extend([("Redo", "redo", s.can_redo()), ("Undo", "undo", s.can_undo())]);
         }
         for (label, ic, on) in buttons {
             let w = if label == SWITCH_TO_DESKTOP { row * 1.4 } else { row };

@@ -2428,17 +2428,18 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
             ok || cancel
         }
         Dialog::Zoom { percent } => {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for p in [200.0, 100.0, 75.0] {
                     ui.radio_value(percent, p, format!("{p}%"));
                 }
             });
             // Logarithmic like the status bar slider, and wide enough to aim: the default 100 pt
             // linear slider jumped from 100% to 480% within a short drag (issue #67).
-            ui.spacing_mut().slider_width = 220.0;
+            // Narrower on a phone-width dialog, where 220 pt plus the value box overflows and the track vanishes (wordcraft/0204).
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).clamp(60.0, 220.0);
             ui.add(egui::Slider::new(percent, 10.0..=500.0).logarithmic(true).step_by(1.0).suffix("%"));
             let mut fit = None;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button(tl!("Page width")).clicked() {
                     fit = Some("pageWidth");
                 }

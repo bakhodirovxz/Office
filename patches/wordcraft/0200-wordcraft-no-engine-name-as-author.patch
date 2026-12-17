@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Wed, 16 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: the placeholder author is never the engine's name; PDF creator and producer follow the brand
+
+Upstream's placeholder user name "WordCraft User" reached comments.xml (w:author), docProps/core.xml (lastModifiedBy) and the comment cards in the web build, which has no account name (QA 2026-12-16 M7). office_overlay::replace_placeholder_author now falls back to the translated, neutral "Author" (an existing catalog row) when there is no account name; a name set in Options still wins, and the web has no host-supplied user name to preserve. PDF export's Creator and Producer take the brand name (OFFICE_PRODUCT_NAME) like the docx Application already does. Unit test placeholder_author_never_survives_into_a_file.
+---
+diff --git a/crates/pdf/src/lib.rs b/crates/pdf/src/lib.rs
+index 7e853242..dd5ae477 100644
+--- a/crates/pdf/src/lib.rs
++++ b/crates/pdf/src/lib.rs
+@@ -399,7 +399,11 @@ fn clamp_side(v: f32) -> f32 {
+ 
+ fn metadata(doc: &Document, opts: &PdfOptions) -> Metadata {
+     let c = &doc.core;
+-    let mut m = Metadata { creator: "WordCraft".into(), producer: "WordCraft".into(), ..Default::default() };
++    let mut m = Metadata {
++        creator: option_env!("OFFICE_PRODUCT_NAME").unwrap_or("WordCraft").into(),
++        producer: option_env!("OFFICE_PRODUCT_NAME").unwrap_or("WordCraft").into(),
++        ..Default::default()
++    };
+     let title = opts.title.clone().unwrap_or_else(|| c.title.clone());
+     if !title.trim().is_empty() {
+         m.title = Some(title);
+diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
+index 089e7686..ecb83ff2 100644
+--- a/crates/ui-egui/src/office_overlay.rs
++++ b/crates/ui-egui/src/office_overlay.rs
+@@ -388,20 +388,30 @@ pub fn paint_icon(p: &egui::Painter, r: egui::Rect, name: &str, c: egui::Color32
+ /// Upstream's placeholder user name (`Session::new`).
+ pub const PLACEHOLDER_AUTHOR: &str = "WordCraft User";
+ 
+-/// office overlay (wordcraft/0137, WP23 finding): upstream's placeholder user name is not shown or written into files: the
+-/// system account's name replaces it until Options sets one, as Word takes the Windows user's. Not in tests; on the web there is
+-/// no account name, so the placeholder stays there.
++/// office overlay (wordcraft/0137, 0200): upstream's placeholder user name is never shown or written into files (comment author,
++/// `lastModifiedBy`): the system account's name replaces it until Options sets one, as Word takes the Windows user's; with no account
++/// name (the web, the APK) it becomes the neutral, translated "Author". Not in tests, which keep the placeholder.
+ pub fn replace_placeholder_author(author: &mut String) {
+-    #[cfg(not(any(target_arch = "wasm32", test)))]
+-    if author == PLACEHOLDER_AUTHOR
+-        && let Some(name) = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
++    #[cfg(not(test))]
+     {
+-        *author = name;
++        #[cfg(not(target_arch = "wasm32"))]
++        let os = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok();
++        #[cfg(target_arch = "wasm32")]
++        let os: Option<String> = None;
++        if let Some(n) = replaced_author(author, os.as_deref()) {
++            *author = n;
++        }
+     }
+-    #[cfg(any(target_arch = "wasm32", test))]
++    #[cfg(test)]
+     let _ = author;
+ }
+ 
++/// The name that replaces `author`, or `None` to keep it: only the placeholder is replaced.
++pub(crate) fn replaced_author(author: &str, os_name: Option<&str>) -> Option<String> {
++    (author == PLACEHOLDER_AUTHOR)
++        .then(|| os_name.map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| crate::tl!("Author").to_string(), str::to_string))
++}
++
+ /// The shared `lang` setting (`settings.toml`, PLAN 5.1) as this app's language code (`en`, `ru`, `uz-latn`, `uz-cyrl`), read once.
+ /// `None` for `auto`, with no file, in the web build and in tests: the app keeps its own detection there. `uz-Latn-2026` has no
+ /// catalog in the apps yet (STATUS, deferred) and shows the `uz-latn` one.
+@@ -467,3 +477,18 @@ pub fn autosave_bytes(app: &crate::WordApp, name: &str) -> Result<Vec<u8>, Strin
+     let options = wordcraft_engine::cmd::file::export_options(&app.session, &serde_json::json!({}));
+     wordcraft_engine::io::save_bytes_with(name, &app.session.doc, password, &options)
+ }
++
++#[cfg(test)]
++mod author_tests {
++    use super::*;
++
++    #[test]
++    fn placeholder_author_never_survives_into_a_file() {
++        assert_eq!(replaced_author(PLACEHOLDER_AUTHOR, Some("ada")).as_deref(), Some("ada"));
++        let neutral = replaced_author(PLACEHOLDER_AUTHOR, None).unwrap();
++        assert_eq!(neutral, crate::tl!("Author"));
++        assert!(!neutral.contains("WordCraft"));
++        assert_eq!(replaced_author(PLACEHOLDER_AUTHOR, Some("  ")).as_deref(), Some(neutral.as_str()));
++        assert_eq!(replaced_author("Ada Lovelace", None), None, "a name the user set is kept");
++    }
++}

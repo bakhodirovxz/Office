@@ -1,0 +1,19 @@
+From: office <office@localhost>
+Date: Thu, 17 Dec 2026 12:00:00 +0500
+Subject: [PATCH] pdfcraft: the OCR model search looks in the source tree only in debug builds
+
+QA 2026-12-16 L14: env!("CARGO_MANIFEST_DIR") put the build machine's repo path into the release wasm and binaries; --remap-path-prefix does not reach env! values. Packaged builds find the models beside the executable or through PDFCRAFT_MODELS.
+---
+diff --git a/crates/ocr/src/lib.rs b/crates/ocr/src/lib.rs
+index affa4ab1..c6a453ad 100644
+--- a/crates/ocr/src/lib.rs
++++ b/crates/ocr/src/lib.rs
+@@ -69,6 +69,8 @@ impl Models {
+         if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+             dirs.extend(Self::dirs_beside_exe(&exe));
+         }
++        // office overlay (pdfcraft/0140): the source tree only in debug builds; a release binary must not carry the build machine's path.
++        #[cfg(debug_assertions)]
+         dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models"));
+         dirs
+     }
