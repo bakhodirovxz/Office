@@ -16,6 +16,8 @@ pub struct SessionClaims {
     pub sid: String,
     pub sub: String,
     pub prov: String,
+    /// when the token ends (a live socket opened or renewed with it lives no longer, WP12 security review S3)
+    pub exp: u64,
 }
 
 pub struct FileClaims {
@@ -60,6 +62,7 @@ impl Docserver {
             sid: s("sid")?,
             sub: s("sub")?,
             prov: s("prov")?,
+            exp: p.get("exp")?.as_u64()?,
         })
     }
 

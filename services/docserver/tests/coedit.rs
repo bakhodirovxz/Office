@@ -974,6 +974,26 @@ async fn coedit_off_refuses_the_channel_and_a_wrong_token_never_joins() {
     assert_eq!(a.user, "a");
 }
 
+/// WP12 security review S3: a live socket ends with the token it was opened (or renewed) with, not 15 minutes after the hello (a
+/// token with seconds left, a stolen one for instance, kept a socket for a quarter of an hour).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_socket_ends_when_its_token_does() {
+    let w = world("tokexp", "", package("v1", None)).await;
+    let a = w.open("a", true).await;
+    let rec = w.ds.load_session(&a.sid).unwrap();
+    let minted = convert_api::jwt::now() - docserver::tokens::SESSION_TTL_S + 8;
+    let old = U {
+        sid: a.sid.clone(),
+        tok: w.ds.mint_session_token(&rec, minted),
+        user: s("a"),
+    };
+    let mut ws = w.connect(&old, 0).await;
+    ws.next("welcome").await;
+    let t = std::time::Instant::now();
+    assert_eq!(ws.next("expired").await["reason"], "token");
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reload_within_the_grace_does_not_end_the_room() {
     let w = world("grace", "coedit_grace_s = 3", package("v1", None)).await;

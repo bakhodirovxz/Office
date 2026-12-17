@@ -24,7 +24,8 @@ The server stores and relays `steps`, the engine layer's payload (`steps.md`, st
 passes). The session token is **not** in the URL: the first text frame is
 `{"t":"hello","token":"<session token>","seq":N}` (10 s allowed). Text frames, one JSON object each, at most
 `coedit_max_step_kb` + 4 KiB. The token lasts 15 min: send `{"t":"renew","token":"<renewed token>"}` before it ends or the server sends
-`{"t":"expired"}` and closes. A second connection of the same session replaces the first (`{"t":"replaced"}`).
+`{"t":"expired"}` and closes. The socket lives as long as the token it was opened or last renewed with (its own `exp`, WP12 S3), and a member's queue is
+bounded in bytes too (twice `coedit_max_log_mb`, WP12 S4): a reader that falls that far behind is cut off and resyncs. A second connection of the same session replaces the first (`{"t":"replaced"}`).
 
 **Long poll** (use it after two failed upgrades; same messages, bearer header on every request):
 - `POST /ds/session/{sid}/steps` with one client message as the body. `hello` answers `{"ok":true,"client":N,"edit":bool}`; anything
@@ -105,7 +106,7 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
 
 ## Limits and refusals (config keys, `packaging/docserver/README.md`)
 
-`coedit_max_users` per room, `coedit_max_step_kb` per message, `coedit_max_msgs_per_s` per member, `coedit_max_log_mb` per room (the log since the last snapshot; one editor may use a quarter; a snapshot moves the older frames to `steps.archive` and the live log shrinks), `coedit_fsync_ms` and 64 records per
+`coedit_max_users` per room (sessions that may not edit take at most three quarters of it, WP12 S5), `coedit_max_step_kb` per message, `coedit_max_msgs_per_s` per member, `coedit_max_log_mb` per room (the log since the last snapshot; one editor may use a quarter; a snapshot moves the older frames to `steps.archive` and the live log shrinks), `coedit_fsync_ms` and 64 records per
 sync. A view session receives records and presence and sends none. A comment or review session sends what its level allows
 (`DocsPolicy`, `docs_coedit::policy`, `wp8.md`). The protection rule
 (PLAN 10.3) is by the document: `w:documentProtection` with enforcement on makes the first editor the only one who may type.

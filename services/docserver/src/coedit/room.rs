@@ -20,7 +20,7 @@ use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -72,6 +72,19 @@ pub struct Limits {
     pub fsync_batch: usize,
 }
 
+impl Limits {
+    /// The most bytes one member's queue holds (WP12 security review S4): `MAX_QUEUE` groups near the step limit (an ack carries the
+    /// stamped steps) were a gigabyte per slow reader, and a long-poll client that never moves its cursor keeps all of it. Twice the
+    /// log, so a joiner's `welcome` (at most the log since the snapshot) and what follows it always fit; past it the member is cut
+    /// off and resyncs, as at `MAX_QUEUE`.
+    pub fn queue_bytes(&self) -> usize {
+        usize::try_from(self.max_log_bytes)
+            .unwrap_or(usize::MAX / 2)
+            .saturating_mul(2)
+            .max(16 << 20)
+    }
+}
+
 /// Decides, from the session's permissions, whether a payload may be sequenced (PLAN 10.2). The server holds no engine, so it cannot read
 /// step kinds itself: the engine layer supplies this check (comment and review sessions need it); the default admits edit sessions only.
 pub trait StepPolicy: Send + Sync {
@@ -117,20 +130,25 @@ impl StepPolicy for EditOnly {
 /// that falls `MAX_QUEUE` messages behind is cut off (the queue is closed, nothing more is kept) and resyncs from its own `seq`.
 #[derive(Default)]
 pub struct Outbox {
-    q: Mutex<(u64, VecDeque<String>)>,
+    /// (the cursor of the first message kept, the messages, their bytes)
+    q: Mutex<(u64, VecDeque<String>, usize)>,
     pub notify: Notify,
     closed: AtomicBool,
+    /// the most bytes it holds (0 = no byte cap; the room sets it at the join, `Limits::queue_bytes`)
+    cap: AtomicUsize,
 }
 
 impl Outbox {
-    fn lock(&self) -> MutexGuard<'_, (u64, VecDeque<String>)> {
+    fn lock(&self) -> MutexGuard<'_, (u64, VecDeque<String>, usize)> {
         self.q.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn push(&self, m: String) {
         let mut g = self.lock();
-        if self.is_closed() || g.1.len() >= MAX_QUEUE {
+        let cap = self.cap.load(Ordering::Relaxed);
+        if self.is_closed() || g.1.len() >= MAX_QUEUE || (cap > 0 && g.2 + m.len() > cap) {
             self.closed.store(true, Ordering::SeqCst);
         } else {
+            g.2 += m.len();
             g.1.push_back(m);
         }
         drop(g);
@@ -146,8 +164,11 @@ impl Outbox {
     /// Drops what the consumer has (messages before `since`), returns the rest and the cursor to pass next time.
     pub fn take(&self, since: u64) -> (Vec<String>, u64) {
         let mut g = self.lock();
-        while g.0 < since && g.1.pop_front().is_some() {
+        while g.0 < since
+            && let Some(m) = g.1.pop_front()
+        {
             g.0 += 1;
+            g.2 -= m.len();
         }
         let next = g.0 + g.1.len() as u64;
         (g.1.iter().cloned().collect(), next)
@@ -880,7 +901,14 @@ impl Room {
         if r.seq < s.base {
             return Err("resync"); // the records it lacks went to the archive: it reloads the document
         }
-        if !s.members.contains_key(&r.sid) && s.members.len() >= self.lim.max_users {
+        // the last quarter of the places is kept for edit sessions: view, comment and review sessions (one signed config opens as many
+        // as the create limit allows) cannot fill a room and lock its editors out (WP12 security review S5)
+        let places = if r.perms.edit {
+            self.lim.max_users
+        } else {
+            self.lim.max_users - self.lim.max_users / 4
+        };
+        if !s.members.contains_key(&r.sid) && s.members.len() >= places {
             return Err("room_full");
         }
         let mut dirty = false;
@@ -921,6 +949,7 @@ impl Room {
         }
         s.order += 1;
         let synced = s.synced;
+        r.out.cap.store(self.lim.queue_bytes(), Ordering::Relaxed);
         let m = Member {
             sid: r.sid.clone(),
             slot,
@@ -2786,6 +2815,39 @@ mod tests {
             o.push(i.to_string());
         }
         assert!(o.is_closed() && o.take(0).0.len() == MAX_QUEUE);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// WP12 security review S4, S5: a member's queue is bounded in bytes too (a reader that never moves its cursor kept 4096 large
+    /// messages, a gigabyte), and sessions that may not edit cannot take the last quarter of the places.
+    #[test]
+    fn a_queue_is_bounded_in_bytes_and_viewers_leave_places_for_editors() {
+        let d = dir("wp12-sec");
+        let room = make(
+            &d,
+            Limits {
+                max_users: 4,
+                ..lim()
+            },
+        );
+        let v1 = Peer::join(&room, "v1", false, 0).unwrap();
+        Peer::join(&room, "v2", false, 0).unwrap();
+        Peer::join(&room, "v3", false, 0).unwrap();
+        assert_eq!(Peer::join(&room, "v4", false, 0).err(), Some("room_full"));
+        Peer::join(&room, "e1", true, 0).unwrap();
+        assert_eq!(Peer::join(&room, "e2", true, 0).err(), Some("room_full"));
+        // the welcome is in; a reader that never takes anything is cut off at the room's byte cap, not after 4096 messages
+        let cap = lim().queue_bytes();
+        assert!(
+            cap >= 2 * (lim().max_log_bytes as usize),
+            "a welcome (at most the log) always fits"
+        );
+        let big = "x".repeat(1 << 20);
+        for _ in 0..(cap >> 20) + 1 {
+            v1.out.push(big.clone());
+        }
+        assert!(v1.out.is_closed());
+        assert!(v1.out.take(0).0.iter().map(String::len).sum::<usize>() <= cap);
         let _ = std::fs::remove_dir_all(&d);
     }
 

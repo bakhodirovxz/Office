@@ -382,10 +382,14 @@ impl Docserver {
             now,
         })?;
         let id = room.id.clone();
-        self.update_session(&rec.sid, |r| {
-            r.room = Some(id);
-            r.dirty_sent |= j.edit; // the join announced it: the editor's first-dirty call has nothing left to say
-        });
+        // a repeated hello (a long-poll client may send one per request) writes nothing: the session file is written under the
+        // sessions' one lock with a disk sync (WP12 security review S6)
+        if rec.room.as_deref() != Some(id.as_str()) || (j.edit && !rec.dirty_sent) {
+            self.update_session(&rec.sid, |r| {
+                r.room = Some(id);
+                r.dirty_sent |= j.edit; // the join announced it: the editor's first-dirty call has nothing left to say
+            });
+        }
         self.audit(
             "coedit.join",
             json!({"session": crate::audit::sid_ref(&rec.sid), "room": room.id, "edit": j.edit, "client": j.slot}),
