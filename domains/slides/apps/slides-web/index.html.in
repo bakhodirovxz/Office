@@ -36,11 +36,11 @@
 </head>
 <body>
   <canvas id="deckcraft_canvas"></canvas>
-  <div data-name="{{APP_NAME}}" id="deckcraft_loading">Loading {{APP_NAME}}&hellip;</div>
+  <div data-name-ru="{{APP_NAME_RU}}" data-name-uz-latn="{{APP_NAME_UZ_LATN}}" data-name-uz-cyrl="{{APP_NAME_UZ_CYRL}}" id="deckcraft_loading">Loading {{APP_NAME}}&hellip;</div>
   <script>
-    /* The loading line follows the page language: ?lang= (the shell's), else the browser's. English is the markup's own text. */
-    (() => { const l = (new URLSearchParams(location.search).get('lang') || navigator.language || 'en').toLowerCase(), e = document.getElementById('deckcraft_loading'), n = e.dataset.name,
-        f = l.startsWith('ru') ? 'Загрузка ' + n + '…' : l.startsWith('uz') ? (/cyrl/.test(l) ? n + ' юкланмоқда…' : n + ' yuklanmoqda…') : null;
+    /* The loading line follows the page language: ?lang= (the shell's), else the browser's. English is the markup's own text; the name is the brand's name in that language (QA R6). */
+    (() => { const l = (new URLSearchParams(location.search).get('lang') || navigator.language || 'en').toLowerCase(), e = document.getElementById('deckcraft_loading'), D = e.dataset,
+        f = l.startsWith('ru') ? 'Загрузка ' + D.nameRu + '…' : l.startsWith('uz') ? (/cyrl/.test(l) ? D.nameUzCyrl + ' юкланмоқда…' : D.nameUzLatn + ' yuklanmoqda…') : null;
       if (f) e.textContent = f; })();
   </script>
 </body>
