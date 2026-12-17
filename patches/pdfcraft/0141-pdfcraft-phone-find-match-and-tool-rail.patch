@@ -1,0 +1,9 @@
+From: office <office@localhost>
+Date: Thu, 17 Dec 2026 12:00:00 +0500
+Subject: [PATCH] pdfcraft: a phone's page clears the quick tool bar and a found line is shown below the find bar
+
+QA 2026-12-16 (R2, R3), rechecked on the emulator 2026-12-17:
+- R3: the quick-action bar covered the first letters of every line, as the phone gutter was 24 points on both sides. canvas.rs: `side_left()` is 66 points on a phone (a document area under 420 points) and every user of the gutter (corner of a destination, fit width, content width, page rects and their centring, the scroll-to-rect) uses the left and right gutters; desktop is unchanged (70 both sides).
+- R2: `flash_match` put the match 60 points below the top, under the floating find bar. On a phone it is 100 px below the top.
+- tests/office_phone_width.rs: two tests.
+---

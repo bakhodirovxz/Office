@@ -24,6 +24,8 @@ const SIDE: f32 = 70.0;
 /// office overlay (pdfcraft/0138): a document area narrower than this (a phone) keeps a slim gutter, so the page fits the width instead of 22%.
 const PHONE_VIEWPORT: f32 = 420.0;
 const PHONE_SIDE: f32 = 24.0;
+/// office overlay (pdfcraft/0141): on a phone the left gutter clears the quick-action bar (14 pt in, about 58 pt wide); the right one stays slim.
+const PHONE_LEFT: f32 = 66.0;
 const THUMB_TAG: u64 = 1 << 63;
 const TEXT_TAG: u64 = 1 << 62;
 /// A page rendered for the organize grid at the size it is drawn there.
@@ -1152,13 +1154,15 @@ impl DocView {
     }
 
     fn flash_match(&mut self, page: usize) {
+        // office overlay (pdfcraft/0141): on a phone the match lands 100 px below the top, under the floating find bar (about 60 px tall), not 60 points.
+        let lead = if self.viewport_w > 0.0 && self.viewport_w < PHONE_VIEWPORT { (100.0 / (self.zoom * PT)).max(60.0) } else { 60.0 };
         let frac = self
             .find
             .as_ref()
             .and_then(|f| f.current.and_then(|c| f.matches.get(c)))
             .and_then(|(p, r)| self.texts.get(p).and_then(|t| t.glyphs.get(r.start)).map(|g| g.rect[1]))
             .zip(self.page_heights.get(page).copied())
-            .map(|(y, h)| ((y - 60.0) / h).clamp(0.0, 1.0))
+            .map(|(y, h)| ((y - lead) / h).clamp(0.0, 1.0))
             .unwrap_or(0.0);
         self.goto = Some((page, frac));
         self.current = page;
@@ -1225,7 +1229,7 @@ impl DocView {
         let point = |x: Option<f32>, y: Option<f32>| p.dest_fraction(x, y, self.rotation);
         // The window's top-left as far as pages go: its left edge is the gutter that keeps them
         // clear of the floating quick-action bar, so `left` 0 shows the page's edge beside it.
-        let corner = vec2(self.side(), 0.0);
+        let corner = vec2(self.side_left(), 0.0);
         let (fx, fy, rel) = match dest {
             DestView::Top => return,
             DestView::Xyz { left, top, zoom } => {
@@ -1949,6 +1953,11 @@ impl DocView {
         if self.viewport_w > 0.0 && self.viewport_w < PHONE_VIEWPORT { PHONE_SIDE } else { SIDE }
     }
 
+    // office overlay (pdfcraft/0141): the left gutter is wider on a phone, so the quick-action bar does not cover the text.
+    fn side_left(&self) -> f32 {
+        if self.viewport_w > 0.0 && self.viewport_w < PHONE_VIEWPORT { PHONE_LEFT } else { SIDE }
+    }
+
     fn fit_zoom(&mut self, info: &DocInfo) {
         let largest = |side: fn((f32, f32)) -> f32| info.pages.iter().map(|p| side(self.display_size(p))).fold(1.0, f32::max);
         let max_w = largest(|s| s.0);
@@ -1960,7 +1969,7 @@ impl DocView {
         } else {
             (max_w, largest(|s| s.1))
         };
-        let avail_w = (self.viewport_w - 2.0 * self.side()).max(100.0);
+        let avail_w = (self.viewport_w - self.side_left() - self.side()).max(100.0);
         let per_row = if self.layout == PageLayout::TwoUp { 2.0 } else { 1.0 };
         match self.fit {
             Fit::Width => self.zoom = (avail_w - GAP * (per_row - 1.0)) / (w * PT * per_row),
@@ -1982,7 +1991,7 @@ impl DocView {
         let shown = info.pages.iter().enumerate().filter(|&(i, _)| single.is_none_or(|c| c == i));
         let max_w = shown.map(|(_, p)| self.display_size(p).0).fold(0.0, f32::max);
         let per_row = if self.layout == PageLayout::TwoUp { 2.0 } else { 1.0 };
-        (max_w * self.zoom * PT * per_row + 2.0 * self.side()).max(avail_w)
+        (max_w * self.zoom * PT * per_row + self.side_left() + self.side()).max(avail_w)
     }
 
     /// Page rects in content coordinates (origin at the scroll content's top-left).
@@ -1995,7 +2004,7 @@ impl DocView {
                 for p in &info.pages {
                     let (w, h) = self.display_size(p);
                     let size = vec2(w * s, h * s);
-                    rects.push(Rect::from_min_size(pos2(((content_w - size.x) / 2.0).max(self.side()), y), size));
+                    rects.push(Rect::from_min_size(pos2((self.side_left() + (content_w - self.side_left() - self.side() - size.x) / 2.0).max(self.side_left()), y), size));
                     y += size.y + GAP;
                 }
             }
@@ -2011,9 +2020,9 @@ impl DocView {
                     let row_w: f32 = sizes.iter().map(|v| v.x).sum::<f32>() + GAP * (sizes.len() as f32 - 1.0);
                     let row_h = sizes.iter().map(|v| v.y).fold(0.0, f32::max);
                     let mut x = if self.cover && ri == 0 {
-                        (content_w / 2.0 + GAP / 2.0).max(self.side())
+                        (content_w / 2.0 + GAP / 2.0).max(self.side_left())
                     } else {
-                        ((content_w - row_w) / 2.0).max(self.side())
+                        (self.side_left() + (content_w - self.side_left() - self.side() - row_w) / 2.0).max(self.side_left())
                     };
                     for size in sizes {
                         rects.push(Rect::from_min_size(pos2(x, y + (row_h - size.y) / 2.0), size));
@@ -2723,7 +2732,7 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
         // The page counts with its side gutters, which keep its edge clear of the floating
         // quick-action bar as the layout does.
         let (x, w) = (view.last_scroll.x, avail.width());
-        let (left, right) = (r.left() - view.side(), r.right() + view.side());
+        let (left, right) = (r.left() - view.side_left(), r.right() + view.side());
         let target = if right - left <= w { if left >= x && right <= x + w { x } else { r.center().x - w / 2.0 } } else { x.clamp(left, right - w) };
         if (target - x).abs() > 0.5 {
             scroll = scroll.horizontal_scroll_offset(target.clamp(0.0, (content_w - w).max(0.0)));
