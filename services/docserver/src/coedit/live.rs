@@ -98,7 +98,8 @@ fn on_message(
             if c.sid != sid {
                 return Err("unauthorized");
             }
-            *exp = (now() + SESSION_TTL_S).min(ds.load_session(sid).map_or(0, |r| r.expires));
+            // the socket lives as long as the token it was renewed with, not 15 min from now (WP12 security review S3)
+            *exp = c.exp.min(ds.load_session(sid).map_or(0, |r| r.expires));
             room.renew(sid, *exp);
             Ok(())
         }
@@ -186,12 +187,17 @@ async fn ws_conn(
         _ => return say(&mut sock, "error", "bad_message").await,
     };
     let (d, s, tok) = (ds.clone(), sid.clone(), h.token.unwrap_or_default());
-    let rec = match blk(move || authorize_token(&d, &tok, &s, false, "live", &cl)).await {
+    let authed = blk(move || {
+        let r = authorize_token(&d, &tok, &s, false, "live", &cl)?;
+        Ok::<_, ApiError>((r, d.session_claims(&tok, now()).map_or(0, |c| c.exp)))
+    });
+    let (rec, tok_exp) = match authed.await {
         Ok(Ok(r)) => r,
         _ => return say(&mut sock, "refused", "unauthorized").await,
     };
     let out = Arc::new(Outbox::default());
-    let mut exp = (now() + SESSION_TTL_S).min(rec.expires);
+    // the socket ends when the hello's token does (a token 14 minutes old opened a 15-minute socket, WP12 security review S3)
+    let mut exp = tok_exp.min(rec.expires);
     let (d, r2, o2, seq, e2) = (
         ds.clone(),
         rec.clone(),
