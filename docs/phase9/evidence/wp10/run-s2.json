@@ -1,0 +1,2396 @@
+{
+  "wp": "phase9-wp10",
+  "seed": 2,
+  "minutes": 10,
+  "started": "2026-12-17T20:15:28.169Z",
+  "machine": {
+    "cpus": 12,
+    "ramGb": 32
+  },
+  "clients": [
+    {
+      "name": "Alice",
+      "kind": "chromium",
+      "gl": "d3d11",
+      "shape": {
+        "latency": 20,
+        "jitter": 30,
+        "kbps": 20000
+      },
+      "cut": {
+        "mode": "reset",
+        "plannedAtS": 101,
+        "seconds": 60,
+        "startS": 101,
+        "endS": 161,
+        "pendingAtEnd": 159,
+        "seqBefore": 848,
+        "seqAtEnd": 848,
+        "onlineAtEnd": false,
+        "reconnectMs": 6360,
+        "quietMs": 8378
+      },
+      "slot": 1,
+      "actions": 556,
+      "ops": {
+        "reply": 9,
+        "del": 27,
+        "place": 75,
+        "type": 182,
+        "comment": 19,
+        "selDel": 29,
+        "nav": 42,
+        "table": 7,
+        "format": 65,
+        "backspace": 51,
+        "redo": 6,
+        "undo": 12,
+        "enter": 24,
+        "resolve": 8
+      },
+      "noops": {
+        "reply": 1
+      },
+      "groupsInLog": 1622,
+      "sentGroups": 1789,
+      "stats": {
+        "acks": 1622,
+        "badGroups": 0,
+        "coarse": 1,
+        "dropped": 119,
+        "failed": 0,
+        "misses": 0,
+        "notices": 2,
+        "rebases": 639,
+        "refused": 14,
+        "rejects": 153,
+        "remote": 3357
+      },
+      "seq": 4979,
+      "hash": "6b342597b8318b04",
+      "textChars": 1720,
+      "tables": 6,
+      "comments": 70,
+      "trace": {
+        "kinds": {
+          "ws.welcome": 2,
+          "ws.keeper": 3,
+          "ws.joined": 4,
+          "dropped": 97,
+          "ws.close": 10,
+          "ws.refused.rate": 14,
+          "retry": 14,
+          "ws.snapshot": 2,
+          "ws.left": 2,
+          "notice": 2
+        },
+        "first": [
+          {
+            "s": -346,
+            "ws": "welcome",
+            "data": "{\"t\":\"welcome\",\"protocol\":1,\"room\":\"cf816c1369e9dec584369622cdb8c436\",\"client\":1"
+          },
+          {
+            "s": -346,
+            "ws": "keeper",
+            "data": "{\"t\":\"keeper\",\"client\":1}"
+          },
+          {
+            "s": -344,
+            "ws": "joined",
+            "data": "{\"t\":\"joined\",\"peer\":{\"client\":2,\"user\":\"u1\",\"name\":\"Bob\",\"edit\":true,\"presence\""
+          },
+          {
+            "s": -3,
+            "ws": "joined",
+            "data": "{\"t\":\"joined\",\"peer\":{\"client\":3,\"user\":\"u2\",\"name\":\"Android\",\"edit\":true,\"prese"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "q"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "v"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "d"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "l"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "Q"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": " "
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "q"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "w"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "q"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": "g"
+          },
+          {
+            "s": 79,
+            "ev": "dropped",
+            "text": " "
+          },
+          {
+            "s": 101,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 102,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 103,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 105,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 109,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 117,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 127,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 137,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 147,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 157,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 167,
+            "ws": "welcome",
+            "data": "{\"t\":\"welcome\",\"protocol\":1,\"room\":\"cf816c1369e9dec584369622cdb8c436\",\"client\":1"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "w"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "v"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "i"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "o"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "W"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": " "
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "w"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "g"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "j"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "W"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": " "
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "қ"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "т"
+          },
+          {
+            "s": 167,
+            "ev": "dropped",
+            "text": "ў"
+          }
+        ]
+      },
+      "loadTries": 1,
+      "saved": {
+        "seq": 4979,
+        "bytes": 18303
+      },
+      "problems": [
+        "The Cross-Origin-Opener-Policy header has been ignored, because the URL's origin was untrustworthy. It was defined either in the final response or a redirect. Please deliver the response using the HTTPS protocol. You can also use the 'localhost' origin instead. See https://www.w3.org/TR/powerful-fea",
+        "The Cross-Origin-Opener-Policy header has been ignored, because the URL's origin was untrustworthy. It was defined either in the final response or a redirect. Please deliver the response using the HTTPS protocol. You can also use the 'localhost' origin instead. See https://www.w3.org/TR/powerful-fea",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET",
+        "Failed to load resource: net::ERR_CONNECTION_RESET",
+        "Failed to load resource: net::ERR_CONNECTION_RESET",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET",
+        "Failed to load resource: net::ERR_CONNECTION_RESET",
+        "Failed to load resource: net::ERR_SOCKET_NOT_CONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET",
+        "Failed to load resource: net::ERR_CONNECTION_RESET",
+        "Failed to load resource: net::ERR_CONNECTION_RESET",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET",
+        "Failed to load resource: net::ERR_CONNECTION_RESET",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET",
+        "Failed to load resource: net::ERR_CONNECTION_RESET",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/cd8017033f640432102a4a9440166dca/live' failed: Error in connection establishment: net::ERR_SOCKET_NOT_CONNECTED",
+        "Failed to load resource: net::ERR_CONNECTION_RESET"
+      ],
+      "problemCount": 20
+    },
+    {
+      "name": "Bob",
+      "kind": "chromium",
+      "gl": "d3d11",
+      "shape": {
+        "latency": 80,
+        "jitter": 120,
+        "kbps": 4000
+      },
+      "cut": {
+        "mode": "blackhole",
+        "plannedAtS": 272,
+        "seconds": 60,
+        "startS": 272,
+        "endS": 332,
+        "pendingAtEnd": 375,
+        "seqBefore": 2343,
+        "seqAtEnd": 2343,
+        "onlineAtEnd": false,
+        "reconnectMs": 5436,
+        "quietMs": 33229
+      },
+      "slot": 2,
+      "actions": 530,
+      "ops": {
+        "type": 185,
+        "enter": 28,
+        "redo": 4,
+        "backspace": 37,
+        "format": 49,
+        "place": 60,
+        "comment": 29,
+        "nav": 45,
+        "del": 24,
+        "table": 10,
+        "reply": 7,
+        "selDel": 36,
+        "undo": 13,
+        "resolve": 3
+      },
+      "noops": {},
+      "groupsInLog": 2910,
+      "sentGroups": 4745,
+      "stats": {
+        "acks": 2910,
+        "badGroups": 0,
+        "coarse": 0,
+        "dropped": 1,
+        "failed": 0,
+        "misses": 0,
+        "notices": 0,
+        "rebases": 587,
+        "refused": 0,
+        "rejects": 1832,
+        "remote": 2069
+      },
+      "seq": 4979,
+      "hash": "6b342597b8318b04",
+      "textChars": 1720,
+      "tables": 6,
+      "comments": 70,
+      "trace": {
+        "kinds": {
+          "ws.welcome": 2,
+          "ws.joined": 3,
+          "ws.left": 2,
+          "ws.keeper": 2,
+          "ws.snapshot": 2,
+          "ws.close": 4
+        },
+        "first": [
+          {
+            "s": -344,
+            "ws": "welcome",
+            "data": "{\"t\":\"welcome\",\"protocol\":1,\"room\":\"cf816c1369e9dec584369622cdb8c436\",\"client\":2"
+          },
+          {
+            "s": -3,
+            "ws": "joined",
+            "data": "{\"t\":\"joined\",\"peer\":{\"client\":3,\"user\":\"u2\",\"name\":\"Android\",\"edit\":true,\"prese"
+          },
+          {
+            "s": 101,
+            "ws": "left",
+            "data": "{\"t\":\"left\",\"client\":1}"
+          },
+          {
+            "s": 101,
+            "ws": "keeper",
+            "data": "{\"t\":\"keeper\",\"client\":2}"
+          },
+          {
+            "s": 167,
+            "ws": "joined",
+            "data": "{\"t\":\"joined\",\"peer\":{\"client\":1,\"user\":\"u0\",\"name\":\"Alice\",\"edit\":true,\"presenc"
+          },
+          {
+            "s": 239,
+            "ws": "snapshot",
+            "data": "{\"t\":\"snapshot\",\"seq\":2025}"
+          },
+          {
+            "s": 306,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 317,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 322,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 332,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 337,
+            "ws": "welcome",
+            "data": "{\"t\":\"welcome\",\"protocol\":1,\"room\":\"cf816c1369e9dec584369622cdb8c436\",\"client\":2"
+          },
+          {
+            "s": 483,
+            "ws": "left",
+            "data": "{\"t\":\"left\",\"client\":3}"
+          },
+          {
+            "s": 483,
+            "ws": "keeper",
+            "data": "{\"t\":\"keeper\",\"client\":1}"
+          },
+          {
+            "s": 508,
+            "ws": "joined",
+            "data": "{\"t\":\"joined\",\"peer\":{\"client\":3,\"user\":\"u2\",\"name\":\"Android\",\"edit\":true,\"prese"
+          },
+          {
+            "s": 509,
+            "ws": "snapshot",
+            "data": "{\"t\":\"snapshot\",\"seq\":4077}"
+          }
+        ]
+      },
+      "loadTries": 1,
+      "saved": {
+        "seq": 4979,
+        "bytes": 18304
+      },
+      "problems": [
+        "The Cross-Origin-Opener-Policy header has been ignored, because the URL's origin was untrustworthy. It was defined either in the final response or a redirect. Please deliver the response using the HTTPS protocol. You can also use the 'localhost' origin instead. See https://www.w3.org/TR/powerful-fea",
+        "The Cross-Origin-Opener-Policy header has been ignored, because the URL's origin was untrustworthy. It was defined either in the final response or a redirect. Please deliver the response using the HTTPS protocol. You can also use the 'localhost' origin instead. See https://www.w3.org/TR/powerful-fea",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/5d832a04be25f5fbcbc417b414477e58/live' failed: Connection closed before receiving a handshake response",
+        "Failed to load resource: net::ERR_EMPTY_RESPONSE",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/5d832a04be25f5fbcbc417b414477e58/live' failed: Connection closed before receiving a handshake response",
+        "Failed to load resource: net::ERR_EMPTY_RESPONSE",
+        "Failed to load resource: net::ERR_EMPTY_RESPONSE",
+        "Failed to load resource: net::ERR_EMPTY_RESPONSE",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/5d832a04be25f5fbcbc417b414477e58/live' failed: Error during WebSocket handshake: net::ERR_CONNECTION_RESET"
+      ],
+      "problemCount": 9
+    },
+    {
+      "name": "Android",
+      "kind": "android-chrome",
+      "shape": {
+        "latency": 150,
+        "jitter": 200,
+        "kbps": 1000
+      },
+      "cut": {
+        "mode": "airplane",
+        "plannedAtS": 431,
+        "seconds": 60,
+        "startS": 432,
+        "endS": 492,
+        "pendingAtEnd": 6,
+        "seqBefore": 3536,
+        "seqAtEnd": 3543,
+        "onlineAtEnd": false,
+        "reconnectMs": 18363,
+        "quietMs": 88992
+      },
+      "slot": 3,
+      "actions": 240,
+      "ops": {
+        "type": 79,
+        "format": 25,
+        "place": 39,
+        "nav": 20,
+        "comment": 11,
+        "backspace": 21,
+        "enter": 13,
+        "undo": 6,
+        "selDel": 11,
+        "table": 3,
+        "del": 9,
+        "redo": 1,
+        "reply": 1,
+        "resolve": 1
+      },
+      "noops": {},
+      "groupsInLog": 447,
+      "sentGroups": 2889,
+      "stats": {
+        "acks": 447,
+        "badGroups": 0,
+        "coarse": 0,
+        "dropped": 4,
+        "failed": 0,
+        "misses": 0,
+        "notices": 2,
+        "rebases": 592,
+        "refused": 0,
+        "rejects": 2441,
+        "remote": 4532
+      },
+      "seq": 4979,
+      "hash": "6b342597b8318b04",
+      "textChars": 1720,
+      "tables": 6,
+      "comments": 70,
+      "trace": {
+        "kinds": {
+          "ws.welcome": 2,
+          "ws.left": 2,
+          "ws.keeper": 2,
+          "ws.joined": 2,
+          "ws.snapshot": 2,
+          "notice": 2,
+          "ws.close": 19
+        },
+        "first": [
+          {
+            "s": -3,
+            "ws": "welcome",
+            "data": "{\"t\":\"welcome\",\"protocol\":1,\"room\":\"cf816c1369e9dec584369622cdb8c436\",\"client\":3"
+          },
+          {
+            "s": 101,
+            "ws": "left",
+            "data": "{\"t\":\"left\",\"client\":1}"
+          },
+          {
+            "s": 101,
+            "ws": "keeper",
+            "data": "{\"t\":\"keeper\",\"client\":2}"
+          },
+          {
+            "s": 167,
+            "ws": "joined",
+            "data": "{\"t\":\"joined\",\"peer\":{\"client\":1,\"user\":\"u0\",\"name\":\"Alice\",\"edit\":true,\"presenc"
+          },
+          {
+            "s": 238,
+            "ws": "snapshot",
+            "data": "{\"t\":\"snapshot\",\"seq\":2025}"
+          },
+          {
+            "s": 323,
+            "ws": "left",
+            "data": "{\"t\":\"left\",\"client\":2}"
+          },
+          {
+            "s": 323,
+            "ws": "keeper",
+            "data": "{\"t\":\"keeper\",\"client\":3}"
+          },
+          {
+            "s": 337,
+            "ws": "joined",
+            "data": "{\"t\":\"joined\",\"peer\":{\"client\":2,\"user\":\"u1\",\"name\":\"Bob\",\"edit\":true,\"presence\""
+          },
+          {
+            "s": 346,
+            "ev": "notice",
+            "text": "awiij ta chC qmv"
+          },
+          {
+            "s": 346,
+            "ev": "notice",
+            "text": "[object][object]"
+          },
+          {
+            "s": 434,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 438,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 441,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 445,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 448,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 451,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 454,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 457,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 460,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 463,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 467,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 470,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 473,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 477,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 481,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 485,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 491,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 498,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 503,
+            "ws": "close",
+            "code": 1006
+          },
+          {
+            "s": 509,
+            "ws": "welcome",
+            "data": "{\"t\":\"welcome\",\"protocol\":1,\"room\":\"cf816c1369e9dec584369622cdb8c436\",\"client\":3"
+          },
+          {
+            "s": 509,
+            "ws": "snapshot",
+            "data": "{\"t\":\"snapshot\",\"seq\":4077}"
+          }
+        ]
+      },
+      "loadTries": 2,
+      "recoveries": 0,
+      "saved": {
+        "seq": 4979,
+        "bytes": 18305
+      },
+      "fallbackTyping": 3,
+      "problems": [
+        "The Cross-Origin-Opener-Policy header has been ignored, because the URL's origin was untrustworthy. It was defined either in the final response or a redirect. Please deliver the response using the HTTPS protocol. You can also use the 'localhost' origin instead. See https://www.w3.org/TR/powerful-fea",
+        "The Cross-Origin-Opener-Policy header has been ignored, because the URL's origin was untrustworthy. It was defined either in the final response or a redirect. Please deliver the response using the HTTPS protocol. You can also use the 'localhost' origin instead. See https://www.w3.org/TR/powerful-fea",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "Failed to load resource: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "Failed to load resource: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "Failed to load resource: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "Ignored attempt to cancel a touchstart event with cancelable=false, for example because scrolling is in progress and cannot be interrupted.",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "Failed to load resource: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED",
+        "WebSocket connection to 'ws://10.0.2.2:49699/ds/session/c42c159b8906fb0aa413b801595ac336/live' failed: Error in connection establishment: net::ERR_INTERNET_DISCONNECTED"
+      ],
+      "problemCount": 57
+    }
+  ],
+  "timeline": [
+    {
+      "s": 30,
+      "Alice": {
+        "seq": 228,
+        "pending": 0,
+        "online": true,
+        "len": 358,
+        "rebases": 40,
+        "rejects": 2,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 228,
+        "pending": 0,
+        "online": true,
+        "len": 358,
+        "rebases": 54,
+        "rejects": 62,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 227,
+        "pending": 69,
+        "online": true,
+        "len": 392,
+        "rebases": 28,
+        "rejects": 140,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 62,
+      "Alice": {
+        "seq": 540,
+        "pending": 7,
+        "online": true,
+        "len": 539,
+        "rebases": 82,
+        "rejects": 15,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 539,
+        "pending": 8,
+        "online": true,
+        "len": 539,
+        "rebases": 111,
+        "rejects": 259,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 538,
+        "pending": 47,
+        "online": true,
+        "len": 577,
+        "rebases": 75,
+        "rejects": 396,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 93,
+      "Alice": {
+        "seq": 797,
+        "pending": 0,
+        "online": true,
+        "len": 702,
+        "rebases": 121,
+        "rejects": 26,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 797,
+        "pending": 2,
+        "online": true,
+        "len": 704,
+        "rebases": 144,
+        "rejects": 350,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 791,
+        "pending": 109,
+        "online": true,
+        "len": 766,
+        "rebases": 113,
+        "rejects": 652,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 124,
+      "Alice": {
+        "seq": 848,
+        "pending": 25,
+        "online": false,
+        "len": 740,
+        "rebases": 136,
+        "rejects": 26,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 1044,
+        "pending": 8,
+        "online": true,
+        "len": 844,
+        "rebases": 166,
+        "rejects": 363,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 1043,
+        "pending": 88,
+        "online": true,
+        "len": 801,
+        "rebases": 149,
+        "rejects": 860,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 155,
+      "Alice": {
+        "seq": 848,
+        "pending": 145,
+        "online": false,
+        "len": 643,
+        "rebases": 136,
+        "rejects": 26,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 1257,
+        "pending": 0,
+        "online": true,
+        "len": 809,
+        "rebases": 182,
+        "rejects": 377,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 1257,
+        "pending": 61,
+        "online": true,
+        "len": 827,
+        "rebases": 178,
+        "rejects": 1054,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 185,
+      "Alice": {
+        "seq": 1534,
+        "pending": 0,
+        "online": true,
+        "len": 848,
+        "rebases": 165,
+        "rejects": 43,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 1534,
+        "pending": 8,
+        "online": true,
+        "len": 856,
+        "rebases": 208,
+        "rejects": 442,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 1534,
+        "pending": 55,
+        "online": true,
+        "len": 890,
+        "rebases": 213,
+        "rejects": 1324,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 215,
+      "Alice": {
+        "seq": 1813,
+        "pending": 0,
+        "online": true,
+        "len": 945,
+        "rebases": 206,
+        "rejects": 72,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 1813,
+        "pending": 0,
+        "online": true,
+        "len": 945,
+        "rebases": 236,
+        "rejects": 494,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 1812,
+        "pending": 95,
+        "online": true,
+        "len": 1023,
+        "rebases": 250,
+        "rejects": 1532,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 246,
+      "Alice": {
+        "seq": 2092,
+        "pending": 0,
+        "online": true,
+        "len": 908,
+        "rebases": 247,
+        "rejects": 90,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 2092,
+        "pending": 0,
+        "online": true,
+        "len": 908,
+        "rebases": 269,
+        "rejects": 601,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 2091,
+        "pending": 79,
+        "online": true,
+        "len": 975,
+        "rebases": 298,
+        "rejects": 1805,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 277,
+      "Alice": {
+        "seq": 2360,
+        "pending": 0,
+        "online": true,
+        "len": 1037,
+        "rebases": 276,
+        "rejects": 93,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 2343,
+        "pending": 32,
+        "online": true,
+        "len": 1064,
+        "rebases": 305,
+        "rejects": 716,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 2349,
+        "pending": 54,
+        "online": true,
+        "len": 1056,
+        "rebases": 332,
+        "rejects": 2060,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 308,
+      "Alice": {
+        "seq": 2569,
+        "pending": 0,
+        "online": true,
+        "len": 1056,
+        "rebases": 284,
+        "rejects": 96,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 2343,
+        "pending": 248,
+        "online": false,
+        "len": 1259,
+        "rebases": 305,
+        "rejects": 716,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 2569,
+        "pending": 1,
+        "online": true,
+        "len": 1056,
+        "rebases": 368,
+        "rejects": 2109,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 339,
+      "Alice": {
+        "seq": 2710,
+        "pending": 0,
+        "online": true,
+        "len": 1083,
+        "rebases": 292,
+        "rejects": 96,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 2699,
+        "pending": 356,
+        "online": true,
+        "len": 1099,
+        "rebases": 308,
+        "rejects": 732,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 2710,
+        "pending": 0,
+        "online": true,
+        "len": 1083,
+        "rebases": 395,
+        "rejects": 2140,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 370,
+      "Alice": {
+        "seq": 3309,
+        "pending": 0,
+        "online": true,
+        "len": 1280,
+        "rebases": 356,
+        "rejects": 97,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 3309,
+        "pending": 0,
+        "online": true,
+        "len": 1280,
+        "rebases": 332,
+        "rejects": 935,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 3309,
+        "pending": 0,
+        "online": true,
+        "len": 1280,
+        "rebases": 441,
+        "rejects": 2188,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 400,
+      "Alice": {
+        "seq": 3432,
+        "pending": 0,
+        "online": true,
+        "len": 1222,
+        "rebases": 399,
+        "rejects": 98,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 3432,
+        "pending": 0,
+        "online": true,
+        "len": 1222,
+        "rebases": 341,
+        "rejects": 951,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 3437,
+        "pending": 0,
+        "online": true,
+        "len": 1217,
+        "rebases": 473,
+        "rejects": 2207,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 431,
+      "Alice": {
+        "seq": 3541,
+        "pending": 0,
+        "online": true,
+        "len": 1302,
+        "rebases": 437,
+        "rejects": 99,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 3541,
+        "pending": 0,
+        "online": true,
+        "len": 1302,
+        "rebases": 345,
+        "rejects": 951,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 3541,
+        "pending": 1,
+        "online": true,
+        "len": 1301,
+        "rebases": 501,
+        "rejects": 2208,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 462,
+      "Alice": {
+        "seq": 3678,
+        "pending": 0,
+        "online": true,
+        "len": 1349,
+        "rebases": 474,
+        "rejects": 102,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 3678,
+        "pending": 6,
+        "online": true,
+        "len": 1351,
+        "rebases": 356,
+        "rejects": 971,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 3543,
+        "pending": 2,
+        "online": false,
+        "len": 1304,
+        "rebases": 503,
+        "rejects": 2210,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 493,
+      "Alice": {
+        "seq": 3904,
+        "pending": 0,
+        "online": true,
+        "len": 1373,
+        "rebases": 517,
+        "rejects": 123,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 3904,
+        "pending": 0,
+        "online": true,
+        "len": 1373,
+        "rebases": 386,
+        "rejects": 1034,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 3543,
+        "pending": 6,
+        "online": false,
+        "len": 1309,
+        "rebases": 503,
+        "rejects": 2210,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 524,
+      "Alice": {
+        "seq": 4219,
+        "pending": 5,
+        "online": true,
+        "len": 1510,
+        "rebases": 553,
+        "rejects": 125,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 4220,
+        "pending": 0,
+        "online": true,
+        "len": 1510,
+        "rebases": 453,
+        "rejects": 1320,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 4215,
+        "pending": 9,
+        "online": true,
+        "len": 1548,
+        "rebases": 520,
+        "rejects": 2252,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 555,
+      "Alice": {
+        "seq": 4583,
+        "pending": 3,
+        "online": true,
+        "len": 1590,
+        "rebases": 582,
+        "rejects": 149,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 4580,
+        "pending": 12,
+        "online": true,
+        "len": 1588,
+        "rebases": 523,
+        "rejects": 1525,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 4576,
+        "pending": 10,
+        "online": true,
+        "len": 1615,
+        "rebases": 550,
+        "rejects": 2344,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 587,
+      "Alice": {
+        "seq": 4854,
+        "pending": 0,
+        "online": true,
+        "len": 1664,
+        "rebases": 627,
+        "rejects": 153,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 4854,
+        "pending": 0,
+        "online": true,
+        "len": 1664,
+        "rebases": 568,
+        "rejects": 1731,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 4822,
+        "pending": 2,
+        "online": true,
+        "len": 1631,
+        "rebases": 577,
+        "rejects": 2425,
+        "transport": "socket"
+      }
+    },
+    {
+      "s": 618,
+      "Alice": {
+        "seq": 4979,
+        "pending": 0,
+        "online": true,
+        "len": 1720,
+        "rebases": 639,
+        "rejects": 153,
+        "transport": "socket"
+      },
+      "Bob": {
+        "seq": 4979,
+        "pending": 0,
+        "online": true,
+        "len": 1720,
+        "rebases": 587,
+        "rejects": 1832,
+        "transport": "socket"
+      },
+      "Android": {
+        "seq": 4979,
+        "pending": 0,
+        "online": true,
+        "len": 1720,
+        "rebases": 592,
+        "rejects": 2441,
+        "transport": "socket"
+      }
+    }
+  ],
+  "problems": [],
+  "key": "wp10_s2_mxs01176",
+  "androidDefaultNetworkSwitches": -2,
+  "convergeMs": 95,
+  "room": {
+    "head": 4979,
+    "records": 4979,
+    "stamped": 36,
+    "serverSnapshot": {
+      "snapSeq": 4077,
+      "hash": "6b342597b8318b04"
+    },
+    "audit": [
+      {
+        "event": "coedit.refused",
+        "hash": "c827a82cc891206785e4ad4cb21ef380cab6ec34715f8185160973c9d9507afd",
+        "prev": "00f735c9da75ec5467d09b41ecaf86e8a25cd50327050b456d8f4b704d0205f9",
+        "reason": "rate",
+        "seq": 15,
+        "session": "01c188ab3c8846ac",
+        "ts": "2026-12-17T20:24:03Z"
+      }
+    ]
+  },
+  "headless": {
+    "summary": {
+      "groups": 4979,
+      "steps": 6040,
+      "failed": 0,
+      "notices": 2
+    },
+    "modelHash": "6b342597b8318b04"
+  },
+  "saved": {
+    "rereadHashes": {
+      "headless": "31b0d0f2435e3060",
+      "finalCallback": "31b0d0f2435e3060",
+      "Alice": "31b0d0f2435e3060",
+      "Bob": "31b0d0f2435e3060",
+      "Android": "31b0d0f2435e3060"
+    },
+    "modelDiffsFromHeadless": {},
+    "partsDifferingFromHeadless": {
+      "finalCallback": [],
+      "Alice": [],
+      "Bob": [],
+      "Android": []
+    },
+    "finalCallback": {
+      "doc": "sample.docx",
+      "status": 2,
+      "bytes": 18293,
+      "sha256": "30245dd7f4ee1ec39fe8c131a8addf21f27b0c9caf91dbc3f479be26072b32a1"
+    }
+  },
+  "result": {
+    "quiet": true,
+    "replicasEqual": true,
+    "seqAtHead": true,
+    "headlessEqualsReplicas": true,
+    "serverSnapshotPathEqual": true,
+    "savedFilesEqual": true,
+    "savedPartsEqual": true,
+    "headlessFailedSteps": 0
+  },
+  "converged": true,
+  "dataDir": "%LOCALAPPDATA%/Temp/wp10-gate-s2",
+  "durationS": 974,
+  "recordings": [
+    {
+      "client": "Alice",
+      "file": "E:/office-target/p9-gate/wp10/gate-s2/video/Alice/4e23e15c0ede0ff297d7d482604d7268.webm",
+      "bytes": 57395632
+    },
+    {
+      "client": "Bob",
+      "file": "E:/office-target/p9-gate/wp10/gate-s2/video/Bob/bdf12fe561d0f9369abda7701b405126.webm",
+      "bytes": 64795351
+    },
+    {
+      "client": "Android",
+      "file": "E:/office-target/p9-gate/wp10/gate-s2/video/Android/wp10-s2-00.mp4",
+      "bytes": 2743819
+    },
+    {
+      "client": "Android",
+      "file": "E:/office-target/p9-gate/wp10/gate-s2/video/Android/wp10-s2-01.mp4",
+      "bytes": 2275305
+    },
+    {
+      "client": "Android",
+      "file": "E:/office-target/p9-gate/wp10/gate-s2/video/Android/wp10-s2-02.mp4",
+      "bytes": 3291747
+    },
+    {
+      "client": "Android",
+      "file": "E:/office-target/p9-gate/wp10/gate-s2/video/Android/wp10-s2-03.mp4",
+      "bytes": 1598125
+    }
+  ],
+  "proxies": [
+    {
+      "ip": "127.0.0.2",
+      "ds": {
+        "conns": 33,
+        "bytesUp": 843512,
+        "bytesDown": 50093709,
+        "refused": 18,
+        "cuts": [
+          {
+            "mode": "reset",
+            "at": 1797538976471,
+            "end": 1797539036557
+          }
+        ],
+        "ends": [
+          {
+            "at": 1797538538831,
+            "by": "server",
+            "lived": 10061,
+            "up": 1039,
+            "down": 16458
+          },
+          {
+            "at": 1797538538831,
+            "by": "server",
+            "lived": 10015,
+            "up": 262,
+            "down": 4735
+          },
+          {
+            "at": 1797538538832,
+            "by": "server",
+            "lived": 10017,
+            "up": 278,
+            "down": 7098
+          },
+          {
+            "at": 1797538538846,
+            "by": "server",
+            "lived": 10012,
+            "up": 263,
+            "down": 1527
+          },
+          {
+            "at": 1797538538877,
+            "by": "server",
+            "lived": 10060,
+            "up": 1612,
+            "down": 297305
+          },
+          {
+            "at": 1797538539020,
+            "by": "server",
+            "lived": 10203,
+            "up": 580,
+            "down": 48572989
+          },
+          {
+            "at": 1797538539618,
+            "by": "server",
+            "lived": 10784,
+            "up": 2612,
+            "down": 56331
+          },
+          {
+            "at": 1797538598871,
+            "by": "server",
+            "lived": 10019,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538658869,
+            "by": "server",
+            "lived": 10018,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538718869,
+            "by": "server",
+            "lived": 10017,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538778875,
+            "by": "server",
+            "lived": 10019,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538838873,
+            "by": "server",
+            "lived": 10014,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538898929,
+            "by": "server",
+            "lived": 10063,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538916554,
+            "by": "server",
+            "lived": 10112,
+            "up": 13254,
+            "down": 537
+          },
+          {
+            "at": 1797538947110,
+            "by": "server",
+            "lived": 10622,
+            "up": 13417,
+            "down": 537
+          },
+          {
+            "at": 1797538959218,
+            "by": "server",
+            "lived": 10051,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538976471,
+            "by": "proxy"
+          },
+          {
+            "at": 1797538976471,
+            "by": "proxy"
+          },
+          {
+            "at": 1797539048139,
+            "by": "server",
+            "lived": 10051,
+            "up": 14688,
+            "down": 537
+          },
+          {
+            "at": 1797539080195,
+            "by": "server",
+            "lived": 11257,
+            "up": 15948,
+            "down": 1057
+          },
+          {
+            "at": 1797539109818,
+            "by": "server",
+            "lived": 10058,
+            "up": 15693,
+            "down": 537
+          },
+          {
+            "at": 1797539138965,
+            "by": "server",
+            "lived": 10056,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539139891,
+            "by": "server",
+            "lived": 10970,
+            "up": 16543,
+            "down": 1345
+          },
+          {
+            "at": 1797539170012,
+            "by": "server",
+            "lived": 10145,
+            "up": 16380,
+            "down": 537
+          },
+          {
+            "at": 1797539199114,
+            "by": "server",
+            "lived": 11696,
+            "up": 17230,
+            "down": 1057
+          },
+          {
+            "at": 1797539259125,
+            "by": "server",
+            "lived": 10062,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539318952,
+            "by": "server",
+            "lived": 10081,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539378907,
+            "by": "server",
+            "lived": 16319,
+            "up": 18553,
+            "down": 1057
+          },
+          {
+            "at": 1797539403061,
+            "by": "server",
+            "lived": 10071,
+            "up": 18189,
+            "down": 537
+          },
+          {
+            "at": 1797539438925,
+            "by": "server",
+            "lived": 15922,
+            "up": 18965,
+            "down": 1057
+          },
+          {
+            "at": 1797539463679,
+            "by": "server",
+            "lived": 10076,
+            "up": 18674,
+            "down": 537
+          },
+          {
+            "at": 1797539496631,
+            "by": "server",
+            "lived": 454181,
+            "up": 469310,
+            "down": 934938
+          },
+          {
+            "at": 1797539501829,
+            "by": "client",
+            "lived": 21819,
+            "up": 39168,
+            "down": 2240
+          }
+        ]
+      },
+      "host": {
+        "conns": 1,
+        "bytesUp": 902,
+        "bytesDown": 4118,
+        "refused": 0,
+        "cuts": [
+          {
+            "mode": "reset",
+            "at": 1797538976471,
+            "end": 1797539036557
+          }
+        ],
+        "ends": [
+          {
+            "at": 1797538534794,
+            "by": "server",
+            "lived": 6036,
+            "up": 902,
+            "down": 4118
+          }
+        ]
+      }
+    },
+    {
+      "ip": "127.0.0.3",
+      "ds": {
+        "conns": 41,
+        "bytesUp": 1444396,
+        "bytesDown": 49973932,
+        "refused": 0,
+        "cuts": [
+          {
+            "mode": "blackhole",
+            "at": 1797539147509,
+            "end": 1797539207542
+          }
+        ],
+        "ends": [
+          {
+            "at": 1797538540406,
+            "by": "server",
+            "lived": 10013,
+            "up": 265,
+            "down": 7611
+          },
+          {
+            "at": 1797538540406,
+            "by": "server",
+            "lived": 10013,
+            "up": 278,
+            "down": 7098
+          },
+          {
+            "at": 1797538540406,
+            "by": "server",
+            "lived": 10089,
+            "up": 1039,
+            "down": 16458
+          },
+          {
+            "at": 1797538540421,
+            "by": "server",
+            "lived": 10006,
+            "up": 263,
+            "down": 1527
+          },
+          {
+            "at": 1797538540469,
+            "by": "server",
+            "lived": 10074,
+            "up": 1609,
+            "down": 294429
+          },
+          {
+            "at": 1797538540609,
+            "by": "server",
+            "lived": 10215,
+            "up": 580,
+            "down": 48572989
+          },
+          {
+            "at": 1797538541395,
+            "by": "server",
+            "lived": 10980,
+            "up": 2607,
+            "down": 56356
+          },
+          {
+            "at": 1797538600460,
+            "by": "server",
+            "lived": 10017,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538660443,
+            "by": "server",
+            "lived": 10007,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538720461,
+            "by": "server",
+            "lived": 10021,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538780463,
+            "by": "server",
+            "lived": 10021,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538840455,
+            "by": "server",
+            "lived": 10018,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538900594,
+            "by": "server",
+            "lived": 10151,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797538960630,
+            "by": "server",
+            "lived": 10188,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539001648,
+            "by": "server",
+            "lived": 10135,
+            "up": 13980,
+            "down": 537
+          },
+          {
+            "at": 1797539020590,
+            "by": "server",
+            "lived": 10141,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539032901,
+            "by": "server",
+            "lived": 10130,
+            "up": 14090,
+            "down": 537
+          },
+          {
+            "at": 1797539063008,
+            "by": "server",
+            "lived": 10228,
+            "up": 15090,
+            "down": 537
+          },
+          {
+            "at": 1797539080646,
+            "by": "server",
+            "lived": 10158,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539093228,
+            "by": "server",
+            "lived": 10208,
+            "up": 15558,
+            "down": 537
+          },
+          {
+            "at": 1797539123359,
+            "by": "server",
+            "lived": 10224,
+            "up": 15830,
+            "down": 537
+          },
+          {
+            "at": 1797539140746,
+            "by": "server",
+            "lived": 10185,
+            "up": 635,
+            "down": 808
+          },
+          {
+            "at": 1797539140746,
+            "by": "server",
+            "lived": 10185,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539153899,
+            "by": "server",
+            "lived": 10428,
+            "up": 16134,
+            "down": 537
+          },
+          {
+            "at": 1797539181000,
+            "by": "server",
+            "lived": 10045,
+            "up": 514
+          },
+          {
+            "at": 1797539183331,
+            "by": "server",
+            "lived": 10012,
+            "up": 16447
+          },
+          {
+            "at": 1797539192395,
+            "by": "server",
+            "lived": 10319,
+            "up": 514
+          },
+          {
+            "at": 1797539197482,
+            "by": "server",
+            "lived": 666060,
+            "up": 492723,
+            "down": 535188
+          },
+          {
+            "at": 1797539200542,
+            "by": "server",
+            "lived": 10005,
+            "up": 634
+          },
+          {
+            "at": 1797539200996,
+            "by": "server",
+            "lived": 10006,
+            "up": 16124
+          },
+          {
+            "at": 1797539202417,
+            "by": "server",
+            "lived": 10018,
+            "up": 634
+          },
+          {
+            "at": 1797539207542,
+            "by": "proxy"
+          },
+          {
+            "at": 1797539220340,
+            "by": "server",
+            "lived": 10213,
+            "up": 16230,
+            "down": 537
+          },
+          {
+            "at": 1797539260641,
+            "by": "server",
+            "lived": 19014,
+            "up": 17560,
+            "down": 1057
+          },
+          {
+            "at": 1797539281893,
+            "by": "server",
+            "lived": 10210,
+            "up": 17148,
+            "down": 537
+          },
+          {
+            "at": 1797539320573,
+            "by": "server",
+            "lived": 18551,
+            "up": 18092,
+            "down": 1057
+          },
+          {
+            "at": 1797539342468,
+            "by": "server",
+            "lived": 10176,
+            "up": 17720,
+            "down": 537
+          },
+          {
+            "at": 1797539380825,
+            "by": "server",
+            "lived": 10288,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539440587,
+            "by": "server",
+            "lived": 10110,
+            "up": 634,
+            "down": 520
+          },
+          {
+            "at": 1797539497292,
+            "by": "server",
+            "lived": 285682,
+            "up": 703747,
+            "down": 466578
+          },
+          {
+            "at": 1797539501914,
+            "by": "client",
+            "lived": 11476,
+            "up": 20229,
+            "down": 1703
+          }
+        ]
+      },
+      "host": {
+        "conns": 1,
+        "bytesUp": 896,
+        "bytesDown": 4113,
+        "refused": 0,
+        "cuts": [
+          {
+            "mode": "blackhole",
+            "at": 1797539147509,
+            "end": 1797539207542
+          }
+        ],
+        "ends": [
+          {
+            "at": 1797538536370,
+            "by": "server",
+            "lived": 6065,
+            "up": 896,
+            "down": 4113
+          }
+        ]
+      }
+    },
+    {
+      "ip": "127.0.0.1",
+      "ds": {
+        "conns": 46,
+        "bytesUp": 960193,
+        "bytesDown": 99309614,
+        "refused": 0,
+        "cuts": [],
+        "ends": [
+          {
+            "at": 1797538545521,
+            "by": "server",
+            "lived": 10017
+          },
+          {
+            "at": 1797538545521,
+            "by": "server",
+            "lived": 10003
+          },
+          {
+            "at": 1797538545552,
+            "by": "server",
+            "lived": 11107,
+            "up": 1395,
+            "down": 21193
+          },
+          {
+            "at": 1797538545724,
+            "by": "server",
+            "lived": 10005
+          },
+          {
+            "at": 1797538546146,
+            "by": "server",
+            "lived": 10174,
+            "up": 284,
+            "down": 1527
+          },
+          {
+            "at": 1797538546738,
+            "by": "server",
+            "lived": 11014,
+            "up": 2115,
+            "down": 41672
+          },
+          {
+            "at": 1797538547082,
+            "by": "server",
+            "lived": 11554,
+            "up": 1114,
+            "down": 218701
+          },
+          {
+            "at": 1797538547253,
+            "by": "server",
+            "lived": 13062,
+            "up": 1534,
+            "down": 48658691
+          },
+          {
+            "at": 1797538606775,
+            "by": "server",
+            "lived": 10006
+          },
+          {
+            "at": 1797538607290,
+            "by": "server",
+            "lived": 10267,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797538666778,
+            "by": "server",
+            "lived": 10025,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797538726754,
+            "by": "server",
+            "lived": 10002
+          },
+          {
+            "at": 1797538727159,
+            "by": "server",
+            "lived": 10153,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797538786775,
+            "by": "server",
+            "lived": 10018
+          },
+          {
+            "at": 1797538787121,
+            "by": "server",
+            "lived": 10108,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797538846767,
+            "by": "server",
+            "lived": 10013
+          },
+          {
+            "at": 1797538847036,
+            "by": "server",
+            "lived": 10027,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797538858599,
+            "by": "server",
+            "lived": 10008
+          },
+          {
+            "at": 1797538860022,
+            "by": "server",
+            "lived": 11404,
+            "up": 1029,
+            "down": 1401
+          },
+          {
+            "at": 1797538860179,
+            "by": "server",
+            "lived": 11329,
+            "up": 3154,
+            "down": 3584
+          },
+          {
+            "at": 1797538860458,
+            "by": "server",
+            "lived": 11580,
+            "up": 2976,
+            "down": 48602841
+          },
+          {
+            "at": 1797538880696,
+            "by": "server",
+            "lived": 10004
+          },
+          {
+            "at": 1797538881199,
+            "by": "server",
+            "lived": 10249,
+            "up": 651,
+            "down": 14684
+          },
+          {
+            "at": 1797538920879,
+            "by": "server",
+            "lived": 10562,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797538981608,
+            "by": "server",
+            "lived": 10616,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797539040938,
+            "by": "server",
+            "lived": 10518,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797539101221,
+            "by": "server",
+            "lived": 10568,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797539161249,
+            "by": "server",
+            "lived": 10563,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797539220653,
+            "by": "server",
+            "lived": 10059
+          },
+          {
+            "at": 1797539221377,
+            "by": "server",
+            "lived": 10497,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797539237096,
+            "by": "server",
+            "lived": 10798,
+            "up": 16659,
+            "down": 537
+          },
+          {
+            "at": 1797539267439,
+            "by": "server",
+            "lived": 10870,
+            "up": 17065,
+            "down": 537
+          },
+          {
+            "at": 1797539280289,
+            "by": "server",
+            "lived": 10010
+          },
+          {
+            "at": 1797539290163,
+            "by": "server",
+            "lived": 19499,
+            "up": 17912,
+            "down": 1057
+          },
+          {
+            "at": 1797539312797,
+            "by": "server",
+            "lived": 10775,
+            "up": 17522,
+            "down": 537
+          },
+          {
+            "at": 1797539358698,
+            "by": "server",
+            "lived": 486987,
+            "up": 557609,
+            "down": 1255372
+          },
+          {
+            "at": 1797539389433,
+            "by": "server",
+            "lived": 10005
+          },
+          {
+            "at": 1797539390367,
+            "by": "server",
+            "lived": 10345,
+            "up": 17661,
+            "down": 537
+          },
+          {
+            "at": 1797539401894,
+            "by": "server",
+            "lived": 10345,
+            "up": 698,
+            "down": 520
+          },
+          {
+            "at": 1797539433799,
+            "by": "server",
+            "lived": 23683,
+            "up": 55613,
+            "down": 1611
+          },
+          {
+            "at": 1797539461168,
+            "by": "server",
+            "lived": 15510,
+            "up": 19353,
+            "down": 1345
+          },
+          {
+            "at": 1797539471018,
+            "by": "server",
+            "lived": 25621,
+            "up": 19630,
+            "down": 1057
+          },
+          {
+            "at": 1797539491186,
+            "by": "server",
+            "lived": 10540,
+            "up": 19004,
+            "down": 537
+          },
+          {
+            "at": 1797539498118,
+            "by": "server",
+            "lived": 116346,
+            "up": 159813,
+            "down": 474764
+          }
+        ]
+      },
+      "host": {
+        "conns": 5,
+        "bytesUp": 2375,
+        "bytesDown": 8453,
+        "refused": 0,
+        "cuts": [],
+        "ends": [
+          {
+            "at": 1797538541347,
+            "by": "server",
+            "lived": 7850,
+            "up": 1415,
+            "down": 4330
+          },
+          {
+            "at": 1797538596764,
+            "by": "client",
+            "lived": 63313
+          },
+          {
+            "at": 1797538855642,
+            "by": "server",
+            "lived": 7634,
+            "up": 960,
+            "down": 4123
+          },
+          {
+            "at": 1797538910312,
+            "by": "client",
+            "lived": 62527
+          },
+          {
+            "at": 1797538910316,
+            "by": "client",
+            "lived": 62580
+          }
+        ]
+      }
+    }
+  ]
+}

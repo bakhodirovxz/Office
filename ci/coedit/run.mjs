@@ -159,7 +159,7 @@ async function attach(c, page) {
         const st = await page.locator('body').getAttribute('data-state');
         if (st === 'ready') break;
         if (st === 'error') throw new Error(`${await page.locator('#detail').textContent()} (page problems: ${c.problems.join(' | ').slice(0, 1500)})`);
-        // the editor frame never came (a network error page instead): see `netSwitches`
+        // the editor frame never came (a network error page instead, or a load that never finished: wp10.md F12)
         if (i > 600) throw new Error('not ready in 5 minutes');
         await sleep(500);
       }
@@ -221,8 +221,7 @@ async function touch(x, y) {
 const kbdShown = () => /mInputShown=true/.test(ash('dumpsys input_method | grep -m1 mInputShown'));
 // The emulator's networks have no internet here (no DNS through this PC's proxy): Android keeps re-validating them and switches its default
 // network every few minutes (wp10.md 3.3). A switch during the first load can fail the editor's page ("No internet"): the Android leg loads
-// again then (`tries`). Switches during the run are extra disconnects of the phone, as on a real one, and are counted (`netSwitches`).
-const netSwitches = () => { try { return (adb('logcat', '-d', '-b', 'main', '-s', 'ConnectivityService:D').match(/Switching to new default network for: uid\/pid:1000\/\d+ activeRequest: 1 /g) ?? []).length; } catch { return null; } };
+// again then (`tries`). Switches during the run are extra disconnects of the phone, as on a real one.
 async function android() {
   // Chrome up with its DevTools socket (a cold Chrome on this emulator can hit an ANR at start: started again, up to 4 times)
   const devtools = () => / @chrome_devtools_remote$/m.test(ash('cat /proc/net/unix'));
@@ -359,7 +358,6 @@ clients.forEach((c, i) => {
   c.cut = { mode: MODES[i], plannedAtS: Math.round((lo + sched.next() * (hi - lo)) / 1000), seconds: CUT / 1000 };
 });
 const T0 = Date.now();
-const sw0 = ANDROID ? netSwitches() : null;
 async function cutter(c) {
   await sleep(Math.max(0, T0 + c.cut.plannedAtS * 1000 - Date.now()));
   const before = await probe(c).catch(() => null);
@@ -422,16 +420,20 @@ async function watch() {
 log(`editing for ${MINUTES} min; cuts:`, clients.map((c) => `${c.name} ${c.cut.mode} at ${c.cut.plannedAtS} s`).join(', '));
 await Promise.all([...clients.map(driver), ...(args.includes('--no-cut') ? [] : clients.map(cutter)), watch()]);
 log('editing over');
-if (ANDROID) report.androidDefaultNetworkSwitches = sw0 === null ? null : netSwitches() - sw0;
 
 // ---------------------------------------------------------------- convergence and the comparison
+// quiet = every editor online, nothing unsent, one seq and one hash, and the same again 5 s later: the phone's key touches can still be in
+// the device's input queue when its script ends (a 1-minute check run logged 3 groups after a quiet that did not wait)
 const tc = Date.now();
-let ps;
+const probeAll = () => Promise.all(clients.map((c) => probe(c).catch(() => ({ online: false, pending: -1, hash: null, seq: -1, text: '', stats: {} }))));
+const quiet = (q) => q.every((p) => p.online && p.pending === 0 && p.hash === q[0].hash && p.seq === q[0].seq);
+let ps, last = null;
 for (;;) {
-  ps = await Promise.all(clients.map((c) => probe(c).catch(() => ({ online: false, pending: -1, hash: null, seq: -1, text: "", stats: {} }))));
-  if (ps.every((p) => p.online && p.pending === 0 && p.hash === ps[0].hash && p.seq === ps[0].seq)) break;
+  ps = await probeAll();
+  if (quiet(ps) && last && last[0].seq === ps[0].seq && last[0].hash === ps[0].hash) break;
+  last = quiet(ps) ? ps : null;
   if (Date.now() - tc > 600_000) { log('NOT CONVERGED', JSON.stringify(ps.map((p) => [p.seq, p.pending, p.online, p.hash]))); break; }
-  await sleep(1000);
+  await sleep(last ? 5000 : 1000);
 }
 report.convergeMs = Date.now() - tc;
 log('quiet after', report.convergeMs, 'ms:', JSON.stringify(ps.map((p) => [p.seq, p.pending, p.hash])));
@@ -511,7 +513,10 @@ report.result = {
   headlessFailedSteps: hsum.failed,
 };
 report.converged = report.result.quiet && report.result.replicasEqual && report.result.seqAtHead && report.result.headlessEqualsReplicas && report.result.savedFilesEqual && report.result.serverSnapshotPathEqual !== false;
+// no user name from a local path in a report that may be committed
+const lad = (process.env.LOCALAPPDATA ?? '').split(path.sep).join('/');
 report.dataDir = DATA.split(path.sep).join('/');
+if (lad) report.dataDir = report.dataDir.replace(lad, '%LOCALAPPDATA%');
 report.durationS = Math.round((Date.now() - t00) / 1000);
 
 // recordings
