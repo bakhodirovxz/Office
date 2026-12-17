@@ -135,6 +135,9 @@
           // the session lost its right to edit while it was away (a protected document's owner came back...): reopen it read only
           var demoted = C.ready && C.edit && !m.edit;
           C.retry = 0; C.fails = 0; C.slot = m.client; C.edit = !!m.edit; C.peers = {};
+          // the answer watchdog times this socket from its welcome: the unsent groups go out again on it, and the last ack before a long cut
+          // would drop it at the next tick before any answer could come (WP10 F2)
+          C.lastAck = Date.now();
           (m.peers || []).forEach(function (p) { C.peers[p.client || ('v' + p.user)] = p; });
           if (!m.edit && m.reason === 'protected') o.note(t('co.protected'));
           fwd(text);

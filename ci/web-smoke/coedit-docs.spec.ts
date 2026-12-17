@@ -396,6 +396,53 @@ test('long poll: a tab whose WebSocket never gets through (a proxy without Upgra
   await closeAll([a, p]);
 });
 
+// WP10 F2 (docs/phase9/wp10.md): back from more than 20 s offline with unsent groups, the answer watchdog (no ack for 20 s while groups are
+// pending: the socket is taken as dead) must time the new socket from its welcome, not from the last ack before the cut. Bob's socket goes
+// through a route that refuses it during the cut and then holds every server message 7 s (a slow link: longer than the watchdog's 5 s tick).
+test('back after a long cut with unsent edits, a slow first answer does not drop the new socket (WP10 F2)', async () => {
+  test.setTimeout(240_000);
+  const key = newKey();
+  const a = await open(key, 'ua', 'Alice');
+  let cut = false, slow = false, after = 0;
+  const live = new Set<{ close: () => Promise<void> }>();
+  const ctx = await context();
+  await ctx.routeWebSocket(/\/live$/, (ws) => {
+    if (cut) { void ws.close(); return; }
+    if (slow) after++;
+    const srv = ws.connectToServer();
+    ws.onMessage((m) => srv.send(m));
+    // held in order (records are seq-ordered): each message 7 s after it came while `slow`
+    let last = 0;
+    srv.onMessage((m) => { if (!slow) return ws.send(m); last = Math.max(last, Date.now() + 7000); setTimeout(() => { try { ws.send(m); } catch { /* closed */ } }, last - Date.now()); });
+    ws.onClose(() => { void srv.close(); live.delete(ws); });
+    srv.onClose(() => { void ws.close(); });
+    live.add(ws);
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${HOST}/host?doc=sample.docx&mode=edit&key=${key}&user=ub&uname=Bob`);
+  await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 120_000 }).toBe('ready');
+  const b: Tab = { ctx, page, ed: page.frames().find((f) => f.url().startsWith(`${DS}/docs-coedit/`))!, wr: page.frames().find((f) => f.url().startsWith(`${DS}/ds/editor`))!, name: 'Bob', problems: [] };
+  await expect.poll(async () => (await probe(b)).room, { timeout: 60_000 }).toBe(true);
+  await converged([a, b]);
+  // the cut: sockets refused, plain requests fail; Bob types while it lasts
+  cut = true;
+  await ctx.setOffline(true);
+  for (const w of [...live]) await w.close();
+  await expect(b.wr.locator('#co-net')).toHaveText(/Offline/, { timeout: 30_000 });
+  await focus(b); await run(b, 'caret.docEnd'); await typeIn(b, ' unsent', 30);
+  expect((await probe(b)).pending).toBeGreaterThan(0);
+  await new Promise((r) => setTimeout(r, 25_000));
+  slow = true; cut = false;
+  await ctx.setOffline(false);
+  // one socket carries it home: the 7 s answer comes long before the 20 s watchdog of the new socket (before the fix the watchdog's next
+  // 5 s tick dropped it, timed from the last ack before the cut, and a second socket was needed: 2)
+  const p = await converged([a, b], 90_000);
+  expect(p.text.toLowerCase()).toContain('unsent');
+  record('wp10F2', { socketsAfterTheCut: after });
+  expect(after, 'sockets opened after the cut').toBe(1);
+  await closeAll([a, b]);
+});
+
 test('closing: an editor that is not the last sends its edits first; the last one, with a copy over 60 KiB, closes through /autosave?seq= and the final file holds its last edit', async () => {
   const key = newKey();
   const a = await open(key, 'ua', 'Alice', 'edit', 'large.docx');
