@@ -2437,7 +2437,13 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
             // linear slider jumped from 100% to 480% within a short drag (issue #67).
             // Narrower on a phone-width dialog, where 220 pt plus the value box overflows and the track vanishes (wordcraft/0204).
             ui.spacing_mut().slider_width = (ui.available_width() - 110.0).clamp(60.0, 220.0);
-            ui.add(egui::Slider::new(percent, 10.0..=500.0).logarithmic(true).step_by(1.0).suffix("%"));
+            // The rail takes the input fill, which is the dialog's own white in the light theme: drawn in the input border's grey, with
+            // the part up to the knob in the selection colour, as Word's zoom slider (wordcraft/0205, QA 2026-12-16 R1).
+            ui.scope(|ui| {
+                let w = &mut ui.visuals_mut().widgets.inactive;
+                w.bg_fill = w.bg_stroke.color;
+                ui.add(egui::Slider::new(percent, 10.0..=500.0).logarithmic(true).step_by(1.0).suffix("%").trailing_fill(true));
+            });
             let mut fit = None;
             ui.horizontal_wrapped(|ui| {
                 if ui.button(tl!("Page width")).clicked() {

@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Thu, 17 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: Zoom slider rail visible; the neutral author follows the interface language
+
+QA 2026-12-16 R1: the slider rail takes the input fill, which is the dialog's own white in the light theme, so only the knob showed; the Zoom slider now draws its rail in the input border grey with the part up to the knob in the selection colour. R5: the neutral "Author" (wordcraft/0200) is set when the app starts, before the interface language applies, so an Uzbek interface kept the English word; it is translated again when the language changes, and only while the session still holds that name.
+---
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index 03ae56de..608723f2 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -2437,7 +2437,13 @@ fn body(app: &mut WordApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+             // linear slider jumped from 100% to 480% within a short drag (issue #67).
+             // Narrower on a phone-width dialog, where 220 pt plus the value box overflows and the track vanishes (wordcraft/0204).
+             ui.spacing_mut().slider_width = (ui.available_width() - 110.0).clamp(60.0, 220.0);
+-            ui.add(egui::Slider::new(percent, 10.0..=500.0).logarithmic(true).step_by(1.0).suffix("%"));
++            // The rail takes the input fill, which is the dialog's own white in the light theme: drawn in the input border's grey, with
++            // the part up to the knob in the selection colour, as Word's zoom slider (wordcraft/0205, QA 2026-12-16 R1).
++            ui.scope(|ui| {
++                let w = &mut ui.visuals_mut().widgets.inactive;
++                w.bg_fill = w.bg_stroke.color;
++                ui.add(egui::Slider::new(percent, 10.0..=500.0).logarithmic(true).step_by(1.0).suffix("%").trailing_fill(true));
++            });
+             let mut fit = None;
+             ui.horizontal_wrapped(|ui| {
+                 if ui.button(tl!("Page width")).clicked() {
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index fd977403..48c33c4f 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -2051,6 +2051,8 @@ impl WordApp {
+             // office overlay (wordcraft/0135, 0201): new documents start on A4 in every interface language (owner decision Q6; the suite
+             // targets Uzbekistan); Options › Region (`prefs.region`) still picks another paper.
+             self.session.set_interface_a4(true);
++            // office overlay (wordcraft/0205): the neutral "Author" follows the interface language (it was set before it applied).
++            crate::office_overlay::retranslate_neutral_author(&mut self.session.author);
+             self.applied_editing = Some(lang);
+         }
+         options::sync(self);
+diff --git a/crates/ui-egui/src/office_overlay.rs b/crates/ui-egui/src/office_overlay.rs
+index b8e9c3ce..7e6077b8 100644
+--- a/crates/ui-egui/src/office_overlay.rs
++++ b/crates/ui-egui/src/office_overlay.rs
+@@ -409,12 +409,30 @@ pub fn replace_placeholder_author(author: &mut String) {
+         let os: Option<String> = None;
+         if let Some(n) = replaced_author(author, os.as_deref()) {
+             *author = n;
++            NEUTRAL_AUTHOR.with_borrow_mut(|k| *k = (*author == crate::tl!("Author")).then(|| author.clone()));
+         }
+     }
+     #[cfg(test)]
+     let _ = author;
+ }
+ 
++thread_local! {
++    /// The neutral name `replace_placeholder_author` wrote, while the session still holds it (wordcraft/0205).
++    static NEUTRAL_AUTHOR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
++}
++
++/// office overlay (wordcraft/0205, QA 2026-12-16 R5): the neutral "Author" is set when the app starts, before the interface language
++/// applies, so an Uzbek interface kept the English word. Called when the language changes: that name, and only while the session still
++/// holds it (not a name the user typed), is translated again.
++pub fn retranslate_neutral_author(author: &mut String) {
++    NEUTRAL_AUTHOR.with_borrow_mut(|k| {
++        if k.as_deref() == Some(author.as_str()) {
++            *author = crate::tl!("Author").to_string();
++            *k = Some(author.clone());
++        }
++    });
++}
++
+ /// The name that replaces `author`, or `None` to keep it: only the placeholder is replaced.
+ pub(crate) fn replaced_author(author: &str, os_name: Option<&str>) -> Option<String> {
+     (author == PLACEHOLDER_AUTHOR)
+@@ -500,4 +518,20 @@ mod author_tests {
+         assert_eq!(replaced_author(PLACEHOLDER_AUTHOR, Some("  ")).as_deref(), Some(neutral.as_str()));
+         assert_eq!(replaced_author("Ada Lovelace", None), None, "a name the user set is kept");
+     }
++
++    #[test]
++    fn neutral_author_follows_the_interface_language_a_typed_name_stays() {
++        crate::i18n::set_current(crate::i18n::Lang::EN);
++        NEUTRAL_AUTHOR.with_borrow_mut(|k| *k = Some(crate::tl!("Author").to_string()));
++        let mut a = crate::tl!("Author").to_string();
++        crate::i18n::set_current(crate::i18n::Lang::from_pref("tr"));
++        retranslate_neutral_author(&mut a);
++        assert_eq!(a, crate::tl!("Author"));
++        let mut typed = "Ada".to_string();
++        retranslate_neutral_author(&mut typed);
++        assert_eq!(typed, "Ada");
++        crate::i18n::set_current(crate::i18n::Lang::EN);
++        retranslate_neutral_author(&mut a);
++        assert_eq!(a, "Author", "and back when the language changes again");
++    }
+ }

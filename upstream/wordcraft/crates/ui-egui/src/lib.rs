@@ -2051,6 +2051,8 @@ impl WordApp {
             // office overlay (wordcraft/0135, 0201): new documents start on A4 in every interface language (owner decision Q6; the suite
             // targets Uzbekistan); Options › Region (`prefs.region`) still picks another paper.
             self.session.set_interface_a4(true);
+            // office overlay (wordcraft/0205): the neutral "Author" follows the interface language (it was set before it applied).
+            crate::office_overlay::retranslate_neutral_author(&mut self.session.author);
             self.applied_editing = Some(lang);
         }
         options::sync(self);
