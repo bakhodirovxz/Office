@@ -43,7 +43,8 @@
   async function refusal(r) {
     var e = new Error('HTTP ' + r.status);
     e.status = r.status;
-    try { var j = (await r.json()).error; e.code = j.code; e.message += ': ' + j.message; } catch (x) { /* not our JSON */ }
+    // a co-editing refusal is {ok: false, reason} (409): its reason is kept for the long poll's join (WP10 F3)
+    try { var b = await r.json(); e.reason = b.reason; var j = b.error; e.code = j.code; e.message += ': ' + j.message; } catch (x) { /* not our JSON */ }
     return e;
   }
   // 401 and 403 -> -20 (the ONLYOFFICE code for a rejected token), no document -> -4, anything else -> -1
