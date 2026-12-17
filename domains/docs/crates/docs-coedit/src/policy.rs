@@ -174,6 +174,44 @@ fn runs_tracked(runs: &[Run], slot: u32) -> bool {
     !runs.is_empty() && runs.iter().all(|r| run_ok(&r.props, slot, true))
 }
 
+/// Stamps one comment or revision record (see [`admit`]): true when it rewrote the author or the date.
+#[allow(clippy::too_many_arguments)]
+fn stamp(
+    who: &Who,
+    known: &dyn Fn(Kind, u32) -> Option<(String, String)>,
+    date: &str,
+    out: &mut Admitted,
+    seen: &mut BTreeSet<(u8, u32)>,
+    kind: Kind,
+    id: u32,
+    author: &mut String,
+    when: &mut String,
+) -> Result<bool, &'static str> {
+    let (want_author, want_date) = if own(who.slot, id) {
+        if *author != who.name {
+            return Err("forged");
+        }
+        let d = known(kind, id).map_or_else(|| date.to_string(), |k| k.1);
+        (who.name.to_string(), d)
+    } else if let Some(k) = known(kind, id) {
+        k
+    } else if slot_of(id) != 0 {
+        // a member's range, but not the sender's and not made through this room: an author the room cannot vouch for
+        return Err("forged");
+    } else {
+        return Ok(false);
+    };
+    let fixed = *author != want_author || *when != want_date;
+    if fixed {
+        *author = want_author.clone();
+        *when = want_date.clone();
+    }
+    if own(who.slot, id) && seen.insert((kind as u8, id)) {
+        out.records.push((kind, id, want_author, want_date));
+    }
+    Ok(fixed)
+}
+
 /// Checks and stamps one payload. `known(kind, id)` = the (author, date) the server stamped when the record was made, if it knows.
 /// Err: `read_only` (view), `bad_steps` (does not decode), `passthrough`, `forbidden` (a step the level may not send) or `forged` (an
 /// author other than the session's user on a record of the sender's own range, or any author on a record of another member's range
@@ -215,31 +253,24 @@ pub fn admit(who: &Who, known: &dyn Fn(Kind, u32) -> Option<(String, String)>, b
                 (Kind::Comment, *id, &mut c.author, &mut c.date, fixed)
             }
             Step::RevSet { id, rev: Some(r) } => (Kind::Revision, *id, &mut r.author, &mut r.date, false),
+            // the whole revision list (the coarse fallback, edit level only) carries every record's author: each one is stamped by
+            // the same rule as a `revSet`, or the list would forge any author past it (WP12 security review S2)
+            Step::DocSet { key, value } if key == "revisions" => {
+                let mut list: Vec<(u32, wordcraft_doc::Revision)> = serde_json::from_str(value).map_err(|_| "bad_steps")?;
+                let mut fixed = false;
+                for (id, r) in &mut list {
+                    fixed |= stamp(who, known, &date, &mut out, &mut seen, Kind::Revision, *id, &mut r.author, &mut r.date)?;
+                }
+                if fixed {
+                    *value = serde_json::to_string(&list).map_err(|_| "bad_steps")?;
+                    changed = true;
+                }
+                continue;
+            }
             _ => continue,
         };
         changed |= fixed;
-        let (want_author, want_date) = if own(who.slot, id) {
-            if *author != who.name {
-                return Err("forged");
-            }
-            let d = known(kind, id).map_or_else(|| date.clone(), |k| k.1);
-            (who.name.to_string(), d)
-        } else if let Some(k) = known(kind, id) {
-            k
-        } else if slot_of(id) != 0 {
-            // a member's range, but not the sender's and not made through this room: an author the room cannot vouch for
-            return Err("forged");
-        } else {
-            continue;
-        };
-        if *author != want_author || *when != want_date {
-            *author = want_author.clone();
-            *when = want_date.clone();
-            changed = true;
-        }
-        if own(who.slot, id) && seen.insert((kind as u8, id)) {
-            out.records.push((kind, id, want_author, want_date));
-        }
+        changed |= stamp(who, known, &date, &mut out, &mut seen, kind, id, author, when)?;
     }
     if changed {
         out.payload = Some(encode(&steps));
@@ -512,5 +543,33 @@ mod tests {
     fn dates_are_iso_utc() {
         assert_eq!(iso(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso(951_782_400_000 + 1000 * 3661), "2000-02-29T01:01:01Z");
+    }
+
+    /// WP12 security review S2: the whole revision list (`docSet revisions`, the coarse fallback) is stamped record by record, as a
+    /// `revSet` is: an edit session cannot forge an author through it.
+    #[test]
+    fn the_whole_revision_list_is_stamped_like_a_rev_set() {
+        let list = |entries: Vec<(u32, &str)>| {
+            let v: Vec<(u32, Revision)> = entries
+                .into_iter()
+                .map(|(i, a)| (i, Revision { kind: RevisionKind::Insert, author: a.into(), date: "x".into(), move_name: None }))
+                .collect();
+            json!({"docSet": {"key": "revisions", "value": serde_json::to_string(&v).unwrap()}})
+        };
+        let theirs = (4 << 21) | 9;
+        // an own record with another author, a member's record the room never stamped: forged
+        assert_eq!(why(Level::Edit, vec![list(vec![(id(1), "Boss")])]), "forged");
+        assert_eq!(why(Level::Edit, vec![list(vec![(theirs, "Boss")])]), "forged");
+        // a member's known record gets back the author and date the room stamped; an own one gets the server's date
+        let known = |_: Kind, i: u32| (i == theirs).then(|| ("Bob".to_string(), "2021-01-01T00:00:00Z".to_string()));
+        let a = admit(&who(Level::Edit), &known, &pay(vec![list(vec![(theirs, "Mallory"), (id(1), "Ana"), (5, "Imported")])])).unwrap();
+        let steps = decode(a.payload.as_deref().unwrap()).unwrap();
+        let Step::DocSet { value, .. } = &steps[0] else { panic!() };
+        let got: Vec<(u32, Revision)> = serde_json::from_str(value).unwrap();
+        let who_when: Vec<(u32, &str, &str)> = got.iter().map(|(i, r)| (*i, r.author.as_str(), r.date.as_str())).collect();
+        assert_eq!(who_when, vec![(theirs, "Bob", "2021-01-01T00:00:00Z"), (id(1), "Ana", "2027-01-15T08:00:00Z"), (5, "Imported", "x")]);
+        assert_eq!(a.records, vec![(Kind::Revision, id(1), "Ana".into(), "2027-01-15T08:00:00Z".into())]);
+        // a list no replica can read is refused, not passed on
+        assert_eq!(why(Level::Edit, vec![json!({"docSet": {"key": "revisions", "value": "[1"}})]), "bad_steps");
     }
 }
