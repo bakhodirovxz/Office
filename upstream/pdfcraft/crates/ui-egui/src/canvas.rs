@@ -2004,7 +2004,10 @@ impl DocView {
                 for p in &info.pages {
                     let (w, h) = self.display_size(p);
                     let size = vec2(w * s, h * s);
-                    rects.push(Rect::from_min_size(pos2((self.side_left() + (content_w - self.side_left() - self.side() - size.x) / 2.0).max(self.side_left()), y), size));
+                    rects.push(Rect::from_min_size(
+                        pos2((self.side_left() + (content_w - self.side_left() - self.side() - size.x) / 2.0).max(self.side_left()), y),
+                        size,
+                    ));
                     y += size.y + GAP;
                 }
             }
