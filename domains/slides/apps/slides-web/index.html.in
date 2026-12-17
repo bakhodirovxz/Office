@@ -28,10 +28,13 @@
   </script>
   <link data-trunk rel="icon" href="{{FAVICON}}" />
   <style>
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #262626; }
+    /* The cover takes the editor's own background: light unless the shell's ?theme= or the system asks for dark (QA R11) */
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f0f0f0; }
     #deckcraft_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
     #deckcraft_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      color: #b8b8b8; font: 14px system-ui, sans-serif; pointer-events: none; }
+      color: #5c5c5c; font: 14px system-ui, sans-serif; pointer-events: none; }
+    @media (prefers-color-scheme: dark) { :root:not(.light) body { background: #262626; } :root:not(.light) #deckcraft_loading { color: #b8b8b8; } }
+    :root.dark body { background: #262626; } :root.dark #deckcraft_loading { color: #b8b8b8; }
   </style>
 </head>
 <body>
@@ -41,7 +44,8 @@
     /* The loading line follows the page language: ?lang= (the shell's), else the browser's. English is the markup's own text; the name is the brand's name in that language (QA R6). */
     (() => { const l = (new URLSearchParams(location.search).get('lang') || navigator.language || 'en').toLowerCase(), e = document.getElementById('deckcraft_loading'), D = e.dataset,
         f = l.startsWith('ru') ? 'Загрузка ' + D.nameRu + '…' : l.startsWith('uz') ? (/cyrl/.test(l) ? D.nameUzCyrl + ' юкланмоқда…' : D.nameUzLatn + ' yuklanmoqda…') : null;
-      if (f) e.textContent = f; })();
+      if (f) e.textContent = f;
+      const th = new URLSearchParams(location.search).get('theme'); if (th === 'light' || th === 'dark') document.documentElement.classList.add(th); })();
   </script>
 </body>
 </html>
