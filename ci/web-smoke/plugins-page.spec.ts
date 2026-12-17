@@ -44,7 +44,7 @@ window.__st = {
   policy: ${JSON.stringify(policy)},
   items: [
     { id: 'demo.plugin', version: '1.0.0', name: { en: 'Demo plugin', ru: 'Демо-плагин' }, publisher: 'Test publisher', document: 'write', network: ['https://api.example.org'], grant: [], enabled: false, machine: false, sha256: 'a'.repeat(64), problem: null, verified: true, removable: true },
-    { id: 'it.plugin', version: '2.0.0', name: { en: 'IT plugin' }, publisher: 'IT', document: 'read', network: [], grant: [], enabled: false, machine: true, sha256: 'b'.repeat(64), problem: 'the package changed since it was installed', verified: false, removable: false },
+    { id: 'it.plugin', version: '2.0.0', name: { en: 'IT plugin' }, publisher: 'First-party', document: 'read', network: [], grant: [], enabled: false, machine: true, sha256: 'b'.repeat(64), problem: 'the package changed since it was installed', verified: false, removable: false },
     { id: null, name: { en: '<img src=x onerror=window.__xss=1>' }, enabled: false, machine: false, problem: 'plugin.wasm is over 4 MiB', verified: false, removable: false },
   ],
 };
@@ -104,6 +104,9 @@ test('the list: names, state, a refused package, plain text only', async ({ page
   await expect(list.getByRole('heading', { name: /Demo plugin/ })).toBeVisible();
   await expect(list.getByText(fill(en['plg.page.publisher'], { publisher: 'Test publisher' }))).toBeVisible();
   await expect(list.getByText(en['plg.page.doc.write'])).toBeVisible();
+  // the reserved publisher of our own plugins is shown translated, the access sentence on its own line (QA R4)
+  await expect(list.getByText(fill(en['plg.page.publisher'], { publisher: en['plg.page.firstparty'] }), { exact: true })).toBeVisible();
+  await expect(list.getByText(en['plg.page.doc.read'], { exact: true })).toBeVisible();
   // a package of the administrator that no longer matches its record: shown with the reason, cannot be turned on
   await expect(list.getByText(en['plg.page.machine'])).toBeVisible();
   await expect(list.getByRole('alert').filter({ hasText: 'the package changed' })).toBeVisible();

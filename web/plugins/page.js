@@ -24,7 +24,9 @@
     return el('li', {},
       el('h3', {}, name(it.name), it.version ? el('span', { className: 'muted' }, ' ' + t('plg.page.version', { version: it.version })) : ''),
       it.problem ? el('p', { className: 'error', role: 'alert' }, t('plg.page.problem', { problem: it.problem })) : '',
-      it.publisher ? el('p', { className: 'muted' }, t('plg.page.publisher', { publisher: it.publisher }), ' ', t(doc)) : '',
+      // "First-party" is the reserved publisher of our own plugins: shown translated; the access sentence gets its own line (QA R4)
+      it.publisher ? el('p', { className: 'muted' }, t('plg.page.publisher', { publisher: it.publisher === 'First-party' ? t('plg.page.firstparty') : it.publisher })) : '',
+      it.publisher ? el('p', { className: 'muted' }, t(doc)) : '',
       it.machine ? el('p', { className: 'muted' }, t('plg.page.machine')) : '',
       it.id && !it.problem ? el('p', { className: 'muted' }, t(it.verified ? 'plg.page.verified' : 'plg.page.unsigned')) : '',   // a note, not an alarm: red is for a broken package
       it.id ? box(id('en'), !!it.enabled, !!it.problem, t('plg.page.enabled'), (on) => send({ type: 'plugins_enable', id: it.id, enabled: on })) : '',
