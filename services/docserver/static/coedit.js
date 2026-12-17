@@ -213,7 +213,9 @@
     }
     async function pollHello(gen) {
       try { await o.api('/steps', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: 'hello', seq: C.seq }) }); }
-      catch (e) { return lost(gen, true); }
+      // a join refused by the room (resync, bad_seq, room_closed...) is handled as the socket's `refused` at join is, not as a network failure
+      // that is asked again for good (WP10 F3)
+      catch (e) { return e && e.status === 409 && e.reason ? refusedAtJoin(e.reason) : lost(gen, true); }
       C.cursor = 0;
       while (gen === C.gen && !C.closed) {
         var r;

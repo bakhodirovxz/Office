@@ -396,6 +396,49 @@ test('long poll: a tab whose WebSocket never gets through (a proxy without Upgra
   await closeAll([a, p]);
 });
 
+// WP10 F3 (docs/phase9/wp10.md): a long-poll member that comes back after the room's snapshot moved the records it lacks to the archive is
+// refused at its hello (`resync`) and must reload the document, as a socket member does. Before the fix the poll path took the 409 for a
+// network failure and asked again every 10 s for good: the phone of WP10 run 2 stayed offline to the end. The room snapshots at an eighth
+// of `coedit_max_log_mb` (1 here: 128 KiB), built by the engine tool, so this needs DOCS_CLI.
+test('long poll: back after a snapshot moved what it lacks to the archive, the member reloads instead of asking forever (WP10 F3)', async () => {
+  test.skip(!process.env.DOCS_CLI, 'the room makes snapshots only with the engine tool (DOCS_CLI)');
+  test.setTimeout(300_000);
+  const plain = toml;
+  await stopDs();
+  fs.writeFileSync(path.join(dir, 'api.toml'), plain.replace('coedit = true', 'coedit = true\ncoedit_max_log_mb = 1'));
+  await startDs();
+  try {
+    const key = newKey();
+    const a = await open(key, 'ua', 'Alice');
+    const ctx = await context();
+    await ctx.routeWebSocket(/\/live$/, (ws) => ws.close());
+    const page = await ctx.newPage();
+    await page.goto(`${HOST}/host?doc=sample.docx&mode=edit&key=${key}&user=up&uname=Poll`);
+    await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 120_000 }).toBe('ready');
+    const p: Tab = { ctx, page, ed: page.frames().find((f) => f.url().startsWith(`${DS}/docs-coedit/`))!, wr: page.frames().find((f) => f.url().startsWith(`${DS}/ds/editor`))!, name: 'Poll', problems: [] };
+    await expect(p.wr.locator('body')).toHaveAttribute('data-coedit-transport', 'poll', { timeout: 60_000 });
+    await converged([a, p]);
+    const pSeq = (await probe(p)).seq;
+    await ctx.setOffline(true);
+    await expect(p.wr.locator('#co-net')).toHaveText(/Offline/, { timeout: 30_000 });
+    // Alice pastes 12 x 12 KiB (one group each, under coedit_max_step_kb = 16): the log passes 128 KiB and the room snapshots past pSeq
+    const n0 = auditLines().length;
+    await focus(a); await run(a, 'caret.docEnd');
+    for (let i = 0; i < 12; i++) await a.page.keyboard.insertText(` PASTE${i} ` + 'y'.repeat(12 * 1024));
+    await expect.poll(async () => (await probe(a)).pending, { timeout: 60_000 }).toBe(0);
+    await expect.poll(() => auditLines().slice(n0).map((l) => JSON.parse(l)).some((l) => l.event === 'coedit.snapshot' && l.stored && l.seq > pSeq), { timeout: 120_000 }).toBe(true);
+    await ctx.setOffline(false);
+    const q = await converged([a, p], 120_000);
+    expect(q.text).toContain('PASTE11');
+    record('wp10F3', { pSeqBeforeTheCut: pSeq, head: q.seq });
+    await closeAll([a, p]);
+  } finally {
+    await stopDs();
+    fs.writeFileSync(path.join(dir, 'api.toml'), plain);
+    await startDs();
+  }
+});
+
 // WP10 F2 (docs/phase9/wp10.md): back from more than 20 s offline with unsent groups, the answer watchdog (no ack for 20 s while groups are
 // pending: the socket is taken as dead) must time the new socket from its welcome, not from the last ack before the cut. Bob's socket goes
 // through a route that refuses it during the cut and then holds every server message 7 s (a slow link: longer than the watchdog's 5 s tick).
