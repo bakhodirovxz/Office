@@ -429,10 +429,28 @@ pub fn replace_placeholder_author(author: &mut String) {
         let os: Option<String> = None;
         if let Some(n) = replaced_author(author, os.as_deref()) {
             *author = n;
+            NEUTRAL_AUTHOR.with_borrow_mut(|k| *k = (*author == crate::tl!("Author")).then(|| author.clone()));
         }
     }
     #[cfg(test)]
     let _ = author;
+}
+
+thread_local! {
+    /// The neutral name `replace_placeholder_author` wrote, while the session still holds it (wordcraft/0205).
+    static NEUTRAL_AUTHOR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// office overlay (wordcraft/0205, QA 2026-12-16 R5): the neutral "Author" is set when the app starts, before the interface language
+/// applies, so an Uzbek interface kept the English word. Called when the language changes: that name, and only while the session still
+/// holds it (not a name the user typed), is translated again.
+pub fn retranslate_neutral_author(author: &mut String) {
+    NEUTRAL_AUTHOR.with_borrow_mut(|k| {
+        if k.as_deref() == Some(author.as_str()) {
+            *author = crate::tl!("Author").to_string();
+            *k = Some(author.clone());
+        }
+    });
 }
 
 /// The name that replaces `author`, or `None` to keep it: only the placeholder is replaced.
@@ -519,5 +537,21 @@ mod author_tests {
         assert!(!neutral.contains("WordCraft"));
         assert_eq!(replaced_author(PLACEHOLDER_AUTHOR, Some("  ")).as_deref(), Some(neutral.as_str()));
         assert_eq!(replaced_author("Ada Lovelace", None), None, "a name the user set is kept");
+    }
+
+    #[test]
+    fn neutral_author_follows_the_interface_language_a_typed_name_stays() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        NEUTRAL_AUTHOR.with_borrow_mut(|k| *k = Some(crate::tl!("Author").to_string()));
+        let mut a = crate::tl!("Author").to_string();
+        crate::i18n::set_current(crate::i18n::Lang::from_pref("tr"));
+        retranslate_neutral_author(&mut a);
+        assert_eq!(a, crate::tl!("Author"));
+        let mut typed = "Ada".to_string();
+        retranslate_neutral_author(&mut typed);
+        assert_eq!(typed, "Ada");
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        retranslate_neutral_author(&mut a);
+        assert_eq!(a, "Author", "and back when the language changes again");
     }
 }
