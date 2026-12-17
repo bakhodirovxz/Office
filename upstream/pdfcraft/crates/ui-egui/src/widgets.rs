@@ -31,9 +31,24 @@ pub fn modal(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug) ->
 /// Show [`modal`], outline its controls, and remember the card rect for layout checks.
 pub fn show_modal<R>(ctx: &egui::Context, id: &str, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
     let stored = egui::Id::new(id);
-    modal(ctx, id).show(ctx, |ui| {
+    // office overlay (pdfcraft/0143): a modal opens with a fresh sizing pass (the shared "dialog" area kept the last dialog's size, so a
+    // shorter one centred its buttons in a big gap) and is at most the window high less a margin: a taller body scrolls, its top in view.
+    let opening = !ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, stored)));
+    let fit = stored.with("content_height");
+    if opening {
+        ctx.data_mut(|d| d.remove::<f32>(fit));
+    }
+    let room = (ctx.content_rect().height() - 2.0 * f32::from(DIALOG_PAD_Y) - 32.0).max(120.0);
+    let height = ctx.data(|d| d.get_temp::<f32>(fit)).map_or(room, |h| h.min(room));
+    modal(ctx, id).area(egui::Modal::default_area(stored).sizing_pass(opening)).show(ctx, |ui| {
         begin_dialog(ui);
-        let inner = content(ui);
+        let mut scroll = egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height);
+        if opening {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        let shown = scroll.show(ui, content);
+        ui.ctx().data_mut(|d| d.insert_temp(fit, shown.content_size.y));
+        let inner = shown.inner;
         // The frame's stroke sits outside this content rect; the stored card is the fill.
         let card = ui.min_rect().expand2(egui::vec2(f32::from(DIALOG_PAD_X), f32::from(DIALOG_PAD_Y)));
         ui.ctx().data_mut(|d| d.insert_temp(stored.with("card"), card));
