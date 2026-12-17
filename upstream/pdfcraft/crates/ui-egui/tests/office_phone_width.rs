@@ -142,3 +142,81 @@ fn a_found_line_is_shown_below_the_find_bar_on_a_phone() {
     let y = v.glyph_screen_pos(0, 0).expect("the match is on screen").y;
     assert!(y - top >= 70.0, "the match is {} px below the top of the document area", y - top);
 }
+
+/// A finger tap as a phone's WebView delivers it: the touch's start and end arrive in one frame.
+fn tap_button(h: &mut Harness<'_, PdfCraftApp>, label: &str) {
+    let pos = h
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("no button {label}"))
+        .rect()
+        .center();
+    let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    h.input_mut().events.extend([egui::Event::PointerMoved(pos), press(true), press(false), egui::Event::PointerGone]);
+    h.run_steps(3);
+}
+
+fn run_in_palette(h: &mut Harness<'_, PdfCraftApp>, query: &str) {
+    h.event(egui::Event::Text(query.into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+}
+
+// office overlay (pdfcraft/0142): QA 2026-12-17, a tap (press and release in one frame) on the toolbar's search icon opened the
+// palette only once: the press counted as a click outside the rectangle the palette had when it was last open.
+#[test]
+fn the_search_icon_opens_the_palette_again_after_it_was_closed() {
+    let mut h = phone();
+    tap_button(&mut h, "Find tools and commands");
+    assert!(h.state().palette_open, "the first tap opens the palette");
+    run_in_palette(&mut h, "Find");
+    assert!(!h.state().palette_open, "running a command closes the palette");
+    tap_button(&mut h, "Close (Esc)");
+    let app = h.state();
+    assert!(app.views[app.active.unwrap()].find.is_none(), "the find bar's X closes it");
+    tap_button(&mut h, "Find tools and commands");
+    assert!(h.state().palette_open, "the icon opens the palette after a command ran from it");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().palette_open, "Escape closes the palette");
+    tap_button(&mut h, "Find tools and commands");
+    assert!(h.state().palette_open, "the icon opens the palette after Escape closed it");
+}
+
+// office overlay (pdfcraft/0142): QA 2026-12-17, Find run from the palette leaves the keyboard in the find bar's field. On the web a
+// frame without a focused text field (no IME output) blurs eframe's text agent, which hides a phone's soft keyboard.
+#[test]
+fn find_run_from_the_palette_focuses_the_find_field() {
+    let mut h = phone();
+    tap_button(&mut h, "Find tools and commands");
+    h.event(egui::Event::Text("Find".into()));
+    h.run_steps(2);
+    assert!(h.output().platform_output.ime.is_some(), "the palette field edits text");
+    let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    h.input_mut().events.push(key(true));
+    h.step();
+    assert!(h.output().platform_output.ime.is_some(), "the frame that ran Find kept a text field focused");
+    h.input_mut().events.push(key(false));
+    for frame in 0..3 {
+        h.step();
+        assert!(h.output().platform_output.ime.is_some(), "frame {frame} after Find has no focused text field");
+    }
+    let app = h.state();
+    assert!(app.views[app.active.unwrap()].find.is_some(), "Find opened the find bar");
+    assert!(h.ctx.memory(|m| m.has_focus(egui::Id::new("find-input"))), "focus is on {:?}", h.ctx.memory(|m| m.focused()));
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.views[app.active.unwrap()].find.as_ref().map(|f| f.query.as_str()), Some("abc"), "typed text reaches the find field");
+}
+
+// office overlay (pdfcraft/0142): QA 2026-12-17, Find text and redact on a phone: the dialog card stays inside the window.
+#[test]
+fn find_and_redact_fits_a_phone() {
+    let mut h = phone();
+    h.state_mut().run_command("redact.search");
+    h.run_steps(4);
+    let card = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("dialog").with("card"))).expect("the dialog is shown");
+    assert!(card.left() >= 0.0 && card.right() <= 360.0, "dialog card {card:?} is wider than the 360-point window");
+}

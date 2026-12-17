@@ -42,6 +42,9 @@ fn score(hay: &str, needle: &str) -> Option<usize> {
 pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let palette_rect_id = egui::Id::new("palette_rect");
     if !app.palette_open {
+        // office overlay (pdfcraft/0142): forget the last rectangle, or the tap that opens the palette again (its press and release in
+        // one frame on a phone) counts as a click outside it and closes it at once.
+        ctx.data_mut(|data| data.remove::<Rect>(palette_rect_id));
         return;
     }
     let t = Tokens::get(ctx);
@@ -158,7 +161,10 @@ pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
                             .hint_text(tl!("Search tools and commands…"))
                             .frame(egui::Frame::NONE)
                             .font(theme::regular(15.0))
-                            .desired_width(f32::INFINITY),
+                            .desired_width(f32::INFINITY)
+                            // office overlay (pdfcraft/0142): Enter keeps the field focused, so the frame that runs a command (Find)
+                            // still edits text and a phone's soft keyboard is not hidden on its way to the find bar.
+                            .return_key(None),
                     );
                     // Enter runs the selected hit while the field is focused or relinquishing focus.
                     if (r.has_focus() || r.lost_focus())
