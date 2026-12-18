@@ -88,20 +88,19 @@ All tagged with the seq the sent bytes contain, as `?seq=N`:
 - **Autosave** `POST /ds/session/{sid}/autosave?seq=N`: the recovery copy (a .docx), as outside a room; it no longer moves the room's
   snapshot (`"snapshot": false`).
   The session's recovery copy keeps the seq it names (`autosave.seq`).
-- **The room's final file** (the last editor gone; a room only comment or review sessions joined finishes the same way when the last of them closes and the log holds groups, so its comments reach the host, review M1/M2): the snapshot when it holds the whole log; else, with the engine
-  tool, the snapshot with the log applied (preferred to any client's copy); else the newest by seq of the closing editor's copy, the
-  room's newest save, the closing session's recovery copy and the snapshot when it is a file (`coedit.final_stale` audited when behind).
+- **The room's final file** (the last editor gone; a room only comment or review sessions joined finishes the same way when the last of them closes and the log holds groups, so its comments reach the host, review M1/M2): the snapshot when it is a file holding the whole log; else, with the engine tool, the snapshot with the log applied, and nothing else (WP12 S7: no client's copy is final then; when it cannot be made the finish is deferred and the idle close tries again; after 12 tries the host gets status 3 without a url, the log and the copies stay on disk); without the engine tool (an operator override, warned at start) the newest by seq of the closing editor's copy, the room's newest save, the closing session's recovery copy and the snapshot when it is a file (`coedit.final_stale` audited when behind).
 - **A close of an editor that is not the last** with a copy (H1): the copy is kept as that session's recovery copy (a version of its
   own history at the quiet close) and audited (`coedit.close_copy`), never dropped.
 - **Save / forcesave** `POST /ds/session/{sid}/save?seq=N`: `N` above the head is **409 `catch_up`**. With the engine tool (`coedit_cli`)
-  the stored file is the server's own (the snapshot with the log applied, at the head), never the client's bytes; without it the
+  the stored file is the server's own (the snapshot with the log applied, at the head), never the client's bytes, and a save it cannot
+  build now is a 409 (WP12 S7; the editor retries, then shows the error); without it the
   client's copy is stored, and since the p9-web review (M6) a copy a little behind the head is taken too (a busy room no longer
   refuses every save). The room remembers the newest save (`room.json` `saved`: seq, session, version) as a candidate for its final
   file. Callback status 6 with `users` = you and `actions` `[{type:2}]`.
 - **Close** `POST /ds/session/{sid}/close?seq=N` with the final copy as the body (as today): used as the room's final file when `N` is
-  the head. Not the last editor: the server answers `{"status":null,"callback":"ok"|null}` (the status 1 for the disconnect, when it was
-  sent) and does nothing else. The last editor: after `coedit_grace_s` the server makes the file (this copy, else the snapshot with the log applied by
-  `docs-cli coedit-apply`, else the newest saved copy), sends status 2 or 4 and ends the room; the answer is `callback: "deferred"`.
+  the head only without the engine tool (WP12 S7). Not the last editor: the server answers `{"status":null,"callback":"ok"|null}` (the status 1 for the disconnect, when it was
+  sent) and does nothing else. The last editor: after `coedit_grace_s` the server makes the file (with the engine tool only the snapshot with the log applied by
+  `docs-cli coedit-apply`; without it this copy, else the newest saved copy), sends status 2 or 4 and ends the room; the answer is `callback: "deferred"`.
 - A page killed without a close: the idle close does the same after `close_idle_minutes`.
 
 ## Limits and refusals (config keys, `packaging/docserver/README.md`)

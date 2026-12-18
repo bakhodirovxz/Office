@@ -19,8 +19,8 @@ with its own seeded random edit script through real input, its own shaped link a
 replicas' model hashes, the server's headless apply of the whole room log (0 failed steps), the server's snapshot + tail, and five saved
 files read back equal (`wp10.md:142-170`, `evidence/wp10/run-s{1,2,3}.json` `converged: true`, `problems: []`). The harness found two
 real client bugs (F2, F3) that are fixed with spec tests. The security review found **no Critical or High**; 3 Medium and 2 Low fixed,
-S7 (Medium) fixed on 2026-12-18 under the owner's delegation, **S8-S12 (Low) open** (section 2). CI on the final head is green **except
-`queue`**, which is red on a REGISTER category check that came with the phase-6 QA merges (section 6). Not proven: a real phone
+S7 (Medium) fixed on 2026-12-18 under the owner's delegation, **S8-S12 (Low) open** (section 2). CI on the final head is green (section 6; `queue` was red on a REGISTER category
+check from the phase-6 QA rows and was fixed on `phase-6` and merged forward, 6139f6fd). Not proven: a real phone
 (emulator on SwiftShader and an HDD), a real network (one machine, loopback, a shaping proxy), and the integrator Docker rehearsal with
 two users (section 8).
 
@@ -183,7 +183,7 @@ it were followed by a re-run of that job.
 | docserver (before S7) | ok | c3622f3f | `p9ds-1218.log`: clippy, Rust tests, Playwright docserver 41 passed (`:462`), bridges, co-edit spec 14 passed + 1 skipped (`:526-530`: the F3 test needs `DOCS_CLI`, which `ci.sh` did not pass; fixed in `2db8b8f2`) |
 | co-edit spec with `DOCS_CLI` | ok | c3622f3f | **15 of 15** incl. the WP10 F2/F3 tests (`coedit-cli-1218.log`) |
 | coedit | ok | 2db8b8f2 | unit, codec, suite, s0, review, docs-coedit-web 15 (`coedit-job-1218.log:202-403`); fuzz 200 sessions (section 4) |
-| queue | **red** | 3b598ddb | verify-queue all repos ok; **`cargo xt register check` fails**: `REGISTER.md:153: unknown category 'ui'` in the run (`p9gate-ci.log:24`), and `REGISTER.md:154` re-run on 3b598ddb today. Five rows from the phase-6 QA patches carry categories the checker does not know: `ui` (wordcraft/0205, pdfcraft/0141-0143) and `privacy` (pdfcraft/0140), against `xtask/src/main.rs:61-64`. The same rows and list are on `phase-6` and `phase-7` (read, not run there). 314 patch files = 314 REGISTER rows (counted on 3b598ddb). Not fixed here: the fix belongs on `phase-6`, merged forward (section 8) |
+| queue | ok after a fix | 70a52dcc | first red: `cargo xt register check` failed with `REGISTER.md:153: unknown category 'ui'` (`p9gate-ci.log:24`): five rows from the phase-6 QA patches carried categories the checker does not know (`ui`: wordcraft/0205, pdfcraft/0141-0143; `privacy`: pdfcraft/0140; `xtask/src/main.rs:61-64`). Re-filed as `mobile` and `ci-fix` on `phase-6` (6139f6fd), merged 6 -> 7 -> 9; register check phase-6 284/284, phase-7 307/307, phase-9 314/314; `ci.sh queue` on 70a52dcc ok (verify-queue all, register check, quarantine 38 entries) |
 | lint | ok | 2db8b8f2 | upstream clippy warnings all baselined |
 | gen-check | ok | 2db8b8f2 | gen-domain, plugin commands, lockdiff x4 |
 | deny | ok | 2db8b8f2 | root and domains (the services graph is checked in `convert`) |
@@ -217,8 +217,8 @@ it were followed by a re-run of that job.
 
 ## 8. What failed, and what is still unknown
 
-- **`queue` is red** on this head and, by the same rows, on `phase-6` and `phase-7` (section 6). Small fix on `phase-6`: add `ui` and
-  `privacy` to `CATEGORIES` or re-file the five rows (`mobile`), then merge forward. Not an owner decision.
+- **`queue` was red** (five REGISTER rows with unknown categories, from the phase-6 QA patches): fixed on `phase-6` and merged forward
+  (section 6).
 - **Not a phone.** The mobile leg is Chrome on the `HRM_Pixel_8` emulator (SwiftShader, a 4-core guest, the AVD on an HDD); its numbers
   are not phone numbers. Only text, Enter and Backspace went through Gboard; shortcuts and caret placement went over CDP
   (`wp10.md:238-241`). Phase 6 WP14 (the phone) is still open.
@@ -249,7 +249,7 @@ it were followed by a re-run of that job.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| 1 | **The Phase 9 gate ("go")**, Docs scope | **Go**: three consecutive 10-minute three-user runs converged on web and the Android emulator (section 1), no Critical or High finding is open, every Medium is fixed with a test, and CI is green except the `queue` category check, which is a bookkeeping fix on `phase-6` (section 6). Not a phone, as Phase 6 and 7 |
+| 1 | **The Phase 9 gate ("go")**, Docs scope | **Go**: three consecutive 10-minute three-user runs converged on web and the Android emulator (section 1), no Critical or High finding is open, every Medium is fixed with a test, and CI is green (section 6). Not a phone, as Phase 6 and 7 |
 | 2 | **What comes next: Phase 10 (release and operations) or Sheets co-editing (WP13, +8 d likely, `PLAN.md:527-530`) first** | **Phase 10 next**, as the brief orders it and as priority fidelity -> mobile -> co-editing implies; WP13/WP14 after v1, or earlier only if an integrator asks for Sheets co-editing |
 | 3 | **Phase 9 follow-ups before the Phase 10 security review**: S9 (protection check as the engine's), S10 (refuse history restore while a room is live), S11 (coalesce status 1), F3b (ignore socket failures just after `online`), the comment/review-only editing UI (needs strings in four catalogs) | **Do them as Phase 9 follow-ups on `phase-9`** (small, each with a test), so the Phase 10 whole-system review starts from no known co-edit item; **S8 and S12 stay documented** (S8 needs a server-side model; S12: hosts that need revocation sign configs with a short `exp`) |
 | 4 | **Accept for v1 the measured co-editing behaviours**: F10 (a long offline period can cost a user a sentence, told in the notices panel, never silent; O6), F7 (many rejects on slow links under rule B, nothing lost), F8 (`core.revision` not counted in the room's final file) | **Accept**; analyse the seed-2 drop of 86 groups one by one as a follow-up to confirm each is the designed C6 case |

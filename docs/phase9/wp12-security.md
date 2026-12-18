@@ -136,7 +136,4 @@ recovery copy (`callback.rs` `close_idle` after `coedit_idle` returns false). On
 never joined a room keeps the single-user rules (its own saves), as before co-editing.
 
 **Run (2026-12-18):** `cargo fmt --check` clean; `cargo clippy -p docserver --all-targets --locked -j 4 -- -D warnings` clean (checked
-in the idle `E:/office-target/p9-wp12sec/services` target, not a fresh one). **The tests were not run:** E: had 13-17 GB free (rule: no
-big build below 70 GB) while the phase-9 CI run was writing to it. To run when there is room:
-`cargo test --manifest-path services/Cargo.toml -p docserver --locked -j 4` (the three new tests are in `tests/coedit.rs`). No
-`static/*.js` was changed, so the co-edit Playwright spec is not affected.
+in the idle `E:/office-target/p9-wp12sec/services` target, not a fresh one). The tests were run after the merge into `phase-9` (02097b49), when the disk had room: `ci.sh docserver` with the engine tool (`DOCS_CLI`): clippy clean, `cargo test -p docserver -p fake-hrm -p suite-serve` ok including the three new tests in `tests/coedit.rs`, the co-edit Playwright spec 15/15 (`E:/office-target/phase-9/p9gate-ci2.log`).
