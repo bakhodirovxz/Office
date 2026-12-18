@@ -335,8 +335,9 @@ Full tables: [docs/phase5/onlyoffice-compat.md](../../docs/phase5/onlyoffice-com
   app downloads saved files only through the internal listener, from `DOCSERVER_INTERNAL_ALLOW`.
 - Callback status 1 (a user connected) is sent once on the first change, not on every connection; status 2 is sent when the
   document is closed (or the idle close), status 6 on `requestSave` or forcesave.
-- Only HS256 tokens, only the four file types, no `doc`, `odt`, `rtf` or `txt`; no comment-only or review-only mode (opened as view);
-  co-editing is not offered. Fields not listed in the compat tables are ignored.
+- Only HS256 tokens, only the four file types, no `doc`, `odt`, `rtf` or `txt`. Co-editing (one room per `document.key`) and the
+  comment-only and review-only modes are Docs only; Sheets and Slides open one private copy per user. Fields not listed in the compat
+  tables are ignored.
 - The editors are ours (not ONLYOFFICE's), so layout, fonts and the toolbar differ.
 
 ## Upgrading
