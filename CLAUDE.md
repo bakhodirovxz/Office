@@ -1,7 +1,8 @@
 # Office suite on the Craft engines — agent working rules
 
 **Phase 9 gate passed 2026-12-18** (owner "Go" given in advance; close-out docs/phase9/gate-review.md §11, Docs scope). Next: the
-Phase 10 (Release and operations) plan, after the owner answers gate-review §9 decisions 2-6. Phase 9 follow-ups go on `phase-9`.
+Phase 10 (Release and operations) plan. Owner 2026-12-18: every §9 recommendation (decisions 2-6), so first the Phase 9 follow-ups
+S9, S10, S11, F3b and the comment/review-only UI on `phase-9`, then docs/phase10/PLAN.md on a new branch from `phase-9`.
 **Phase 9 (Real-time co-editing)**, from the Phase 7 gate (owner "Go" 2026-12-12). Plan docs/phase9/PLAN.md on branch
 `phase-9` (from `phase-7`). **Owner "Go" 2026-12-14 on the plan, every recommendation P9-O1..O11 (PLAN §16.4):** spike done
 (B, server-ordered steps with rebase, chosen by the rule). **Implementation go 2026-12-14 (P9-O12), WP2-WP12, Docs only; P9-O13:
