@@ -17,6 +17,11 @@ fn env(name: &str, default: u64) -> u64 {
 }
 
 fn main() {
+    // nextest lists every test binary first (`--list`): a `harness = false` binary that runs instead breaks the list (test-ours).
+    // List nothing: the fuzz runs in the `coedit` job (`cargo test --test fuzz`), not twice.
+    if std::env::args().any(|a| a == "--list") {
+        return;
+    }
     if let Ok(one) = std::env::var("COEDIT_FUZZ_ONE") {
         let i: u64 = one.parse().unwrap_or(0);
         let cfg = common::cfg(i, env("COEDIT_FUZZ_SEED", 2026));

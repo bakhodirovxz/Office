@@ -116,7 +116,8 @@ fn blame_from_tracked_changes() {
     d.revisions = vec![
         Revision::new(RevisionKind::Insert, "Alice Example", "2026-10-01T09:00:00Z"),
         Revision::new(RevisionKind::Delete, "Bob Example", "2026-10-02T09:00:00Z"),
-    ];
+    ]
+    .into();
     // a tracked insertion at the end of paragraph 2
     let extra = " Peppers too.";
     let t = format!("{}{extra}", BASE[2]);
