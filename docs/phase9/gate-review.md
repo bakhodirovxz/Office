@@ -169,7 +169,32 @@ brotli, from the ungated parts of wordcraft/0170-0174 shifting LLVM's inlining (
 
 ## 5. Phase 8 loss-rate trend
 
-TO BE FILLED (fidelity-directions run 2026-12-18 in progress)
+Re-measured 2026-12-18 with the nightly `fidelity-directions` job on `phase-9` (`ci.sh --run p9-fid-1218 fidelity-directions`, job
+**ok**, `E:/office-target/phase-9/ci/p9-fid-1218/`), same synthetic fixtures and method as the 2026-12-12 run in `fidelity-trend.md`
+(Office references reused from that run: `fidelity-run` 237 s against 6,471 s). Per-case results are now kept in the repo:
+`docs/phase9/evidence/fidelity-1218/cases.csv` (119 rows), so the next trend compares case by case.
+
+| Run | Directions / cases | ok / warn / failed / no result | **Silent losses (ratchet)** | Page count matches Office (all / Docs) |
+|---|---|---|---|---|
+| 2026-10-22 Phase 3 close-out | 90 / 117 | 35 / 73 / 3 / 6 | 4 | 45 / 70, 24 / 43 |
+| 2026-12-12 Phase 9 plan | 91 / 119 | 36 / 72 / 3 / 8 | 5 (1 new: `pdf.pdf2docx p2d_widths.pdf tables`) | 53 / 70, 32 / 43 |
+| **2026-12-18 Phase 9 gate** | 91 / 119 | 35 / 73 / 3 / 8 | **4 (0 new, the PDF table back: pdfcraft/0002 and the `pdf_table_missing` guard)** | 53 / 70, 32 / 43 |
+
+- **Every case has the same status as on 2026-12-12** (the `[craft]` lines of the two job logs), except `pdf.pdf2docx p2d_widths.pdf`:
+  `ok` with the table silently lost then, `warn` now (the table is kept or the loss is told). `tables-golden` ok (3 known gaps as before).
+- **Loss rate and word similarity: not comparable with the 12-12 table.** The 12-12 per-case data was not kept, and the counts it reported
+  (Docs 38 cases with loss, `text` 15, median word similarity 0.876) come from a script that is not in the repo. Counted from today's
+  per-case data (any `losses` entry; median of `word_sim` over the cases that have one): **51 / 119 cases with a measured loss (42.9 %)**,
+  Docs 40 / 67 (59.7 %), Sheets 11 / 27 (40.7 %), Slides 0 / 9, PDF 0 / 16; median word similarity all 0.836, Docs 0.832, Sheets 0.567,
+  Slides 1.0, PDF 0.934; loss features: text 25, headers/footers 21, comments 17, footnotes 17, pagination 14, Cyrillic 12, merged cells 12,
+  images 9, revisions 6, tables 6, formulas 5, sheets 2. Every feature count equals the 12-12 list except `text` (25 against 15).
+  **That difference is not an output change:** no export code changed since 2026-12-03 except wordcraft/0172-0173 (co-editing ids, the
+  `coedit-apply` command), the case statuses are unchanged, and `hrm_order.docx` -> txt/odt with the 2026-12-03 phase-7 `docs-cli` and the
+  phase-9 one give the same files (318 words, no header text, no header/footer in `styles.xml`).
+- **The ten extra `text` cases are a real gap, counted now:** exports of documents with a header and footer to txt/html/odt/rtf leave out
+  the header and footer text that Word writes (`hrm`, `sinov`, `test`, "page N of M"): the Word reference holds 333 words, ours 318.
+  Phase 8 item (headers/footers in the flat exports).
+- **Not measured:** the HRM corpus (`corpus/` still not delivered); LibreOffice and x2t reference columns (not running).
 
 ## 6. Full CI on the final head
 
@@ -274,3 +299,13 @@ signing identities** (`BRIEF.md:576`). Proposal:
    key (not provided), the MSI.
 4. **Phase 8 continuous:** the loss-rate trend of section 5; Phase 9 follow-ups of decision 3 on `phase-9`; the Phase 6 WP14 phone
    measurements and the WP10 phone series when the phone arrives.
+
+## 11. Close-out (owner "Go", 2026-12-18)
+
+- **The owner gave the Phase 9 gate "Go" in advance** on 2026-12-18 ("go, oldindan"), while the gate CI was finishing, on the condition
+  (stated back to the owner) that nothing serious came out of the CI or the fidelity run. Nothing did: CI is green on the final head after
+  the fixes of section 6 (`queue` REGISTER categories, wordcraft/0936 for `cargo deny`, the `brand-grep` rule for `index-coedit.html`, the
+  two docs test fixes), and the fidelity ratchet is back at 4 silent losses (section 5). **Phase 9 is closed for the Docs scope.**
+- Decisions 2-6 of section 9 were not part of the advance "Go": they go to the owner with the gate report and are recorded here when
+  answered.
+- Not pushed. Publishing `phase-9` follows the usual procedure and needs the owner's OK.
