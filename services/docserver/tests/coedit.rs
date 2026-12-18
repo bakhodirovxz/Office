@@ -776,6 +776,198 @@ async fn a_final_copy_the_engine_cannot_make_is_retried_never_sent_stale() {
     );
 }
 
+/// WP12 S7: with the engine tool configured but failing, no client's bytes reach the host: a forced save is refused, and the last
+/// editor's close copy and recovery copy, both claiming the head, are kept but never promoted (the finish is deferred). A new editor
+/// joining the deferred room gets its log; once the tool works the final file is the headless one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_the_engine_tool_failing_no_client_copy_becomes_the_final_file() {
+    let w = world("s7", "", package("v1", None)).await;
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    w.ds.coedit
+        .set_headless(Some(Arc::new(Flaky(fail.clone()))));
+    let a = w.open("a", true).await;
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    let post = async |u: &U, what: &str, seq: u64, tag: &str| {
+        call(
+            &w.r,
+            "POST",
+            &format!("/ds/session/{}/{what}?seq={seq}", u.sid),
+            Some(&u.tok),
+            package(tag, None),
+        )
+        .await
+    };
+    let (st, v, _) = post(&a, "save", 1, "forged-save").await;
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (StatusCode::CONFLICT, Some("catch_up")),
+        "a save the server cannot build is refused, not stored from the client: {v}"
+    );
+    let versions = w.ds.load_session(&a.sid).unwrap().versions.len();
+    assert_eq!(
+        post(&a, "autosave", 1, "forged-autosave").await.0,
+        StatusCode::OK
+    );
+    let r = w.close(&a, Some(1), package("forged-close", None)).await;
+    assert_eq!(r["callback"], "deferred", "{r}");
+    drop(wa);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        w.hrm.callbacks().iter().all(|c| c.status == 1),
+        "{:?}",
+        ids(&w.hrm.callbacks())
+    );
+    assert_eq!(w.hrm.object(Kind::File, 7), Some(package("v1", None)));
+    let rec = w.ds.load_session(&a.sid).unwrap();
+    assert!(rec.closed.is_none(), "the session stays open");
+    assert_eq!(
+        rec.versions.len(),
+        versions,
+        "no client copy became a version"
+    );
+    assert_eq!(
+        (rec.autosave.as_ref().and_then(|x| x.seq), rec.final_tries),
+        (Some(1), 1),
+        "the close copy is kept as the recovery copy"
+    );
+    // a reopen: a new editor joins the deferred room and gets its log, then types
+    let b = w.open("b", true).await;
+    let mut wb = w.connect(&b, 0).await;
+    let wel = wb.next("welcome").await;
+    assert_eq!(
+        (
+            wel["head"].as_u64(),
+            wel["records"].as_array().unwrap().len()
+        ),
+        (Some(1), 1)
+    );
+    wb.steps(1, 1, json!({"n": 2})).await;
+    wb.next("ack").await;
+    // the tool works again; b leaves (a is still the room's session), then a's idle close finishes with the server's file
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let r = w.close(&b, Some(2), package("forged-b", None)).await;
+    assert!(r["status"].is_null(), "{r}");
+    drop(wb);
+    let (ds, t) = (w.ds.clone(), convert_api::jwt::now() + 3600);
+    tokio::task::spawn_blocking(move || ds.close_idle(t))
+        .await
+        .unwrap();
+    assert_eq!(w.hrm.callbacks().last().map(|c| c.status), Some(2));
+    assert_eq!(
+        w.hrm.object(Kind::File, 7),
+        Some(package(
+            &format!(
+                "applied:{}|{}",
+                pay(&json!({"n": 1})),
+                pay(&json!({"n": 2}))
+            ),
+            None
+        )),
+        "the log applied to the snapshot, no client's copy"
+    );
+    assert!(w.hrm.rejected().is_empty());
+}
+
+/// WP12 S7: an engine tool that never makes the final file does not leave the host waiting for ever: after `FINAL_TRIES` (12) tries,
+/// counted across a restart, the host gets status 3 without a file; the client's copy is still not promoted, and the room's log and the
+/// copy stay on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engine_tool_that_never_makes_the_final_file_ends_in_status_3() {
+    let w = world("s7bound", "", package("v1", None)).await;
+    let broken = || -> Arc<dyn HeadlessApply> {
+        Arc::new(Flaky(Arc::new(std::sync::atomic::AtomicBool::new(true))))
+    };
+    w.ds.coedit.set_headless(Some(broken()));
+    let a = w.open("a", true).await;
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    assert_eq!(
+        w.close(&a, Some(1), package("forged-close", None)).await["callback"],
+        "deferred"
+    );
+    drop(wa);
+    let versions = w.ds.load_session(&a.sid).unwrap().versions.len();
+    let t = convert_api::jwt::now() + 3600;
+    for i in 1..11 {
+        let ds = w.ds.clone();
+        tokio::task::spawn_blocking(move || ds.close_idle(t + i * 3600))
+            .await
+            .unwrap();
+    }
+    let rec = w.ds.load_session(&a.sid).unwrap();
+    assert_eq!((rec.closed.is_none(), rec.final_tries), (true, 11));
+    assert!(w.hrm.callbacks().iter().all(|c| c.status == 1));
+    // a restart keeps the count: the 12th try is the last
+    let ds2 = reopen(&w).await;
+    ds2.coedit.set_headless(Some(broken()));
+    let d = ds2.clone();
+    tokio::task::spawn_blocking(move || d.close_idle(t + 12 * 3600))
+        .await
+        .unwrap();
+    let cb = w.callbacks(2).await;
+    assert_eq!(
+        ids(&cb[1..]),
+        [(3, vec![s("a")], vec![])],
+        "status 3, once: {:?}",
+        ids(&cb)
+    );
+    assert_eq!(w.hrm.object(Kind::File, 7), Some(package("v1", None)));
+    let rec = ds2.load_session(&a.sid).unwrap();
+    assert_eq!(rec.closed.as_ref().map(|c| c.status), Some(3));
+    assert_eq!(
+        rec.versions.len(),
+        versions,
+        "the client's copy is not promoted"
+    );
+    assert_eq!(
+        rec.autosave.as_ref().and_then(|x| x.seq),
+        Some(1),
+        "but kept"
+    );
+    let kept = std::fs::read_dir(w.dir.join("data").join("rooms"))
+        .unwrap()
+        .flatten()
+        .any(|e| e.path().join("steps.log").exists());
+    assert!(kept, "the room's log is kept on disk");
+    // a later idle sweep sends nothing more
+    tokio::task::spawn_blocking(move || ds2.close_idle(t + 13 * 3600))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(w.hrm.callbacks().len(), 2);
+}
+
+/// WP12 S7 (review L2): a room only commenters used, whose final file is deferred at the last commenter's close, is finished by the
+/// idle close once the engine tool works (an idle commenter session was never closed by it before).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_comment_only_room_deferred_at_its_close_is_finished_by_the_idle_close() {
+    let w = world("s7l2", "", package("v1", None)).await;
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    w.ds.coedit
+        .set_headless(Some(Arc::new(Flaky(fail.clone()))));
+    let c = w.open_commenter("carol").await;
+    let mut wc = w.connect(&c, 0).await;
+    let id = wc.next("welcome").await["client"].as_u64().unwrap() << 21;
+    let comment = json!({"commentSet": {"id": id + 1, "c": {"author": "Name of carol", "initials": "C", "date": "x", "parent": null, "resolved": false, "part": id + 900}}});
+    wc.send(json!({"t": "steps", "base": 0, "cseq": 1, "prev": 0, "steps": {"v": 1, "steps": [comment]}}))
+        .await;
+    wc.next("ack").await;
+    assert_eq!(w.close(&c, Some(1), vec![]).await["callback"], "deferred");
+    drop(wc);
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (ds, t) = (w.ds.clone(), convert_api::jwt::now() + 3600);
+    tokio::task::spawn_blocking(move || ds.close_idle(t))
+        .await
+        .unwrap();
+    assert_eq!(w.callbacks(1).await[0].status, 2);
+    assert_ne!(w.hrm.object(Kind::File, 7), Some(package("v1", None)));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_keeps_the_room_and_a_rejoin_gets_the_log() {
     let w = world("restart", "", package("v1", None)).await;

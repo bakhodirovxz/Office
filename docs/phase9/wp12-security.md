@@ -35,7 +35,7 @@ No Critical or High finding was found.
 | S4 | Medium | **A member's queue was bounded in messages only** (4096). A stamped ack carries the steps, so a commenter flooding 256 KiB groups at the rate limit while reading its long poll with `since=0` (the cursor never moves) kept about 1 GiB in the server per session; 20 sessions from one signed config, about 20 GiB. | `coedit/room.rs:148` (`Outbox::push`), `:80` (`Limits::queue_bytes`), `:952` | **Fixed**: also bounded in bytes, twice `coedit_max_log_mb` (at least 16 MiB; a `welcome` is at most the log, so it always fits); past it the member is cut off and resyncs, as at 4096 | `room::tests::a_queue_is_bounded_in_bytes_and_viewers_leave_places_for_editors` |
 | S5 | Medium | **Viewers could fill a room and lock its editors out.** `coedit_max_users` counted every member; one signed view (or comment) config opens as many sessions as the create limit allows, so 20 sockets made every editor's join `room_full`. | `coedit/room.rs:906` | **Fixed**: sessions that may not edit take at most three quarters of the places (15 of 20); the last quarter is the editors' (as `EDITOR_RESERVE` does for slots). README and `server-protocol.md` say so | same room test |
 | S6 | Low | **A repeated `hello` (long poll: one per request) wrote the session file each time**, under the sessions' one lock with a disk sync, plus an audit line and a `joined` to every member. A view token could load the server's one lock. | `coedit/mod.rs:385` | **Partly fixed**: the session file is written only when the room or `dirty_sent` changes. The audit line and the `joined` broadcast stay (bounded by the request rate; a re-join is how a client reconnects) | covered by `tests/coedit.rs` (24 pass, long-poll test included) |
-| S7 | Medium | **With the engine tool, a client's bytes can still become the room's final file** when the headless apply fails or stays busy: the closing editor's copy or its recovery copy, at a seq the client names (the autosave's `seq` is not checked against the log), is promoted when it claims the head. That file is not built from the log, so it skips the step check and the stamping (any author, any content). Without the engine tool (an operator override, warned at start) the client's copy is the design. | `coedit/mod.rs:634-667` (`coedit_final_bytes`), `api.rs` autosave | **Open (owner decision)**: with `coedit_cli` set, take only server-made files (snapshot, headless, a server-made save) and defer otherwise. This turns today's "headless failed, client copy at head" finishes into deferrals, so a document the engine tool cannot write would never reach the host: a behaviour change, not made here | none |
+| S7 | Medium | **With the engine tool, a client's bytes could still become the room's final file** when the headless apply failed or stayed busy: the closing editor's copy, the newest editor save or the recovery copy, at a seq the client names (the autosave's `seq` is not checked against the log), was promoted when it claimed the head. That file is not built from the log, so it skips the step check and the stamping (any author, any content). Also: a forced save stored the client's copy (and sent it in the status 6) when the headless apply failed, and at head 0 the close promoted a recovery copy the client stored. Without the engine tool (an operator override, warned at start) the client's copy is the design. | `coedit/mod.rs:640-715` (`coedit_final_bytes`), `:753` (`coedit_save_bytes`), `api.rs` autosave | **Fixed 2026-12-18** (branch `p9-s7`; owner 2026-12-18: "pick the best solution", delegated): with `coedit_cli` set only a server-made file is final (a non-model snapshot at the head, or the headless apply); otherwise the finish is deferred and the client copies are kept as recovery copies, never promoted. A forced save the server cannot build is a 409. After 12 failed tries (`FINAL_TRIES`, counted across restarts) the host gets status 3 without a url, the room's log and the copies stay on disk until the retention sweep. See section 6 | `tests/coedit.rs`: `with_the_engine_tool_failing_no_client_copy_becomes_the_final_file`, `an_engine_tool_that_never_makes_the_final_file_ends_in_status_3`, `a_comment_only_room_deferred_at_its_close_is_finished_by_the_idle_close` |
 | S8 | Low | **Attribution the server cannot check without a model.** An edit session may rewrite the author of an imported comment or revision (slot 0: kept as sent, `policy.rs:202`) and may type text whose run mark names another member's revision id (that member then shows as its author). Review and comment levels cannot (own-range marks only). | `policy.rs:202`, `:89` | **Open**, documented: closing it needs the server to hold the model (or the seed file's records for slot 0) | none |
 | S9 | Low | **The protection check differs from the engine's.** The room reads `word/settings.xml` by name and scans its text for `enforcement` 1/true/on; the engine finds settings by relationship type and treats any value but 0/false/off as on. A crafted file (settings under another part name, `enforcement="True"`) is protected for a single user but co-edited. Also an editor may turn protection on mid-room (`docSet settings`); the room enforces it only from the next room. The file's author is the only one who can craft this, so it is not a privilege gain. | `coedit/mod.rs:144-170` | **Open**: read the settings part through `[Content_Types]`/rels and use the reader's rule (or the model) | none |
 | S10 | Low | **History restore ignores the room.** `history/restore` puts the old version in the session and in the key's history but not in the room's log, so co-editors never see it and the room's final file overwrites it; a later joiner of a protected document (edit config, view in the room) can still restore and name versions. Functional inconsistency more than a leak. | `history.rs:255-275` | **Open**: refuse restore while the key has a live room (409), or make it a room step | none |
@@ -82,3 +82,61 @@ Slides, which have no rooms yet, (c) a server with co-editing off. View sessions
 | `docserver` `tests/coedit.rs` | 24 passed (1 new) |
 | `docserver` `tests/auth.rs` | 12 passed |
 | S3 before the fix | `a_live_socket_ends_when_its_token_does` failed: `expired` after 900.6 s |
+
+## 6. S7 fix (2026-12-18, branch `p9-s7`)
+
+Owner decision 2026-12-18: the choice was delegated ("pick the best solution"). With the engine tool (`coedit_cli`) configured, the
+server is the only author of a co-editing room's file; without it nothing changes (the client's copy is the design, an operator
+override warned at start; `packaging/docserver/README.md` says so).
+
+**What changed** (`services/docserver/src/coedit/mod.rs` unless named):
+
+- `coedit_final_bytes` (`:640`): with the engine tool the final file is the room's non-model snapshot at the head (`:659`; at head 0
+  that is the room's seed, so a recovery copy stored at seq 0 is no longer promoted) or the headless apply of snapshot + log (`:662`),
+  else `(None, "deferred")`. The candidates (closing copy, newest save, recovery copy, stale snapshot) are used only without the tool.
+  An unreadable snapshot is never returned as `(None, "snapshot")` any more (that let the close promote the recovery copy).
+- `coedit_finish` (`:539-632`): a deferral stores the closing copy as the session's recovery copy (kept, audited by
+  `coedit.final_deferred` with `tries`), never promotes it; the room stays open for joins and keeps its log; the idle close retries.
+- **Bound:** the finishing session counts its failed tries (`SessionRecord.final_tries`, `sessions.rs:146`, persisted, so a restart
+  does not reset it). At `FINAL_TRIES` = 12 (`:30`: about an hour at the default `close_idle_minutes` of 5, three hours at the image's
+  15) the session is closed with status 3 directly (no promotion of its recovery copy), `coedit.final_failed` is audited, a clear
+  stderr line is printed, the 1s are drained, the host gets one status 3, and the room is retired (`rooms/<id>.closed-<t>`, kept with
+  the sessions' copies until `keep_closed_hours`, 7 days by default).
+  Why status 3, and without a url: in the DocsAPI contract 3 is "document saving error" for the final save of a key and 7 is the
+  forcesave error; this is the final save. ONLYOFFICE sends 3 with the last file it has, but here there is no server-made file at the
+  head: a client copy would reopen S7, and a stale snapshot would be stored as the newest version by hosts that treat 3 like 2 (the
+  public integration examples do). Without a url the host keeps its last good file and stops waiting; the edits since are on disk for
+  the admin. Why give up at all rather than retry for ever: the host holds the document as "being edited" and the key cannot be
+  finished; 3 is terminal for the key, so the room is retired rather than kept retrying, which would let a later status 2 for the same
+  key overwrite whatever the host did after the 3. No new setting: the bound scales with `close_idle_minutes`.
+- `callback.rs:207`: a closed session with status 3 sends it once, like 4 (also for a comment session that finished a room).
+- `coedit_save_bytes` (`:753`): with the engine tool a forced save the headless apply cannot build is a 409 (`catch_up`, "save again
+  in a moment"); the editor retries a few times and then shows the error. Before, the client's bytes became a version, went to the
+  host in the status 6 and were a final-file candidate.
+- `coedit_idle` (`:787`): a comment or review session is idle-closed too when its room is drained (nobody left to finish it). Before,
+  a comment-only room whose finish was deferred, or whose last commenter's tab died, was never finished.
+
+**Paths checked:**
+
+| Path | With the engine tool now |
+|---|---|
+| Last close, headless fails, client copy / save / recovery copy at the head | deferred; copies kept, not promoted |
+| Model snapshot at the head (`head == snap`, after compaction) | headless only; deferred when it fails |
+| Non-model snapshot at the head | final (server-made) |
+| Head 0 (nobody typed) with a recovery copy | the seed is passed as the final file; the recovery copy is not promoted (status 4 when the seed equals the session's file) |
+| Restart during deferral | session open, room rebuilt from disk, idle close retries, `final_tries` continues |
+| Reopen: a new editor joins a deferred room | gets the snapshot and the log (welcome), its edits go into the final file; the deferring session is closed quietly when the new one finishes |
+| Comment or review only room | finished by the closing or idle commenter, deferred and retried like an edit room |
+| Forced save (`room.saved()`, status 6) | server-made or 409; `saved` is not a final candidate with the tool |
+| An editor that is not the last closes with a copy | kept as a version of its own session, no callback (unchanged, p9-web H1) |
+
+Still a way for client bytes to reach the host with the engine tool, outside S7's scope: an edit session whose room cannot be found
+any more (room folder unreadable or missing while the session is open) falls back to the ordinary idle close, which promotes its
+recovery copy (`callback.rs` `close_idle` after `coedit_idle` returns false). Only damage to the data folder gets there. A session that
+never joined a room keeps the single-user rules (its own saves), as before co-editing.
+
+**Run (2026-12-18):** `cargo fmt --check` clean; `cargo clippy -p docserver --all-targets --locked -j 4 -- -D warnings` clean (checked
+in the idle `E:/office-target/p9-wp12sec/services` target, not a fresh one). **The tests were not run:** E: had 13-17 GB free (rule: no
+big build below 70 GB) while the phase-9 CI run was writing to it. To run when there is room:
+`cargo test --manifest-path services/Cargo.toml -p docserver --locked -j 4` (the three new tests are in `tests/coedit.rs`). No
+`static/*.js` was changed, so the co-edit Playwright spec is not affected.

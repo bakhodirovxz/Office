@@ -91,7 +91,8 @@ pub struct VersionRec {
 pub struct Closed {
     pub at: u64,
     /// the callback status the close stands for: 2 (saved since open; for the idle close only with a version the provider has not
-    /// acknowledged), or 4 (nothing saved, or nothing the provider does not have)
+    /// acknowledged), 4 (nothing saved, or nothing the provider does not have), or 3 (a co-editing room's final file could not be made,
+    /// WP12 S7)
     pub status: u8,
     /// the callback for this close has been sent, or queued (status 2) or tried (status 4): a second close sends nothing
     #[serde(default)]
@@ -140,6 +141,13 @@ pub struct SessionRecord {
     /// the co-editing room this session joined (`coedit::room_id`), set at its first `hello`
     #[serde(default)]
     pub room: Option<String>,
+    /// the tries at its room's final file that could not make one (`coedit_finish`, WP12 S7); kept across a restart
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub final_tries: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -408,6 +416,7 @@ impl Docserver {
             dirty_sent: false,
             autosave: None,
             room: None,
+            final_tries: 0,
         };
         let _g = lock();
         let dir = self.session_dir(&rec.sid).ok_or(SessErr::NotFound)?;
