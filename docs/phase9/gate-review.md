@@ -306,6 +306,9 @@ signing identities** (`BRIEF.md:576`). Proposal:
   (stated back to the owner) that nothing serious came out of the CI or the fidelity run. Nothing did: CI is green on the final head after
   the fixes of section 6 (`queue` REGISTER categories, wordcraft/0936 for `cargo deny`, the `brand-grep` rule for `index-coedit.html`, the
   two docs test fixes), and the fidelity ratchet is back at 4 silent losses (section 5). **Phase 9 is closed for the Docs scope.**
-- Decisions 2-6 of section 9 were not part of the advance "Go": they go to the owner with the gate report and are recorded here when
-  answered.
-- Not pushed. Publishing `phase-9` follows the usual procedure and needs the owner's OK.
+- **Decisions 2-6 of section 9: owner "Ha, hammasi tavsiya bo'yicha" (2026-12-18), every recommendation.** Phase 10 next (Sheets
+  co-editing WP13/WP14 after v1); before it, the follow-ups S9, S10, S11, F3b and the comment/review-only editing UI on `phase-9`
+  (S8 and S12 stay documented); F10, F7 and F8 accepted for v1, with the seed-2 drop of 86 groups analysed as a follow-up; one WP10
+  series on the real phone when it arrives; one measured Docs budget step of up to about 4.6 KB allowed when a forward merge needs it.
+- **Publishing:** the owner OK'd publishing `phase-9` (2026-12-18) by the usual sanitizing procedure, with `main` moved forward by the
+  main-merge procedure.
