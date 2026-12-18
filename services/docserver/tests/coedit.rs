@@ -18,10 +18,25 @@ use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
 fn package(tag: &str, settings: Option<&str>) -> Vec<u8> {
+    package_with(tag, settings.map(|s| ("word/settings.xml", s)))
+}
+
+/// A package whose settings part (if any) is found by relationship, as in a real docx, under `name`.
+fn package_with(tag: &str, settings: Option<(&str, &str)>) -> Vec<u8> {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
     let mut parts = vec![("[Content_Types].xml", "x"), ("word/document.xml", tag)];
-    if let Some(s) = settings {
-        parts.push(("word/settings.xml", s));
+    if let Some((n, s)) = settings {
+        parts.push((n, s));
+        parts.push(("_rels/.rels", r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#));
+    }
+    let rels = settings.map(|(n, _)| {
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="{}"/></Relationships>"#,
+            n.strip_prefix("word/").unwrap_or(n)
+        )
+    });
+    if let Some(r) = &rels {
+        parts.push(("word/_rels/document.xml.rels", r));
     }
     for (n, b) in parts {
         w.start_file(n, zip::write::SimpleFileOptions::default())
@@ -501,6 +516,7 @@ async fn the_host_sees_status_1_for_each_join_and_leave_and_2_after_the_last() {
     // c leaves, then b: the others are told, no status 2 yet
     let v = w.close(&c, Some(1), vec![]).await;
     assert_eq!(v["status"], Value::Null);
+    w.callbacks(4).await; // status 1 waits for a quiet moment: the two leaves would be one
     w.close(&b, Some(1), vec![]).await;
     let cb = w.callbacks(5).await;
     assert_eq!(
@@ -579,9 +595,12 @@ async fn one_user_alone_gets_1_then_2_and_a_view_session_none() {
 async fn forcesave_by_each_user_is_tagged_with_a_seq_and_names_the_requester() {
     let w = world("force", "", package("v1", None)).await;
     let (a, b) = (w.open("a", true).await, w.open("b", true).await);
-    let (mut wa, mut wb) = (w.connect(&a, 0).await, w.connect(&b, 0).await);
+    let mut wa = w.connect(&a, 0).await;
     wa.next("welcome").await;
+    w.callbacks(1).await; // status 1 waits for a quiet moment: one join each
+    let mut wb = w.connect(&b, 0).await;
     wb.next("welcome").await;
+    w.callbacks(2).await;
     wa.steps(0, 1, json!({"n": 1})).await;
     wa.next("ack").await;
     wb.next("remote").await;
@@ -697,14 +716,18 @@ async fn forcesave_by_each_user_is_tagged_with_a_seq_and_names_the_requester() {
 async fn the_last_client_crashing_gets_its_final_copy_from_the_headless_apply() {
     let w = world("crash", "", package("v1", None)).await;
     let (a, b) = (w.open("a", true).await, w.open("b", true).await);
-    let (mut wa, mut wb) = (w.connect(&a, 0).await, w.connect(&b, 0).await);
+    let mut wa = w.connect(&a, 0).await;
     wa.next("welcome").await;
+    w.callbacks(1).await; // status 1 waits for a quiet moment: one callback per change
+    let mut wb = w.connect(&b, 0).await;
     wb.next("welcome").await;
+    w.callbacks(2).await;
     wa.steps(0, 1, json!({"n": 1})).await;
     wa.next("ack").await;
     wb.steps(1, 1, json!({"n": 2})).await;
     wb.next("ack").await;
     w.close(&b, Some(2), vec![]).await;
+    w.callbacks(3).await;
     // a's tab is killed: no close request, no copy
     drop(wa);
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1194,6 +1217,7 @@ async fn a_reload_within_the_grace_does_not_end_the_room() {
     let a = w.open("a", true).await;
     let mut wa = w.connect(&a, 0).await;
     wa.next("welcome").await;
+    w.callbacks(1).await;
     wa.steps(0, 1, json!({"n": 1})).await;
     wa.next("ack").await;
     // the reloaded page's session is ready before the old page leaves (the slow disk here would eat the grace otherwise)
@@ -1216,7 +1240,8 @@ async fn a_reload_within_the_grace_does_not_end_the_room() {
     // when the second leaves for good, the room finishes after the grace
     let v = w.close(&a2, Some(1), package("a2-final", None)).await;
     assert_eq!(v["callback"], "deferred");
-    let cb = w.callbacks(3).await;
+    // a's join is the only status 1: the reload's join leaves the editor set as it was
+    let cb = w.callbacks(2).await;
     assert_eq!(cb.last().unwrap().status, 2);
     // the callback is recorded before the host has downloaded the file: wait for the bytes
     for _ in 0..200 {
@@ -1635,4 +1660,76 @@ async fn the_last_commenter_closing_finishes_a_room_nobody_edits() {
         Some(package("v1", None)),
         "the file holds the comment"
     );
+}
+
+/// S9: the room decides "protected" the engine's way: settings found by relationship (any part name), any enforcement value but 0/false/off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn protection_is_read_through_the_rels_with_the_engines_rule() {
+    let cases = [
+        ("word/custom-settings.xml", "1", true),
+        ("word/settings.xml", "True", true),
+        ("word/settings.xml", "0", false),
+        ("word/settings.xml", "false", false),
+        ("word/settings.xml", "off", false),
+    ];
+    for (i, (part, v, prot)) in cases.into_iter().enumerate() {
+        let s = format!(
+            r#"<w:settings><w:documentProtection w:edit="readOnly" w:enforcement="{v}"/></w:settings>"#
+        );
+        let w = world(&format!("s9-{i}"), "", package_with("v1", Some((part, &s)))).await;
+        let (a, b) = (w.open("a", true).await, w.open("b", true).await);
+        let mut wa = w.connect(&a, 0).await;
+        wa.next("welcome").await;
+        let mut wb = w.connect(&b, 0).await;
+        assert_eq!(
+            wb.next("welcome").await["edit"],
+            json!(!prot),
+            "{part} enforcement={v}"
+        );
+    }
+}
+
+/// S10: a restore does not reach a live room's log and the room's final file would overwrite it, so it is refused (409) while the key has
+/// a room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_restore_is_refused_while_the_key_has_a_live_room() {
+    let w = world("s10", "", package("v1", None)).await;
+    w.ds.coedit.set_headless(None);
+    let a = w.open("a", true).await;
+    let restore = async || {
+        call(
+            &w.r,
+            "POST",
+            &format!("/ds/session/{}/history/1/restore", a.sid),
+            Some(&a.tok),
+            vec![],
+        )
+        .await
+    };
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    let (st, v, _) = restore().await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+}
+
+/// S11: a client that reconnects in a loop makes the host hear about the editors once, not twice per reconnect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_loop_sends_a_couple_of_status_1_callbacks() {
+    let w = world("s11", "", package("v1", None)).await;
+    w.ds.coedit.set_headless(None);
+    let (a, b) = (w.open("a", true).await, w.open("b", true).await);
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    let mut wb = w.connect(&b, 0).await;
+    wb.next("welcome").await;
+    w.callbacks(2).await;
+    for _ in 0..8 {
+        drop(wb);
+        wb = w.connect(&b, 0).await;
+        wb.next("welcome").await;
+    }
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let cb = w.hrm.callbacks();
+    assert!(cb.iter().all(|c| c.status == 1), "{cb:?}");
+    assert!(cb.len() <= 4, "{} callbacks: {cb:?}", cb.len());
 }

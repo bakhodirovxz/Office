@@ -8,8 +8,8 @@
 //! headless), sends status 2 (or 4), and the room is set aside. The room is taken for that (`Room::try_finish`): from then on nobody
 //! joins, so no step is acknowledged and then lost.
 //!
-//! Status 1 callbacks go through one ordered queue (`Coedit::enqueue`), and the final status 2 waits for it to drain: a 1 never lands
-//! after the 2.
+//! Status 1 callbacks are coalesced per room (`STATUS1_QUIET`) and go through one ordered queue (`Coedit::enqueue`); the final status 2
+//! flushes the waiting 1 and waits for the queue to drain: a 1 never lands after the 2.
 pub mod headless;
 pub mod live;
 pub mod room;
@@ -72,6 +72,21 @@ pub struct Coedit {
     /// serialises opening and creating a room (disk work that must not hold the table)
     open: Mutex<()>,
     queue: Mutex<Option<mpsc::Sender<Job>>>,
+    /// per room: the status 1 waiting for a quiet moment, and the editor set the host was last told (WP12 security review S11)
+    status1: Mutex<HashMap<String, Status1>>,
+}
+
+/// How long a room's membership must stay unchanged before the host gets its status 1: a reconnect (leave, join) sends one.
+const STATUS1_QUIET: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[derive(Default)]
+struct Status1 {
+    /// the latest editor set (sorted) and the callback that reports it
+    pending: Option<(Vec<String>, Job)>,
+    last_sent: Option<Vec<String>>,
+    /// bumped by every change, so the waiting timer can tell whether the room stayed quiet
+    stamp: u64,
+    timer: bool,
 }
 
 impl Default for Coedit {
@@ -89,6 +104,7 @@ impl Coedit {
             policy: Mutex::new(Arc::new(DocsPolicy)),
             open: Mutex::new(()),
             queue: Mutex::new(None),
+            status1: Mutex::new(HashMap::new()),
         }
     }
     pub fn set_headless(&self, h: Option<Arc<dyn HeadlessApply>>) {
@@ -128,8 +144,52 @@ impl Coedit {
         let _ = tx.send(f);
     }
 
-    /// Waits until everything queued so far has run (a slow host holds it up to its callback timeout).
+    fn status1(&self) -> std::sync::MutexGuard<'_, HashMap<String, Status1>> {
+        self.status1.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Queues the pending status 1 of a room unless the host already knows this editor set.
+    fn flush_status1(&self, e: &mut Status1) {
+        if let Some((users, job)) = e.pending.take()
+            && e.last_sent.as_ref() != Some(&users)
+        {
+            e.last_sent = Some(users);
+            self.enqueue(job);
+        }
+    }
+
+    /// Keeps `job` (status 1 with `users`) as the room's pending one; true when the caller must start the room's timer.
+    fn set_status1(&self, room: &str, mut users: Vec<String>, job: Job) -> bool {
+        users.sort();
+        let mut m = self.status1();
+        let e = m.entry(room.to_string()).or_default();
+        e.pending = Some((users, job));
+        e.stamp += 1;
+        !std::mem::replace(&mut e.timer, true)
+    }
+
+    /// Waits until the room's membership was quiet for `STATUS1_QUIET`, then sends its one status 1.
+    fn status1_timer(&self, room: &str) {
+        loop {
+            let g = self.status1().get(room).map_or(0, |e| e.stamp);
+            std::thread::sleep(STATUS1_QUIET);
+            let mut m = self.status1();
+            let Some(e) = m.get_mut(room) else { return };
+            if e.stamp == g || e.pending.is_none() {
+                e.timer = false;
+                self.flush_status1(e);
+                return;
+            }
+        }
+    }
+
+    /// Waits until everything queued so far has run (a slow host holds it up to its callback timeout). A waiting status 1 goes out
+    /// first, so that none lands after the status that follows this call; the host is told the editor set afresh from then on.
     pub(crate) fn drain(&self) {
+        for e in self.status1().values_mut() {
+            self.flush_status1(e);
+            e.last_sent = None;
+        }
         let (tx, rx) = mpsc::channel();
         self.enqueue(Box::new(move || {
             let _ = tx.send(());
@@ -143,34 +203,126 @@ pub fn room_id(provider: &str, key: &str) -> String {
     sha256_hex(format!("{provider}\0{key}").as_bytes())[..32].to_string()
 }
 
-/// `documentProtection` with enforcement on (Restrict Editing, any namespace prefix, either quote): the document guards itself, so only
-/// one editor may type (PLAN 10.3). A settings part too large to read whole counts as protected: not knowing is not a reason to open it.
+/// The start tags of `xml` as (local name, attributes with prefix-free names). Not a full XML parser: tags only, which is all the
+/// package rels and `w:documentProtection` need. Entities in values are left as written.
+fn tags(xml: &str) -> Vec<(String, Vec<(String, String)>)> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i + 1..];
+        let Some(first) = rest.chars().next() else {
+            break;
+        };
+        if matches!(first, '/' | '?' | '!') {
+            continue;
+        }
+        let name_end = rest
+            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .unwrap_or(rest.len());
+        let name = rest[..name_end]
+            .rsplit(':')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let mut attrs = Vec::new();
+        let mut t = &rest[name_end..];
+        loop {
+            t = t.trim_start();
+            if t.is_empty() || t.starts_with(['>', '/']) {
+                break;
+            }
+            let Some(eq) = t.find('=') else { break };
+            let key = t[..eq].trim().rsplit(':').next().unwrap_or("").to_string();
+            let v = t[eq + 1..].trim_start();
+            let Some(q) = v.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+                break;
+            };
+            let Some(end) = v[1..].find(q) else { break };
+            attrs.push((key, v[1..1 + end].to_string()));
+            t = &v[end + 2..];
+        }
+        rest = t;
+        out.push((name, attrs));
+    }
+    out
+}
+
+/// The target of the first `type_suffix` relationship in `rels`, resolved against `base_dir` ("" or "word/"; a leading `/` is the package root).
+fn rel_target(rels: &str, type_suffix: &str, base_dir: &str) -> Option<String> {
+    let attr =
+        |a: &[(String, String)], k: &str| a.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let (_, a) = tags(rels).into_iter().find(|(n, a)| {
+        n == "Relationship"
+            && attr(a, "Type").is_some_and(|t| t.ends_with(type_suffix))
+            && attr(a, "TargetMode").is_none_or(|m| m != "External")
+    })?;
+    let t = attr(&a, "Target")?;
+    let joined = match t.strip_prefix('/') {
+        Some(abs) => abs.to_string(),
+        None => format!("{base_dir}{t}"),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for p in joined.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// `documentProtection` with enforcement on (Restrict Editing): the document guards itself, so only one editor may type (PLAN 10.3).
+/// Found the engine's way: the main part from `_rels/.rels` (default `word/document.xml`), its settings part by relationship type,
+/// and any `enforcement` value but 0/false/off is on (wordcraft `read_protection`, exact case). A part too large to read whole, or
+/// a settings part that cannot be read, counts as protected when it exists: not knowing is not a reason to open it.
 fn protected(bytes: &[u8]) -> bool {
     use std::io::Read;
     const CAP: u64 = 1 << 20;
     let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
         return false;
     };
-    let Ok(f) = z.by_name("word/settings.xml") else {
-        return false;
+    // `None`: no such part; `Some(None)`: too large.
+    let mut read = |name: &str| -> Option<Option<String>> {
+        let f = z.by_name(name).ok()?;
+        let mut s = String::new();
+        let _ = f.take(CAP + 1).read_to_string(&mut s);
+        Some((s.len() as u64 <= CAP).then_some(s))
     };
-    let mut s = String::new();
-    let _ = f.take(CAP + 1).read_to_string(&mut s);
-    if s.len() as u64 > CAP {
-        return true;
+    let main = match read("_rels/.rels") {
+        Some(Some(r)) => rel_target(&r, "/officeDocument", ""),
+        Some(None) => return true,
+        None => None,
     }
-    let Some(i) = s.find("documentProtection") else {
+    .unwrap_or_else(|| "word/document.xml".to_string());
+    let (dir, file) = main
+        .rsplit_once('/')
+        .map_or(("", main.as_str()), |(d, f)| (d, f));
+    let dir = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    let rels = match read(&format!("{dir}_rels/{file}.rels")) {
+        Some(Some(r)) => r,
+        Some(None) => return true,
+        None => return false,
+    };
+    let Some(settings) = rel_target(&rels, "/settings", &dir) else {
         return false;
     };
-    let tag = &s[i..s[i..].find('>').map_or(s.len(), |e| i + e)];
-    let Some(j) = tag.find("enforcement") else {
-        return false;
+    let s = match read(&settings) {
+        Some(Some(s)) => s,
+        Some(None) => return true,
+        None => return false,
     };
-    let v = tag[j + "enforcement".len()..].trim_start_matches([' ', '=']);
-    let v = v.trim_start_matches(['"', '\'']);
-    ["1", "true", "on"]
-        .iter()
-        .any(|p| v.starts_with(p) && v[p.len()..].starts_with(['"', '\'', ' ', '/']))
+    tags(&s).iter().any(|(n, a)| {
+        n == "documentProtection"
+            && a.iter()
+                .any(|(k, v)| k == "enforcement" && !matches!(v.as_str(), "0" | "false" | "off"))
+    })
 }
 
 pub struct CloseOut {
@@ -406,14 +558,19 @@ impl Docserver {
     pub(crate) fn coedit_announce(self: &Arc<Self>, rec: &SessionRecord, j: &Joined) {
         if j.edit && j.changed {
             let (ds, rec, users) = (self.clone(), rec.clone(), j.users.clone());
-            self.coedit.enqueue(Box::new(move || {
-                ds.callback_room(
-                    &rec,
-                    1,
-                    &users,
-                    vec![json!({"type": 1, "userid": rec.user_id})],
-                );
-            }));
+            let room = room_id(&rec.provider, &rec.key);
+            self.coedit_status1(
+                room,
+                j.users.clone(),
+                Box::new(move || {
+                    ds.callback_room(
+                        &rec,
+                        1,
+                        &users,
+                        vec![json!({"type": 1, "userid": rec.user_id})],
+                    );
+                }),
+            );
         }
     }
 
@@ -439,9 +596,23 @@ impl Docserver {
         if l.was_member && l.was_editor && l.changed && !l.users.is_empty() {
             let (ds, rec, users, user) =
                 (self.clone(), rec.clone(), l.users.clone(), l.user.clone());
-            self.coedit.enqueue(Box::new(move || {
-                ds.callback_room(&rec, 1, &users, vec![json!({"type": 0, "userid": user})]);
-            }));
+            let (room, set) = (room_id(&rec.provider, &rec.key), l.users.clone());
+            self.coedit_status1(
+                room,
+                set,
+                Box::new(move || {
+                    ds.callback_room(&rec, 1, &users, vec![json!({"type": 0, "userid": user})]);
+                }),
+            );
+        }
+    }
+
+    /// Status 1 for a membership change, coalesced per room: sent once after `STATUS1_QUIET` without another change, and not at all
+    /// when the host was already told this editor set (a reconnect leaves and joins).
+    fn coedit_status1(self: &Arc<Self>, room: String, users: Vec<String>, job: Job) {
+        if self.coedit.set_status1(&room, users, job) {
+            let ds = self.clone();
+            std::thread::spawn(move || ds.coedit.status1_timer(&room));
         }
     }
 
