@@ -110,7 +110,7 @@
         // every bridge answers the open with `opened` (or `failed`), docs/phase5/r6.md; in a room the room's document, through the live channel
         try { await (S.cx ? S.cx.open() : openInEditor()); } catch (e) { fail(codeOf(e), 'the document could not be loaded' + (S.cx ? ' (' + e.message + ')' : '')); return; }
         break;
-      case 'opened': if (S.cx) S.unsent = null; opened(); break;   // a room's (re)open: a copy kept before it is not of this document
+      case 'opened': if (S.cx) { S.unsent = null; opened(); S.cx.opened(); } else opened(); break;   // a room's (re)open: a copy kept before it is not of this document
       case 'dirty':
         emit('onDocumentStateChange', !!d.dirty);
         // the first change of the session: the host learns of it once (callback status 1); best effort, the server sends it once
@@ -130,6 +130,8 @@
           toEditor('saved', { ok: true });
           break;
         }
+        // a comment or review session in a room saves nothing (the server refuses it): its changes are the room's once sent
+        if (S.cx && !S.perms.edit) { toEditor('saved', { ok: await S.cx.idle(10000) }); break; }
         // a small save outlives this page (keepalive, within the browser's 64 KiB budget): Save, then the host leaves at once
         var ka = d.bytes instanceof ArrayBuffer && d.bytes.byteLength <= 60 * 1024;
         if (ka) S.saving++;

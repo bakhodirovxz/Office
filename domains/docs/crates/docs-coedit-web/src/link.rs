@@ -43,7 +43,7 @@ pub struct Link {
     pub queue: Vec<String>,
     /// Messages to send (steps, presence), in order.
     pub out: Vec<String>,
-    /// Events to show: (kind, text) with kind `dropped | notice | badGroup | retry | resync`.
+    /// Events to show: (kind, text) with kind `dropped | notice | badGroup | retry | resync | restricted`.
     pub events: Vec<(&'static str, String)>,
     pub peers: BTreeMap<u64, Peer>,
     resume_at: Option<f64>,
@@ -95,6 +95,7 @@ fn told(
                 out.push(("retry", r));
             }
             Event::Resync(r) => out.push(("resync", r)),
+            Event::Restricted(t) => out.push(("restricted", t)),
         }
     }
 }
@@ -761,5 +762,153 @@ mod tests {
             "ended at the cap"
         );
         assert!(!bridge::locked());
+    }
+
+    /// A restricted member (docs/phase9/wp8.md limit 1): `level`, its model in the editor's mode (`app::restrict`), the name the
+    /// server stamps as its author.
+    fn restricted(text: &str, level: docs_coedit::policy::Level) -> M {
+        let mut s = Session::new(wordcraft_doc::Document::from_text(text));
+        let mut room = Room::new(&s.doc, 0, 1);
+        room.level = level;
+        room::install(&mut s, room);
+        crate::app::restrict(&mut s.doc, level);
+        let mut l = Link::new(1, true);
+        l.queue.push(
+            json!({"t":"welcome","client":1,"last":0,"records":[],"name":"Carol","level":"x"})
+                .to_string(),
+        );
+        l.pump(&mut s, false, 0.0);
+        // the next frame names the session's user as the author (`Link::pump`)
+        l.pump(&mut s, false, 0.0);
+        M { s, l }
+    }
+
+    /// What the member put on the wire, each group checked as the server checks it (`policy::admit` at `level`).
+    fn sent(
+        m: &mut M,
+        level: docs_coedit::policy::Level,
+        now: f64,
+    ) -> Vec<Result<(), &'static str>> {
+        use docs_coedit::policy::{Who, admit};
+        m.l.pump(&mut m.s, false, now);
+        let who = Who {
+            level,
+            slot: 1,
+            name: "Carol",
+            now_ms: 0,
+        };
+        let mut seq = room::room(&mut m.s).unwrap().client.seq;
+        let r: Vec<_> = std::mem::take(&mut m.l.out)
+            .iter()
+            .filter_map(|o| serde_json::from_str::<Value>(o).ok())
+            .filter(|v| v["t"] == "steps")
+            .map(|v| {
+                let p = v["steps"].to_string();
+                assert!(
+                    !p.contains("rotection") && !p.contains("track"),
+                    "the local mode is not a step: {p}"
+                );
+                // the server's ack, so the next group goes out
+                seq += 1;
+                m.l.queue
+                    .push(json!({"t":"ack","seq":seq,"cseq":v["cseq"]}).to_string());
+                admit(&who, &|_, _| None, p.as_bytes()).map(|_| ())
+            })
+            .collect();
+        m.l.pump(&mut m.s, false, now);
+        crate::app::restrict(&mut m.s.doc, level);
+        r
+    }
+
+    /// A comment session: the editor's `comments` mode refuses typing, a comment goes out in a form the server accepts, Undo is off,
+    /// and a change past the mode is taken back with a `restricted` event instead of being sent.
+    #[test]
+    fn a_comment_session_comments_and_sends_nothing_else() {
+        use docs_coedit::policy::Level;
+        let mut m = restricted("hello world", Level::Comment);
+        assert!(
+            m.s.run("text.insert", &json!({"text": "x"})).is_err(),
+            "typing is refused"
+        );
+        m.s.run("select.word", &json!({})).unwrap();
+        let id =
+            m.s.run("review.newComment", &json!({"text": "a note"}))
+                .unwrap()["id"]
+                .as_u64()
+                .unwrap() as u32;
+        assert_eq!(id >> 21, 1, "the comment's id is from the member's range");
+        assert_eq!(sent(&mut m, Level::Comment, 1.0), vec![Ok(())]);
+        m.s.run("review.reply", &json!({"id": id, "text": "more"}))
+            .unwrap();
+        m.s.run("review.resolveComment", &json!({"id": id}))
+            .unwrap();
+        assert_eq!(sent(&mut m, Level::Comment, 2.0), vec![Ok(()), Ok(())]);
+        assert!(!m.s.can_undo(), "no Undo below edit");
+        assert_eq!(m.s.doc.settings.protection.as_deref(), Some("comments"));
+        // deleting its own thread removes the anchors too (a `textDel`, not in the comment row of wp8.md 2.3): taken back, told
+        m.s.run("review.deleteComment", &json!({"id": id})).unwrap();
+        assert_eq!(sent(&mut m, Level::Comment, 2.5), vec![]);
+        assert_eq!(m.s.doc.comments.len(), 2);
+        assert!(
+            m.l.events.iter().any(|e| e.0 == "restricted"),
+            "{:?}",
+            m.l.events
+        );
+        m.l.events.clear();
+        // past the mode (as a path the mode does not cover would): taken back, told, nothing sent
+        m.s.doc.settings.protection = None;
+        m.s.run("text.insert", &json!({"text": "x"})).unwrap();
+        assert_eq!(m.text(), "hello world");
+        assert_eq!(sent(&mut m, Level::Comment, 3.0), vec![]);
+        assert!(
+            m.l.events.iter().any(|e| e.0 == "restricted"),
+            "{:?}",
+            m.l.events
+        );
+        assert_eq!(m.s.doc.comments.len(), 2);
+    }
+
+    /// A review session: typing is tracked and sent, a tracked delete of text it did not write is sent, Backspace over its own
+    /// tracked text (a real delete the server refuses, wp8.md limit 2) is taken back, accept/reject and the switch are refused.
+    #[test]
+    fn a_review_session_sends_tracked_changes_and_takes_back_its_own_deletes() {
+        use docs_coedit::policy::Level;
+        let mut m = restricted("hello world", Level::Review);
+        m.s.run("caret.docEnd", &json!({})).unwrap();
+        m.s.run("text.insert", &json!({"text": "XY"})).unwrap();
+        assert_eq!(m.text(), "hello worldXY");
+        assert!(m.s.doc.settings.track_changes);
+        assert_eq!(sent(&mut m, Level::Review, 1.0), vec![Ok(())]);
+        assert_eq!(m.s.doc.revisions.ids().count(), 1);
+        m.s.run("text.backspace", &json!({})).unwrap();
+        assert_eq!(m.text(), "hello worldXY", "its own tracked text stays");
+        assert_eq!(sent(&mut m, Level::Review, 2.0), vec![]);
+        assert!(
+            m.l.events.iter().any(|e| e.0 == "restricted"),
+            "{:?}",
+            m.l.events
+        );
+        // a tracked delete of the original text
+        m.s.run("caret.docStart", &json!({})).unwrap();
+        m.s.run("text.delete", &json!({})).unwrap();
+        assert_eq!(sent(&mut m, Level::Review, 3.0), vec![Ok(())]);
+        assert_eq!(
+            m.text(),
+            "hello worldXY",
+            "a tracked delete keeps the text, marked"
+        );
+        for id in [
+            "review.acceptAll",
+            "review.rejectAll",
+            "review.accept",
+            "review.reject",
+        ] {
+            assert!(m.s.run(id, &json!({})).is_err(), "{id}");
+        }
+        assert!(
+            m.s.run("review.trackChanges", &json!({"value": false}))
+                .is_err()
+        );
+        assert!(!m.s.can_undo(), "no Undo below edit");
     }
 }

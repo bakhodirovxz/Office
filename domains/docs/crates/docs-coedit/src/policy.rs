@@ -164,6 +164,12 @@ fn allowed(level: Level, slot: u32, step: &Step, group: &[Step]) -> bool {
     }
 }
 
+/// Whether a session of `level` may send `group` (the level table of [`admit`], without the stamping). The editor of a comment or
+/// review session checks its own groups with it before they leave (`room::Room::level`), so the server never has to end its socket.
+pub fn permits(level: Level, slot: u32, group: &[Step]) -> bool {
+    level == Level::Edit || (level > Level::View && group.iter().all(|s| allowed(level, slot, s, group)))
+}
+
 /// A `ParaMark {ins: own}` stands only as the mark of a tracked Enter: some `Split` of the group is adjacent to it.
 fn paired_mark(step: &Step, group: &[Step]) -> bool {
     let Step::ParaMark { s, p, .. } = step else { return false };
@@ -224,11 +230,8 @@ pub fn admit(who: &Who, known: &dyn Fn(Kind, u32) -> Option<(String, String)>, b
     if steps.iter().any(|s| matches!(s, Step::MediaSet { pass: true, .. })) {
         return Err("passthrough");
     }
-    if who.level < Level::Edit {
-        let group = steps.clone();
-        if steps.iter().any(|s| !allowed(who.level, who.slot, s, &group)) {
-            return Err("forbidden");
-        }
+    if !permits(who.level, who.slot, &steps) {
+        return Err("forbidden");
     }
     let date = iso(who.now_ms);
     let mut out = Admitted::default();

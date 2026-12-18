@@ -17,11 +17,13 @@
 
   // o: { sid, token(), api(path, opt), toEditor(type, extra, transfer), t(key, params), note(msg), fail(code, text), renew(), perms,
   //      name, canDownload, canPrint, bar (the wrapper's bar or null) }
+  // socket failures this soon after the browser's `online` event are the network coming up, not a proxy without Upgrade (WP10 F3b)
+  var SETTLE_MS = 10000;
   function make(o) {
     var t = o.t;
     var C = { ws: null, poll: false, cursor: 0, gen: 0, online: false, everOnline: false, slot: 0, edit: false, seq: 0, pending: 0,
       keeper: false, peers: {}, fails: 0, retry: 0, timer: 0, closed: false, ready: false, q: [], flushT: 0, first: null, lastAck: 0,
-      resyncing: false, idle: [] };
+      resyncing: false, idle: [], upAt: 0 };
 
     // ---- the users strip and the connection status (PLAN 7; DOM, our strings, accessible names; a count on a narrow screen)
     // a constructed sheet: the wrapper's CSP (style-src 'self') refuses an inline <style>, not the CSSOM
@@ -201,8 +203,9 @@
       setOnline(false);
       var wait = navigator.onLine === false ? 3000 : Math.min(10000, 500 * Math.pow(2, Math.min(C.retry++, 5)));
       // two sockets in a row that brought no welcome while the server answers plain requests (a proxy that does not pass Upgrade):
-      // the long poll from now on (server-protocol.md). A server that is down answers neither: it stays the socket.
-      if (!opened && !C.poll && navigator.onLine !== false && ++C.fails >= 2) {
+      // the long poll from now on (server-protocol.md). A server that is down answers neither: it stays the socket. Failures in the
+      // first seconds after an `online` event are not counted (WP10 F3b).
+      if (!opened && !C.poll && navigator.onLine !== false && Date.now() - C.upAt >= SETTLE_MS && ++C.fails >= 2) {
         C.fails = 0;
         var g = C.gen;   // drop() moved it: a connect started meanwhile (online event, resync) wins
         o.api('/ping', { method: 'POST' }).then(function () { C.poll = true; }, function () { /* down: keep trying the socket */ })
@@ -236,7 +239,7 @@
     }
     // the browser says the network went away or came back; a socket that carries an unanswered batch for 20 s is taken as dead
     window.addEventListener('offline', function () { if (!C.closed && C.everOnline) lost(C.gen, true); });
-    window.addEventListener('online', function () { if (!C.closed && !C.online) { clearTimeout(C.timer); connect(); } });
+    window.addEventListener('online', function () { C.upAt = Date.now(); C.fails = 0; if (!C.closed && !C.online) { clearTimeout(C.timer); connect(); } });
     // timed from the last answer to a group (ack, reject, refused), not from any message: presence keeps coming on a link that lost a batch
     setInterval(function () { if (C.online && C.pending && Date.now() - C.lastAck > 20000) lost(C.gen, true); }, 5000);
 
@@ -251,8 +254,10 @@
       var d = await load();
       C.seq = d.seq; C.ready = false; C.q = [];
       var w = await new Promise(function (ok, bad) { C.first = { ok: ok, bad: bad }; connect(); });
-      var edit = !!w.edit && !!o.perms.edit;
-      o.toEditor('coeditOpen', { name: o.name, bytes: d.bytes, kind: d.kind, seq: d.seq, client: w.client, edit: edit, readOnly: !edit,
+      // a comment or review session opens editable with the commands its level may send (the editor restricts them, wp8.md limit 1)
+      var edit = !!w.edit;
+      C.level = edit ? String(w.level || 'edit') : 'view';
+      o.toEditor('coeditOpen', { name: o.name, bytes: d.bytes, kind: d.kind, seq: d.seq, client: w.client, edit: edit, readOnly: !edit, level: C.level,
         canDownload: o.canDownload, canPrint: o.canPrint }, [d.bytes]);
       C.ready = true;
       flush();
@@ -296,6 +301,8 @@
       keeper: function () { return C.keeper; },
       online: function () { return C.online; },
       transport: function () { return C.poll ? 'poll' : 'socket'; },
+      // the editor shows the document: what a comment or review session may do (shown once the loading status is gone)
+      opened: function () { if (C.level === 'comment' || C.level === 'review') o.note(t('co.level.' + C.level)); },
       onEditor: function (kind, d) {
         if (kind === 'coeditSend') (d.msgs || []).forEach(send);
         else if (kind === 'coeditState') {
@@ -306,6 +313,7 @@
           if (d.kind === 'dropped' || d.kind === 'notice') told(d.kind, String(d.text));
           else if (d.kind === 'badGroup') o.note(t('co.badGroup'));
           else if (d.kind === 'retry') o.note(t('co.retry'));
+          else if (d.kind === 'restricted') o.note(t('co.restricted'));
           else if (d.kind === 'resync') resync();
         }
       },

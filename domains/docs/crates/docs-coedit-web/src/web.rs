@@ -181,6 +181,7 @@ fn read(data: &JsValue) -> Option<Incoming> {
             seq: num(data, "seq"),
             slot: num(data, "client"),
             edit: flag(data, "edit", false),
+            level: string(data, "level"),
             flags: HostFlags {
                 read_only: flag(data, "readOnly", true),
                 can_download: flag(data, "canDownload", true),
