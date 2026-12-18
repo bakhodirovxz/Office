@@ -566,7 +566,7 @@ pub fn told(ev: &[Event]) -> String {
     ev.iter()
         .filter_map(|e| match e {
             Event::Dropped(t) | Event::Notice(t) => Some(t.as_str()),
-            Event::Resync(_) | Event::BadGroup(_) | Event::Retry(_) => None,
+            Event::Resync(_) | Event::BadGroup(_) | Event::Retry(_) | Event::Restricted(_) => None,
         })
         .collect()
 }

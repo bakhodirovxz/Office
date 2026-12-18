@@ -51,6 +51,8 @@ pub enum Event {
     /// The server did not take a group for now (`rate`, `quota`, `log_full`, `storage`): nothing is sent until
     /// [`Client::resume`] (call it after about a second; the edits stay in the editor).
     Retry(String),
+    /// A change this session's level may not send was taken back before it left (`Room::level`): its text, for the user.
+    Restricted(String),
 }
 
 #[derive(Debug, Clone)]

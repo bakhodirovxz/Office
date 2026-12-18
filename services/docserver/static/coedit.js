@@ -254,8 +254,10 @@
       var d = await load();
       C.seq = d.seq; C.ready = false; C.q = [];
       var w = await new Promise(function (ok, bad) { C.first = { ok: ok, bad: bad }; connect(); });
-      var edit = !!w.edit && !!o.perms.edit;
-      o.toEditor('coeditOpen', { name: o.name, bytes: d.bytes, kind: d.kind, seq: d.seq, client: w.client, edit: edit, readOnly: !edit,
+      // a comment or review session opens editable with the commands its level may send (the editor restricts them, wp8.md limit 1)
+      var edit = !!w.edit;
+      C.level = edit ? String(w.level || 'edit') : 'view';
+      o.toEditor('coeditOpen', { name: o.name, bytes: d.bytes, kind: d.kind, seq: d.seq, client: w.client, edit: edit, readOnly: !edit, level: C.level,
         canDownload: o.canDownload, canPrint: o.canPrint }, [d.bytes]);
       C.ready = true;
       flush();
@@ -299,6 +301,8 @@
       keeper: function () { return C.keeper; },
       online: function () { return C.online; },
       transport: function () { return C.poll ? 'poll' : 'socket'; },
+      // the editor shows the document: what a comment or review session may do (shown once the loading status is gone)
+      opened: function () { if (C.level === 'comment' || C.level === 'review') o.note(t('co.level.' + C.level)); },
       onEditor: function (kind, d) {
         if (kind === 'coeditSend') (d.msgs || []).forEach(send);
         else if (kind === 'coeditState') {
@@ -309,6 +313,7 @@
           if (d.kind === 'dropped' || d.kind === 'notice') told(d.kind, String(d.text));
           else if (d.kind === 'badGroup') o.note(t('co.badGroup'));
           else if (d.kind === 'retry') o.note(t('co.retry'));
+          else if (d.kind === 'restricted') o.note(t('co.restricted'));
           else if (d.kind === 'resync') resync();
         }
       },

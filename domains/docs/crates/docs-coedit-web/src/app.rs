@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
+use docs_coedit::policy::Level;
 use docs_coedit::room::{self, Room};
 use egui::{Pos2, Rect};
 use wordcraft_doc::Document;
@@ -32,6 +33,39 @@ pub const BLOCKED: [&str; 12] = [
 thread_local! {
     /// A room is installed (read by the `Services::blocked` wrapper).
     static ROOM_ON: Cell<bool> = const { Cell::new(false) };
+    /// The Restrict Editing mode this editor put on its model for a comment or review session (read by the save filter).
+    static OURS: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// A comment or review session (docs/phase9/wp8.md limit 1) is editable with the commands its level may send, through the engine's
+/// own Restrict Editing modes: `comments` (only the comment commands run), or `trackedChanges` (every change tracked; accept, reject
+/// and the Track Changes switch refused). The mode is put on this editor's model only, while the room's document has no protection
+/// of its own: the room keeps it and the tracking out of the steps (`Room::level`) and takes back whatever the level may not send.
+pub(crate) fn restrict(doc: &mut Document, level: Level) {
+    let mode = if level == Level::Review {
+        "trackedChanges"
+    } else {
+        "comments"
+    };
+    if doc.settings.protection.is_none() {
+        doc.settings.protection = Some(mode.into());
+        OURS.with(|o| o.set(Some(mode)));
+    }
+    if level == Level::Review {
+        doc.settings.track_changes = true;
+    }
+}
+
+/// Saves and exports of a restricted session (a download) carry the room's document, not this editor's mode.
+/// shortcut: a room document protected in this very mode by its own file loses it in such a download; and a reviewer's download
+/// keeps Track Changes on. Upgrade when the room exposes its shared settings to the bridge.
+fn without_restriction(d: &Document) -> Option<Document> {
+    let m = OURS.with(Cell::get)?;
+    (d.settings.protection.as_deref() == Some(m)).then(|| {
+        let mut d = d.clone();
+        d.settings.protection = None;
+        d
+    })
 }
 
 /// `wordcraft:coeditOpen`: the room's document and how this session is in it.
@@ -43,6 +77,8 @@ pub struct OpenReq {
     pub seq: u64,
     pub slot: u64,
     pub edit: bool,
+    /// `welcome.level`: `edit`, `review`, `comment` or `view`
+    pub level: String,
     pub flags: HostFlags,
 }
 
@@ -78,6 +114,7 @@ struct Opening {
     seq: u64,
     slot: u64,
     edit: bool,
+    level: Level,
 }
 
 #[derive(Default)]
@@ -91,6 +128,8 @@ pub struct Bridge {
     names: BTreeMap<u64, String>,
     reported: Option<(u64, usize)>,
     blocked: bool,
+    /// A comment or review session's level (its model carries the matching Restrict Editing mode, [`restrict`]).
+    restricted: Option<Level>,
     pub carets: Vec<Caret>,
 }
 
@@ -128,7 +167,9 @@ impl Bridge {
         self.link = None;
         self.carets.clear();
         self.reported = None;
+        self.restricted = None;
         ROOM_ON.with(|r| r.set(false));
+        OURS.with(|o| o.set(None));
     }
 
     fn open(&mut self, app: &mut WordApp, o: OpenReq, out: &mut Vec<Outgoing>) {
@@ -166,6 +207,11 @@ impl Bridge {
             seq: o.seq,
             slot: o.slot,
             edit: o.edit,
+            level: match o.level.as_str() {
+                "comment" => Level::Comment,
+                "review" => Level::Review,
+                _ => Level::Edit,
+            },
         });
         opens
             .lock()
@@ -188,7 +234,14 @@ impl Bridge {
         let base = app.session.doc.clone();
         // a plugin invocation locks the model's input with a temporary protection: it is not part of the shared document
         room::set_local_view(Some(docs_plugins::bridge::without_lock));
-        room::install(&mut app.session, Room::new(&base, o.seq, o.slot as u32));
+        let mut r = Room::new(&base, o.seq, o.slot as u32);
+        if o.edit && o.level < Level::Edit {
+            r.level = o.level;
+            self.restricted = Some(o.level);
+            restrict(&mut app.session.doc, o.level);
+            wordcraft_engine::io::set_save_filter(Some(without_restriction));
+        }
+        room::install(&mut app.session, r);
         let mut l = Link::new(o.slot, o.edit);
         l.queue = std::mem::take(&mut self.backlog);
         self.link = Some(l);
@@ -199,6 +252,8 @@ impl Bridge {
             let prev = app.services.blocked.take();
             app.services.blocked = Some(Box::new(move |id: &str| {
                 (ROOM_ON.with(Cell::get) && BLOCKED.contains(&id))
+                    // Stop Protection would lift a restricted session's mode
+                    || (OURS.with(Cell::get).is_some() && id == "review.restrict")
                     || prev.as_ref().is_some_and(|p| p(id))
             }));
         }
@@ -225,6 +280,10 @@ impl Bridge {
         let composing = !app.canvas.ime_preedit.is_empty();
         l.plugin = docs_plugins::bridge::locked();
         l.pump(&mut app.session, composing, now);
+        // a remote group or a reload put the model to the room's document: the session's mode goes back on
+        if let Some(level) = self.restricted {
+            restrict(&mut app.session.doc, level);
+        }
         if !l.out.is_empty() {
             out.push(Outgoing::Send(std::mem::take(&mut l.out)));
         }

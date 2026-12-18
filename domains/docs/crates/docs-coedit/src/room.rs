@@ -6,6 +6,7 @@ use wordcraft_engine::{Coedit, Session};
 
 use crate::capture::capture_checked;
 use crate::client::{Client, Entry, Event, Submit};
+use crate::policy::{self, Level};
 
 /// A view of the session's model without a purely local state (the plugin bridge's temporary input lock, WP9): `Some` when the model
 /// carries one. The room captures and keeps `last` from the view, so the lock never becomes a step; set once by the host.
@@ -27,22 +28,35 @@ pub struct Room {
     pub capture_misses: u64,
     /// Blocks sent whole because no finer form reproduced them.
     pub coarse: u64,
+    /// The session's level (`welcome.level`, docs/phase9/wp8.md 2.1). Below edit (a comment or review session) the editor's model
+    /// carries a Restrict Editing mode and tracking of its own (set by the host), kept out of the steps; a group the level may not
+    /// send is taken back here before it is queued (the server would refuse it and end the socket); Undo and Redo are off (their
+    /// inverse is a delete, which no level below edit may send).
+    pub level: Level,
 }
 
 impl Room {
     /// A room whose state at `seq` is `doc` (the editor's model must equal it when the room is installed).
     pub fn new(doc: &Document, seq: u64, ns: u32) -> Room {
-        Room { client: Client::new(doc.clone(), seq, ns), last: doc.clone(), events: Vec::new(), capture_misses: 0, coarse: 0 }
+        Room { client: Client::new(doc.clone(), seq, ns), last: doc.clone(), events: Vec::new(), capture_misses: 0, coarse: 0, level: Level::Edit }
     }
 }
 
 impl Coedit for Room {
     fn changed(&mut self, doc: &mut Document, new_unit: bool) {
-        let view = (*LOCAL_VIEW.read().unwrap_or_else(|e| e.into_inner())).and_then(|f| f(doc));
-        // a model that is put to `d` keeps its local lock
+        let mut view = (*LOCAL_VIEW.read().unwrap_or_else(|e| e.into_inner())).and_then(|f| f(doc));
+        if self.level < Level::Edit {
+            // a restricted session's Restrict Editing mode and tracking are this editor's, never the room's
+            let mut d = view.unwrap_or_else(|| doc.clone());
+            d.settings.protection = self.last.settings.protection.clone();
+            d.settings.track_changes = self.last.settings.track_changes;
+            view = Some(d);
+        }
+        // a model that is put to `d` keeps its local lock and tracking
         let put = |doc: &mut Document, mut d: Document| {
             if view.is_some() {
                 d.settings.protection = doc.settings.protection.clone();
+                d.settings.track_changes = doc.settings.track_changes;
             }
             *doc = d;
         };
@@ -55,6 +69,14 @@ impl Coedit for Room {
             // taken back here and its text shown, rather than kept by this editor alone
             let text: String = cap.steps.iter().map(crate::step::Step::told).collect();
             self.events.push(Event::Dropped(text));
+            put(doc, self.last.clone());
+            return;
+        }
+        if !policy::permits(self.level, self.client.ns, &cap.steps) {
+            // what the level may not send (a reviewer deleting its own tracked text, a comment session's typing past the editor's
+            // mode): taken back here, rather than sent and refused, which ends the socket (wp8.md limits 1 and 2)
+            let text: String = cap.steps.iter().map(crate::step::Step::told).collect();
+            self.events.push(Event::Restricted(text));
             put(doc, self.last.clone());
             return;
         }
@@ -72,6 +94,9 @@ impl Coedit for Room {
 
     fn undo(&mut self, doc: &mut Document, redo: bool) -> bool {
         self.changed(doc, true);
+        if self.level < Level::Edit {
+            return false;
+        }
         let ok = self.client.undo(doc, redo, &mut self.events);
         if ok {
             self.last = doc.clone();
@@ -80,7 +105,7 @@ impl Coedit for Room {
     }
 
     fn can_undo(&self, redo: bool) -> bool {
-        self.client.can_undo(redo)
+        self.level == Level::Edit && self.client.can_undo(redo)
     }
 
     fn id_space(&self) -> u32 {

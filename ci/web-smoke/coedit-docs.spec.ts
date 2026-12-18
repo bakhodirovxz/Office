@@ -65,7 +65,7 @@ test.beforeAll(async () => {
   fs.copyFileSync(DOCX, path.join(dir, 'docs/sample.docx'));
   fs.copyFileSync(LARGE, path.join(dir, 'docs/large.docx'));
   // one fresh copy per review test: the host keeps the saved file of an earlier test under its name
-  for (const n of ['review-a', 'review-b', 'review-c']) fs.copyFileSync(DOCX, path.join(dir, `docs/${n}.docx`));
+  for (const n of ['review-a', 'review-b', 'review-c', 'review-d', 'review-e']) fs.copyFileSync(DOCX, path.join(dir, `docs/${n}.docx`));
   fs.copyFileSync(PROTECTED, path.join(dir, 'docs/protected.docx'));
   [dsPort, hostPort, intPort] = [await free(), await free(), await free()];
   DS = `http://127.0.0.1:${dsPort}`;
@@ -714,6 +714,73 @@ test('a comment session sends its own comments only; a forged author and a text 
   await expect.poll(() => r.closed(), { timeout: 20_000 }).toBe(true);
   expect(a.problems).toEqual([]);
   await closeAll([a]);
+});
+
+// wp8.md limit 1 (Phase 9 follow-up): the editor of a comment or review session opens editable with the commands its level may send, so a
+// browser user comments or suggests changes; nothing it does is refused by the server (no `coedit.refused`, the socket stays).
+const strip = (x: string) => x.replace(/\u{FFFC}/gu, '');
+const refusedSince = (n0: number) => auditLines().slice(n0).filter((l) => /coedit\.refused/.test(l));
+
+test('a comment-only browser session adds a comment the editor sees and cannot type text (wp8.md limit 1)', async () => {
+  const key = newKey();
+  const n0 = auditLines().length;
+  const a = await open(key, 'ua', 'Alice', 'edit', 'review-d.docx');
+  const k = await open(key, 'uk', 'Carol', 'edit&perm=comment', 'review-d.docx');
+  const notes = await k.wr.evaluate(() => (window as any).__notes as string[]);
+  expect(notes.some((n) => /only comment/i.test(n)), `the notice: ${JSON.stringify(notes)}`).toBe(true);
+  const before = strip((await probe(a)).text);
+  await focus(k); await run(k, 'caret.docEnd'); await k.page.keyboard.type('nope', { delay: 30 });
+  await selectWord(k, 'docStart');
+  expect((await run(k, 'review.newComment', { text: 'Carol notes' })).ok).toBe(true);
+  await expect.poll(async () => (await probe(a)).commentList.map((c) => [c.author, c.text.trim(), c.anchored]), { timeout: 30_000 })
+    .toEqual([['Carol', 'Carol notes', true]]);
+  const [c1] = (await probe(a)).commentList;
+  expect([c1.id >>> 21, isoNow(c1.date)]).toEqual([(await probe(k)).slot, true]);
+  expect((await run(k, 'review.reply', { id: c1.id, text: 'and more' })).ok).toBe(true);
+  expect((await run(k, 'review.resolveComment', { id: c1.id })).ok).toBe(true);
+  await expect.poll(async () => { const l = (await probe(a)).commentList; return [l.length, l.every((c) => c.author === 'Carol'), l.find((c) => c.id === c1.id)?.resolved]; }, { timeout: 30_000 })
+    .toEqual([2, true, true]);
+  // the keys a user tries: typing, Backspace, Undo; none changes the text, none reaches the wire as a refused group
+  await focus(k); await k.page.keyboard.type('more', { delay: 30 }); await k.page.keyboard.press('Backspace'); await k.page.keyboard.press('Control+z');
+  await expect.poll(async () => (await probe(k)).pending, { timeout: 30_000 }).toBe(0);
+  const pk = await probe(k), pa = await probe(a);
+  expect([strip(pk.text), strip(pa.text)]).toEqual([before, before]);
+  expect([pk.online, pk.stats.refused, pk.commentList.length]).toEqual([true, 0, 2]);
+  expect(refusedSince(n0), 'the server refused nothing and ended no socket').toEqual([]);
+  expect(a.problems.concat(k.problems)).toEqual([]);
+  await k.page.screenshot({ path: path.join(SHOTS, 'p9-follow-comment-only.png') });
+  await closeAll([a, k]);
+});
+
+test('a review-only browser session: typing arrives tracked, Backspace over it is blocked with no socket drop, accept and reject unavailable (wp8.md limits 1, 2)', async () => {
+  const key = newKey();
+  const n0 = auditLines().length;
+  const a = await open(key, 'ua', 'Alice', 'edit', 'review-e.docx');
+  const r = await open(key, 'ur', 'Rita', 'edit&perm=review', 'review-e.docx');
+  const notes = await r.wr.evaluate(() => (window as any).__notes as string[]);
+  expect(notes.some((n) => /suggest changes/i.test(n)), `the notice: ${JSON.stringify(notes)}`).toBe(true);
+  await focus(r); await run(r, 'caret.docEnd'); await typeIn(r, ' REV', 30);
+  await expect.poll(async () => (await probe(a)).text, { timeout: 30_000 }).toContain('REV');
+  let pa = await probe(a);
+  expect(pa.tracked, 'the typed run is a tracked insertion').toBeGreaterThan(0);
+  expect(pa.revisions.map((v) => v.author)).toEqual(['Rita']);
+  const rs = (await probe(r)).slot;
+  expect(pa.revisions.every((v) => isoNow(v.date) && v.id >>> 21 === rs), "server dates, ids in Rita's range").toBe(true);
+  // Backspace over its own tracked text: the engine would delete it for real, which the server refuses; the editor takes it back
+  await r.page.keyboard.press('Backspace'); await r.page.keyboard.press('Backspace');
+  await expect.poll(async () => (await r.wr.evaluate(() => (window as any).__notes as string[])).some((n) => /not allowed/i.test(n)), { timeout: 10_000 }).toBe(true);
+  for (const id of ['review.accept', 'review.reject', 'review.acceptAll', 'review.rejectAll']) expect((await run(r, id)).ok, id).toBe(false);
+  expect((await run(r, 'review.trackChanges', { value: false })).ok, 'the switch stays on').toBe(false);
+  await r.page.keyboard.press('Control+z');
+  await expect.poll(async () => (await probe(r)).pending, { timeout: 30_000 }).toBe(0);
+  const pr = await probe(r); pa = await probe(a);
+  expect(pr.text).toContain('REV');
+  expect(pa.text).toBe(pr.text);
+  expect([pr.online, pr.stats.refused]).toEqual([true, 0]);
+  expect(refusedSince(n0), 'the server refused nothing and ended no socket').toEqual([]);
+  expect(a.problems.concat(r.problems)).toEqual([]);
+  await r.page.screenshot({ path: path.join(SHOTS, 'p9-follow-review-only.png') });
+  await closeAll([a, r]);
 });
 
 // WP9 (PLAN 10.3, O5): a protected document (Restrict Editing, `w:documentProtection` enforced) has one editor. The first holds the edit; a later

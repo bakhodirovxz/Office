@@ -74,13 +74,25 @@ rejecting deletes text (`textDel`) and drops the record (`revSet` null), and non
 
 ## 3. Limits, known and left open
 
-1. **No editing UI for comment-only and review-only sessions.** The editor opens a non-edit session read-only (`rec.mode` view), so a
-   browser user of such a session cannot yet write a comment; the server side is complete and exercised by raw clients (the spec and
-   the Rust tests). The restricted editable mode (the wrapper opens the editor editable with commands limited to the level, and
-   tracking forced on for review) is the open item; it needs UI strings in the four catalogs. This WP adds no UI string.
+1. **Closed (2026-12-18, branch `p9-follow-web`): editing UI for comment-only and review-only sessions.** The wrapper opens such a
+   session editable (`coedit.js` sends `welcome.level` in `coeditOpen`), and the editor limits it with the engine's own Restrict
+   Editing modes, put on its model only: `comments` (only the comment commands run) or `trackedChanges` (every change tracked; accept,
+   reject and the Track Changes switch refused) (`docs-coedit-web` `app.rs` `restrict`). The room keeps the mode and the tracking out
+   of the steps and checks each group with the server's own table before it is queued (`policy::permits`, `Room::level`): what the
+   level may not send (a reviewer's Backspace over its own tracked text, limit 2; resolving another user's comment) is taken back with
+   a notice (`co.restricted`) instead of being refused, so the socket never ends. Undo and Redo are off below edit (their inverse is a
+   delete); Stop Protection is withheld; Save answers from the room (the server refuses a non-edit save). Notices `co.level.comment`,
+   `co.level.review`, `co.restricted` in the four catalogs. A file whose own protection is set keeps it (the mode is not put over it);
+   the room's check stays the backstop. Known: a download from a review session keeps Track Changes on; deleting one's own comment
+   thread is taken back too (removing its anchors is a `textDel`, in no row below edit); a Backspace that is taken back still moves
+   the caret. Tests: `docs-coedit-web` `link::tests::a_comment_session_comments_and_sends_nothing_else` and
+   `a_review_session_sends_tracked_changes_and_takes_back_its_own_deletes` (every group checked with `policy::admit`), and two spec
+   tests in `coedit-docs.spec.ts` (a comment-only and a review-only browser session next to an editor: no `coedit.refused`, the
+   socket stays).
 2. **A review session cannot delete anything**, its own tracked insertion included (the engine removes that text for real, a `textDel`
    that carries no mark; the server holds no document to know whose text it is). A backspace over its own tracked typing is refused,
-   audited and ends the socket. Lifting it needs a server-side model of who inserted what; until then it stays closed.
+   audited and ends the socket; since limit 1 was closed the editor takes it back first and the socket stays. A tracked delete of text
+   the reviewer did not insert (`textFmt set {del: own}`) is allowed. Lifting it needs a server-side model of who inserted what; until then it stays closed.
 3. **Marks are checked structurally.** The server cannot tell which marks a range had, so a review session may send only the shapes
    in the table that cannot touch another author's marks (a tracked delete as `textFmt set {del: own}`, tracked typing, a tracked
    Enter); `textProps` (which replaces the whole props, so it would drop another author's `ins`) is refused, and so is tracked
