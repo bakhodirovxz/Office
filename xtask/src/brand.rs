@@ -115,10 +115,11 @@ fn brand_grep(root: &Path) -> Result<String, String> {
         walk(&root.join(dir), &mut files);
         for f in files {
             let r = rel(root, &f);
-            // i18n/review/ carries the names to the owner by design; domains/*/apps/*-web/index.html is rendered from
-            // index.html.in by scripts/build.sh (and git-ignored).
+            // i18n/review/ carries the names to the owner by design; domains/*/apps/*-web/index.html (and the co-edit build's
+            // index-coedit.html) is rendered from index.html.in by scripts/build.sh (and git-ignored).
             if r.starts_with("i18n/review/")
-                || (r.starts_with("domains/") && r.ends_with("/index.html"))
+                || (r.starts_with("domains/")
+                    && (r.ends_with("/index.html") || r.ends_with("/index-coedit.html")))
             {
                 continue;
             }
