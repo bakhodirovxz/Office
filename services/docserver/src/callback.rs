@@ -197,17 +197,18 @@ impl Docserver {
         Some(r)
     }
 
-    /// The callback of a close: status 4 (one try), or status 2 for the last version, queued first and removed when acknowledged.
+    /// The callback of a close: status 4 or 3 (one try), or status 2 for the last version, queued first and removed when acknowledged.
     /// Does nothing for a session already notified (a second close).
     pub fn callback_closed(&self, sid: &str) -> Option<Cb> {
         let rec = self.load_session(sid)?;
         let c = rec.closed.as_ref().filter(|c| !c.notified)?;
         // a view session has nothing to report (PLAN 5): no callback, and no failure for a config that has no callbackUrl; unless it left
         // the final file of a room nobody edits (the last comment session, review L2)
-        let r = if !rec.perms.edit && !(c.status == 2 && rec.room.is_some()) {
+        let r = if !rec.perms.edit && !(matches!(c.status, 2 | 3) && rec.room.is_some()) {
             Cb::Ok
-        } else if c.status == 4 {
-            self.send_callback(&rec, 4, None)
+        } else if c.status == 4 || c.status == 3 {
+            // 3: a co-editing room's final file could not be made (WP12 S7); one try, no url, as 4
+            self.send_callback(&rec, c.status, None)
         } else if let Some(v) = rec.versions.last() {
             let q = Queued {
                 sid: sid.into(),

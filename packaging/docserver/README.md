@@ -150,6 +150,7 @@ them the same key (and a different `editorConfig.user.id` each) and nothing else
 | 6 | an editor saved (Save button, `requestSave`) | `users`: that editor; `actions`: `[{"type":2,"userid":...}]`; `url`, `forcesavetype` |
 | 2 | `DOCSERVER_COEDIT_GRACE_S` after the last editor left | `users`: the last editor; `url` of the final file |
 | 4 | the last editor left and nobody changed anything | as today |
+| 3 | the final file could not be built from the step log after 12 tries (see below) | `users`: the last editor; no `url` |
 
 A document with its own protection (Word's Restrict Editing) lets the first editor type; later people open it read-only with a notice.
 A view-only session sees the edits live and sends no callback. `coEditing.mode = "strict"` runs as `fast` (the editor shows a warning).
@@ -161,6 +162,16 @@ proxy must forward the upgrade, as it does for ONLYOFFICE's own socket:
 
 - nginx: `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_read_timeout 3600s;`
 - Traefik: nothing to add, it passes `Upgrade` by default.
+
+**Who writes the final file.** With the engine tool (`DOCSERVER_COEDIT_CLI`, present in the image) the file your callback receives is
+always built by the server from the step log, which checks every edit and stamps its author and date; an editor's own copy is kept on
+the server as a recovery copy but never sent to you. When the tool cannot build the file (busy or failing), no status 2 is sent: the
+server tries again at each idle close (`DOCSERVER_CLOSE_IDLE_MINUTES`, also after a restart), and after 12 failed tries it sends
+status 3 without a `url` (your stored file stays as it was), audits `coedit.final_failed`, and keeps the step log and the editors'
+copies in `/data/docserver/` for the administrator until `DOCSERVER_KEEP_CLOSED_HOURS`. A forced save the tool cannot build is
+refused and the editor shows the error. **Without the engine tool** (`DOCSERVER_COEDIT=on` with no tool, warned at start) the final
+file and every forced save are an editor's own copy: it is not checked against the step log, so an editor with a modified client can
+put any content and any author or date into it. Run co-editing without the tool only when every editor is trusted.
 
 The step log of a document lives in `/data/docserver/rooms/` and is deleted with the closed session (`DOCSERVER_KEEP_CLOSED_HOURS`). The
 wire format is in `docs/phase9/server-protocol.md`.

@@ -25,6 +25,10 @@ use std::sync::{Arc, Mutex, mpsc};
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// The tries at a room's final file (the last close, then each idle close) before the host is told it failed (status 3): with the
+/// default `close_idle_minutes` (5; 15 with co-editing on in the image) about an hour or more of an engine tool that cannot make it.
+const FINAL_TRIES: u32 = 12;
+
 /// The `coedit_*` settings, checked.
 #[derive(Clone, Debug)]
 pub struct CoeditCfg {
@@ -546,27 +550,57 @@ impl Docserver {
             return CloseOut::quiet();
         };
         let (bytes, how) = self.coedit_final_bytes(sid, room, copy.clone(), head, snap);
-        if how == "deferred" {
-            // no file at the head (the engine tool failed or stayed busy): no status 2 with a stale file. The session stays open and
-            // the room keeps its log, so the idle close tries again after `close_idle_s` (also after a restart); a copy it sent is kept
-            room.unfinish(sid, self.load_session(sid).is_some_and(|r| r.perms.edit));
+        let r = if how == "deferred" {
+            // no file at the head (the engine tool failed or stayed busy): no status 2 with a stale file or a client's. The session stays
+            // open and the room keeps its log, so the idle close tries again after `close_idle_s` (also after a restart); a copy it sent
+            // is kept as its recovery copy, never promoted (S7)
             if let Some((b, seq)) = &copy {
                 let _ = self.put_autosave(sid, b, *seq, now);
             }
-            self.update_session(sid, |r| r.last_activity = now);
+            let mut tries = 0;
+            self.update_session(sid, |r| {
+                r.last_activity = now;
+                r.final_tries += 1;
+                tries = r.final_tries;
+            });
             self.audit(
                 "coedit.final_deferred",
-                json!({"session": crate::audit::sid_ref(sid), "room": room.id, "head": head, "snapshot": snap}),
+                json!({"session": crate::audit::sid_ref(sid), "room": room.id, "head": head, "snapshot": snap, "tries": tries}),
             );
+            if tries < FINAL_TRIES {
+                room.unfinish(sid, self.load_session(sid).is_some_and(|r| r.perms.edit));
+                eprintln!(
+                    "docserver: coedit: the final copy could not be made at the head (try {tries} of {FINAL_TRIES}); tried again at the idle close"
+                );
+                return CloseOut {
+                    deferred: true,
+                    ..CloseOut::quiet()
+                };
+            }
+            // given up (WP12 S7): the host hears status 3 (a save error) instead of waiting for ever, without a url (no file at the head
+            // was made by the server; a host that stores a 3's file as a 2's would store a stale one). The room's log (`rooms/*.closed-*`)
+            // and the sessions' copies stay on disk for the admin until the retention sweep (`keep_closed_hours`)
             eprintln!(
-                "docserver: coedit: the final copy could not be made at the head; tried again at the idle close"
+                "docserver: coedit: the final copy could not be made after {tries} tries; status 3 sent, the log and the copies are kept"
             );
-            return CloseOut {
-                deferred: true,
-                ..CloseOut::quiet()
-            };
-        }
-        let r = self.close_with_as(sid, bytes.as_deref(), now, how == "headless");
+            self.audit(
+                "coedit.final_failed",
+                json!({"session": crate::audit::sid_ref(sid), "room": room.id, "head": head, "snapshot": snap, "tries": tries}),
+            );
+            self.update_session(sid, |r| {
+                r.closed.get_or_insert(crate::sessions::Closed {
+                    at: now,
+                    status: 3,
+                    notified: false,
+                    acked: false,
+                });
+            });
+            self.load_session(sid)
+                .and_then(|r| r.closed)
+                .ok_or(SessErr::NotFound)
+        } else {
+            self.close_with_as(sid, bytes.as_deref(), now, how == "headless")
+        };
         let mut status = r.as_ref().ok().map(|c| c.status);
         if head > snap && status == Some(4) {
             // steps were acknowledged that no copy holds: "no change" would be a lie; the host is told there is a save (the newest file
@@ -597,12 +631,12 @@ impl Docserver {
         }
     }
 
-    /// The bytes the last close promotes (review M1, M2): the room's snapshot when it holds the whole log; else, with the engine tool,
-    /// the snapshot with the log applied (the server's own file, preferred to any client's); else the newest of the candidates by the
-    /// seq they hold: the closing editor's copy, the newest save of any editor of the room, the closing session's recovery copy and the
-    /// snapshot when it is a file (said so in the audit log when it is behind the head). `(None, "recovery_copy")`: the close promotes
-    /// the recovery copy itself. With the engine tool no candidate behind the head is used: `(None, "deferred")`, the caller keeps the
-    /// room and tries again later (WP11 4.3).
+    /// The bytes the last close promotes (review M1, M2): the room's snapshot when it is a file holding the whole log; else, with the
+    /// engine tool, the snapshot with the log applied, and nothing else: no client's file is final then (WP12 S7), `(None, "deferred")`
+    /// when it cannot be made now and the caller keeps the room and tries again later (WP11 4.3). Without the engine tool (an operator
+    /// override, warned at start) the newest of the candidates by the seq they hold: the closing editor's copy, the newest save of any
+    /// editor of the room, the closing session's recovery copy and the snapshot when it is a file (said so in the audit log when it is
+    /// behind the head). `(None, "recovery_copy")`: the close promotes the recovery copy itself.
     fn coedit_final_bytes(
         &self,
         sid: &str,
@@ -611,7 +645,8 @@ impl Docserver {
         head: u64,
         snap: u64,
     ) -> (Option<Vec<u8>>, &'static str) {
-        if head == 0 {
+        let engine = self.coedit.headless();
+        if head == 0 && engine.is_none() {
             return (None, "none"); // nobody typed
         }
         // the snapshot and the seq it holds, read together (a compaction may have stored a newer one since `snap` was read)
@@ -619,14 +654,18 @@ impl Docserver {
             Some((b, s, m)) => (Some(b), s, m),
             None => (None, snap, false),
         };
-        // a model snapshot (steps.md 4) is never a file for the host: only the engine tool turns it into one
-        if snap == head && !model {
+        // a model snapshot (steps.md 4) is never a file for the host: only the engine tool turns it into one. At head 0 (nobody typed)
+        // this is the room's seed, so with the engine tool no recovery copy a client stored is promoted over it (S7)
+        if snap == head && !model && base.is_some() {
             return (base, "snapshot");
         }
-        if let (Some(h), Some(b)) = (self.coedit.headless(), &base)
-            && let Some(f) = self.coedit_headless_file(room, &*h, b, model, snap)
-        {
-            return (Some(f), "headless");
+        if let Some(h) = engine {
+            // with the engine tool only a file the server made is final (WP12 S7): a client's copy (the closing copy, a save, the
+            // recovery copy, whose seq the client names) skips the step check and the stamping. Nothing at the head now: deferred
+            return match base.and_then(|b| self.coedit_headless_file(room, &*h, &b, model, snap)) {
+                Some(f) => (Some(f), "headless"),
+                None => (None, "deferred"),
+            };
         }
         // (seq, rank on a tie, bytes or None for the recovery copy, how)
         let mut best: Option<(u64, u8, Option<Vec<u8>>, &'static str)> = None;
@@ -663,18 +702,8 @@ impl Docserver {
         if !model {
             offer((snap, 0, base, "stale_snapshot"));
         }
-        let Some((s, _, bytes, how)) =
-            best.filter(|b| b.0 >= head || self.coedit.headless().is_none())
-        else {
-            // with the engine tool a file at the head can still be made later: nothing behind it is sent (WP11 4.3)
-            return (
-                None,
-                if self.coedit.headless().is_some() {
-                    "deferred"
-                } else {
-                    "stale_snapshot"
-                },
-            );
+        let Some((s, _, bytes, how)) = best else {
+            return (None, "stale_snapshot");
         };
         if s < head {
             self.audit(
@@ -719,8 +748,8 @@ impl Docserver {
     }
 
     /// The file a save in the room stores (review M2, M6): with the engine tool, the room's own file at its head (a client's copy is not
-    /// trusted for it, and a copy a little behind the head in a busy room is no longer refused); else the client's copy, which must not be
-    /// ahead of the head. Returns the bytes and the seq they hold.
+    /// trusted for it, and a copy a little behind the head in a busy room is no longer refused), or a 409 when it cannot be made now
+    /// (WP12 S7); else the client's copy, which must not be ahead of the head. Returns the bytes and the seq they hold.
     pub(crate) fn coedit_save_bytes(
         &self,
         room: &Room,
@@ -733,23 +762,46 @@ impl Docserver {
                 "catch up: the room is at seq {head}, the copy at {seq}"
             )));
         }
-        if let (Some(h), Some((base, snap, model))) = (self.coedit.headless(), room.snapshot_at())
-            && let Some(f) = self.coedit_headless_file(room, &*h, &base, model, snap)
-        {
-            return Ok((f, head.max(snap)));
+        if let Some(h) = self.coedit.headless() {
+            // with the engine tool only the server's file is stored (WP12 S7): a client's copy would reach the host in the status 6
+            // and become a candidate for the room's final file. The editor retries a 409 a few times, then shows the error
+            return room
+                .snapshot_at()
+                .and_then(|(base, snap, model)| {
+                    Some((
+                        self.coedit_headless_file(room, &*h, &base, model, snap)?,
+                        head.max(snap),
+                    ))
+                })
+                .ok_or_else(|| {
+                    crate::sessions::SessErr::Conflict(
+                        "the server cannot build the document now; save again in a moment".into(),
+                    )
+                });
         }
         Ok((body, seq))
     }
 
-    /// The idle close of a session that joined a room: true when it was handled here.
+    /// The idle close of a session that joined a room: true when it was handled here. An editing session, or any other once the room is
+    /// drained.
     pub(crate) fn coedit_idle(self: &Arc<Self>, sid: &str, at: u64) -> bool {
         let Some(rec) = self.load_session(sid) else {
             return false;
         };
         if rec.room.is_none()
             || rec.closed.is_some()
-            || !rec.perms.edit
             || at < rec.last_activity.saturating_add(self.close_idle_s)
+        {
+            return false;
+        }
+        // a comment or review session only when its room has nobody left to finish it (review L2): a tab that died, or a final file
+        // deferred at its close (WP12 S7), would otherwise never reach the host
+        if !rec.perms.edit
+            && !rec
+                .room
+                .as_deref()
+                .and_then(|id| self.coedit_find(id))
+                .is_some_and(|r| r.drained())
         {
             return false;
         }
