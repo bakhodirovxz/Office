@@ -88,7 +88,7 @@ rejecting deletes text (`textDel`) and drops the record (`revSet` null), and non
    the caret. Tests: `docs-coedit-web` `link::tests::a_comment_session_comments_and_sends_nothing_else` and
    `a_review_session_sends_tracked_changes_and_takes_back_its_own_deletes` (every group checked with `policy::admit`), and two spec
    tests in `coedit-docs.spec.ts` (a comment-only and a review-only browser session next to an editor: no `coedit.refused`, the
-   socket stays).
+   socket stays; screenshots `docs/phase9/evidence/p9-follow/`).
 2. **A review session cannot delete anything**, its own tracked insertion included (the engine removes that text for real, a `textDel`
    that carries no mark; the server holds no document to know whose text it is). A backspace over its own tracked typing is refused,
    audited and ends the socket; since limit 1 was closed the editor takes it back first and the socket stays. A tracked delete of text
