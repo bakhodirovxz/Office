@@ -442,6 +442,35 @@ test('long poll: back after a snapshot moved what it lacks to the archive, the m
 // WP10 F2 (docs/phase9/wp10.md): back from more than 20 s offline with unsent groups, the answer watchdog (no ack for 20 s while groups are
 // pending: the socket is taken as dead) must time the new socket from its welcome, not from the last ack before the cut. Bob's socket goes
 // through a route that refuses it during the cut and then holds every server message 7 s (a slow link: longer than the watchdog's 5 s tick).
+// WP10 F3b (docs/phase9/wp10.md): right after the browser's `online` event sockets fail while the network comes up, and `/ping` a moment
+// later answers: that is not a proxy without Upgrade. Before the fix two such failures switched the member to the long poll for the rest of
+// the session; now failures in the first seconds after `online` are not counted, and the member is back on a socket.
+test('back online: sockets that fail while the network comes up do not switch to the long poll (WP10 F3b)', async () => {
+  const key = newKey();
+  const ctx = await context();
+  let block = false, blocked = 0;
+  await ctx.routeWebSocket(/\/live$/, (ws) => { if (block) { blocked++; ws.close(); } else ws.connectToServer(); });
+  const page = await ctx.newPage();
+  await page.goto(`${HOST}/host?doc=sample.docx&mode=edit&key=${key}&user=uf&uname=Flaky`);
+  await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 120_000 }).toBe('ready');
+  const ed = page.frames().find((f) => f.url().startsWith(`${DS}/docs-coedit/`))!;
+  const wr = page.frames().find((f) => f.url().startsWith(`${DS}/ds/editor`))!;
+  const f: Tab = { ctx, page, ed, wr, name: 'Flaky', problems: [] };
+  await expect(wr.locator('body')).toHaveAttribute('data-coedit', 'online', { timeout: 60_000 });
+  block = true;
+  await ctx.setOffline(true);
+  await expect(wr.locator('body')).toHaveAttribute('data-coedit', 'offline', { timeout: 20_000 });
+  await ctx.setOffline(false);
+  // the network is coming up: the first sockets after the `online` event never open
+  await expect.poll(() => blocked, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
+  block = false;
+  await expect(wr.locator('body')).toHaveAttribute('data-coedit', 'online', { timeout: 30_000 });
+  expect(await wr.locator('body').getAttribute('data-coedit-transport'), `still the socket after ${blocked} failed sockets`).toBe('socket');
+  await focus(f); await run(f, 'caret.docEnd'); await typeIn(f, ' back', 30);
+  await expect.poll(async () => (await probe(f)).pending, { timeout: 30_000 }).toBe(0);
+  await ctx.close();
+});
+
 test('back after a long cut with unsent edits, a slow first answer does not drop the new socket (WP10 F2)', async () => {
   test.setTimeout(240_000);
   const key = newKey();
