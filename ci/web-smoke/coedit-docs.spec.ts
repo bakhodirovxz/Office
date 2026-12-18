@@ -763,7 +763,9 @@ test('a review-only browser session: typing arrives tracked, Backspace over it i
   await expect.poll(async () => (await probe(a)).text, { timeout: 30_000 }).toContain('REV');
   let pa = await probe(a);
   expect(pa.tracked, 'the typed run is a tracked insertion').toBeGreaterThan(0);
-  expect(pa.revisions.map((v) => v.author)).toEqual(['Rita']);
+  // one record per typing burst: a pause between keys may start a second one
+  expect(pa.revisions.length).toBeGreaterThan(0);
+  expect(new Set(pa.revisions.map((v) => v.author))).toEqual(new Set(['Rita']));
   const rs = (await probe(r)).slot;
   expect(pa.revisions.every((v) => isoNow(v.date) && v.id >>> 21 === rs), "server dates, ids in Rita's range").toBe(true);
   // Backspace over its own tracked text: the engine would delete it for real, which the server refuses; the editor takes it back
