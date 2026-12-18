@@ -258,6 +258,13 @@ async fn restore(State(ds): Ds, cl: Cl, Path((sid, v)): Path<(String, u64)>, h: 
     // a change like a save: only after the provider's document was fetched (dropin.md D1, gate review G3)
     editable(&rec)?;
     let out = blk(move || {
+        // a live co-edit room would never see the restored version and its final file would overwrite it
+        if ds.coedit_room(&rec, false)?.is_some() {
+            return Err(SessErr::Conflict(
+                "the document is being co-edited; restore a version when everyone has left".into(),
+            )
+            .into());
+        }
         let b = ds.version_backend();
         let id = doc_id(&rec);
         let bytes = b.read(&id, v)?;
