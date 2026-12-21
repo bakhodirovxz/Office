@@ -7,7 +7,18 @@ use std::sync::Arc;
 const BIN: &str = env!("CARGO_BIN_EXE_pdfcraft-cli");
 
 fn fixture(test: &str) -> PathBuf {
-    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+    fixture_with(test, "")
+}
+
+/// The two-page form, with `script` as the name field's initialize script when it is not empty.
+fn fixture_with(test: &str, script: &str) -> PathBuf {
+    let event = if script.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<event activity="initialize"><script contentType="application/x-javascript">{script}</script></event>"#)
+    };
+    let xdp = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="form" layout="tb">
  <pageSet><pageArea name="page"><occur max="-1"/>
@@ -15,11 +26,12 @@ fn fixture(test: &str) -> PathBuf {
   <medium short="200pt" long="300pt"/>
  </pageArea></pageSet>
  <draw w="160pt" h="20pt"><value><text>First XFA page</text></value></draw>
- <field name="name" w="160pt" h="20pt"><ui><textEdit/></ui><value><text>Ada</text></value></field>
+ <field name="name" w="160pt" h="20pt"><ui><textEdit/></ui><value><text>Ada</text></value>{event}</field>
  <subform name="last" layout="tb"><breakBefore targetType="pageArea"/>
   <draw w="160pt" h="20pt"><value><text>Second XFA page</text></value></draw>
  </subform>
-</subform></template></xdp:xdp>"#;
+</subform></template></xdp:xdp>"#
+    );
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /XFA 5 0 R /Fields [] >> >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -133,4 +145,27 @@ fn a_laid_out_form_keeps_the_original_copy_permissions() {
     assert_eq!(info["encrypted"], true);
     assert_eq!(info["file_size"], original.len());
     assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+/// PdfCraft patch: the page commands run none of the document's scripts unless `--js` is given (U3: an untrusted file's
+/// script ran in every server-side `info` and `text`).
+#[test]
+fn page_commands_run_the_form_scripts_only_with_js() {
+    let path = fixture_with("scripts", "this.rawValue = 'Scripted';");
+    let ran = |args: &[&str]| {
+        let output = Command::new(BIN).args(args).output().unwrap();
+        success(&output);
+        let info: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(info["xfa_layout"]["pages"], 2, "laid out either way");
+        info["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap_or_default().contains("scripts changed it on opening"))
+    };
+    let p = path.to_str().unwrap();
+    assert!(!ran(&["info", p]), "no script runs by default");
+    assert!(!ran(&["info", "--no-js", p]), "--no-js before the file");
+    assert!(!ran(&["info", p, "--js", "--no-js"]), "--no-js wins");
+    assert!(ran(&["info", p, "--js"]), "--js runs the initialize script, as the app does");
+    for args in [vec!["text", p, "--no-js"], vec!["render", p, "--no-js", "--out", path.with_extension("png").to_str().unwrap()]] {
+        let output = Command::new(BIN).args(&args).output().unwrap();
+        success(&output);
+    }
 }

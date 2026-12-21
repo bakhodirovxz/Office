@@ -1099,6 +1099,7 @@ fn xfa_resolve(ctx: &mut Context, many: bool) -> JsResult<JsValue> {
 }
 
 fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
+    crate::cap_builtins(ctx)?;
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
     let this_node = node_object(ctx, current)?;
