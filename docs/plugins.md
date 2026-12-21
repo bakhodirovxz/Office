@@ -401,13 +401,15 @@ user_unsigned = false  # a package in the user folder must be signed by a truste
 trusted_keys = ["<64 hex>"]   # publisher keys IT trusts
 ```
 
-A policy file that cannot be read or parsed switches all three off. No file: all allowed.
+A policy file that cannot be read or parsed switches all three off, and so does one this version does not understand: a value that is not a
+boolean (`"false"`), a `trusted_keys` that is not a list of strings, an unknown key under `[plugins]`, or any other top-level key
+(`[plugin]`). No file: all allowed.
 
 ### 9.3 Web, local (`<product>-serve`)
 
 In the server's config file: `[plugins] dir = "..."`, `enabled = [ids]`, `[plugins.grants] "id" = [origins]`, optionally
 `trusted_keys = [hex]` (an unsigned or untrusted package is used and said on stderr: local mode),
-`[plugins.settings.<id>]` and `[plugins.sha256] "id" = "<hex of plugin.wasm>"` (a package whose wasm differs is left out). The
+`[plugins.settings.<id>]` and `[plugins.sha256] "id" = "<hex of plugin.wasm>"` (required for every enabled id: a package with no pin, or whose wasm differs, is left out and said on stderr). The
 operator is the only one who enables or grants. The list is worked out once at start (restart to change it); the wasm is read
 again and compared on each serve. `/shell-config.json` gets `plugins` (descriptors); `/plugins/<sha256>` serves an enabled
 package's wasm. The home page's CSP is `connect-src 'self' <granted origins>` (computed per request).

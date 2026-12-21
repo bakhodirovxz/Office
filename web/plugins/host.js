@@ -216,8 +216,17 @@
       try {
         const r = await fetch(a.url, { ...req, credentials: 'omit', redirect: 'manual', cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(FETCH_MS) });
         if (r.type === 'opaqueredirect') return { error: 'a redirect was refused' };
-        const buf = await r.arrayBuffer();
-        return { status: r.status, body: new TextDecoder().decode(buf.slice(0, FETCH_BODY)) };
+        // read only up to the cap, then cancel: arrayBuffer() would hold the whole answer first
+        const chunks = []; let got = 0;
+        for (const rd = r.body?.getReader(); rd;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          chunks.push(value); got += value.length;
+          if (got >= FETCH_BODY) { rd.cancel().catch(() => {}); break; }
+        }
+        const buf = new Uint8Array(Math.min(got, FETCH_BODY));
+        for (let i = 0, at = 0; at < buf.length; i++) { const c = chunks[i].subarray(0, buf.length - at); buf.set(c, at); at += c.length; }
+        return { status: r.status, body: new TextDecoder().decode(buf) };
       } catch (e) { return { error: 'the request failed' }; }
     }
 
