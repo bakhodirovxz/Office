@@ -67,6 +67,11 @@ pub struct ConnLimits {
     pub max_requests: usize,
     /// handshake, and the wait for the head of each request including the idle wait between keep-alive requests
     pub head_timeout: std::time::Duration,
+    /// a request body may take this long to start, plus one second per `body_min_rate` bytes received so far: a trickled body is cut
+    /// (P10 security review A4); 8 KiB/s (64 kbit/s, the slowest mobile data) after a 60 s start keeps slow phones working and still
+    /// cuts a slowloris drip; `max_age` bounds the whole connection
+    pub body_grace: std::time::Duration,
+    pub body_min_rate: u64,
 }
 
 impl ConnLimits {
@@ -79,6 +84,8 @@ impl ConnLimits {
             max_age: std::time::Duration::from_secs(r.s.upload_timeout_s.max(3600) + 600),
             max_requests: 100,
             head_timeout: std::time::Duration::from_secs(10),
+            body_grace: std::time::Duration::from_secs(60),
+            body_min_rate: 8 << 10,
         }
     }
 }
@@ -102,6 +109,41 @@ impl Drop for PerIp {
     }
 }
 
+/// The body of `req` with a deadline that grows with the bytes received (a minimum transfer rate), so a trickle ends. A pump task
+/// reads the real body; it stops when the handler drops ours. A request without a body is left alone.
+fn limit_body(
+    body: hyper::body::Incoming,
+    grace: std::time::Duration,
+    rate: u64,
+) -> axum::body::Body {
+    use tokio_stream::StreamExt;
+    if hyper::body::Body::is_end_stream(&body) {
+        return axum::body::Body::empty();
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tokio::spawn(async move {
+        let mut data = axum::body::Body::new(body).into_data_stream();
+        let (start, mut got) = (tokio::time::Instant::now(), 0u64);
+        loop {
+            let due = start + grace + std::time::Duration::from_secs(got / rate.max(1));
+            let item = match tokio::time::timeout_at(due, data.next()).await {
+                Ok(Some(Ok(b))) => {
+                    got += b.len() as u64;
+                    Ok(b)
+                }
+                Ok(Some(Err(e))) => Err(std::io::Error::other(e)),
+                Ok(None) => return,
+                Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
+            };
+            let stop = item.is_err();
+            if tx.send(item).await.is_err() || stop {
+                return;
+            }
+        }
+    });
+    axum::body::Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx))
+}
+
 /// The connection's slot (the total cap's permit and the per-address count). A request carries it as an extension, so a handler that
 /// takes the socket over (a WebSocket upgrade) can keep it until the socket ends: `with_upgrades` ends the HTTP connection at the upgrade,
 /// and without this the slot would be free the moment the upgrade is done.
@@ -122,6 +164,7 @@ async fn run_connection<I>(
     use tower::ServiceExt;
     let seen = Arc::new(AtomicUsize::new(0));
     let max = lim.max_requests;
+    let (grace, rate) = (lim.body_grace, lim.body_min_rate);
     let svc =
         hyper::service::service_fn(move |mut req: axum::http::Request<hyper::body::Incoming>| {
             req.extensions_mut()
@@ -132,7 +175,9 @@ async fn run_connection<I>(
                 seen.fetch_add(1, Ordering::Relaxed) + 1 >= max,
             );
             async move {
-                let mut res = router.oneshot(req.map(axum::body::Body::new)).await;
+                let mut res = router
+                    .oneshot(req.map(|b| limit_body(b, grace, rate)))
+                    .await;
                 if last && let Ok(r) = res.as_mut() {
                     r.headers_mut().insert(
                         axum::http::header::CONNECTION,

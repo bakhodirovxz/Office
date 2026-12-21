@@ -926,6 +926,31 @@ async fn a_stalled_body_runs_into_the_total_timeout() {
     assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
 }
 
+/// P10 security review A2: parallel first reads of one session fetch once and store one version (before: one of each per call).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_first_reads_of_a_session_make_one_fetch_and_one_version() {
+    let body = docx("one fetch");
+    let (a, hits) = raw(move |_, s| {
+        std::thread::sleep(Duration::from_millis(800));
+        let _ = s.write_all(&http("200 OK", "", &body));
+    });
+    let d = dir("single-flight");
+    let (ds, r) = plain(&d, &int(&format!("http://{a}")), |_| {});
+    let fetch_url = format!("http://{a}/f");
+    let cb = format!("http://{a}/x");
+    let (s, v) = open_cfg(&r, &config_for(&fetch_url, &cb)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (sid, tok) = (v["sid"].as_str().unwrap(), v["token"].as_str().unwrap());
+    let uri = format!("/ds/session/{sid}/document");
+    let one = || call(&r, "GET", &uri, Some(tok), vec![]);
+    let all = tokio::join!(one(), one(), one(), one(), one(), one(), one(), one());
+    for (s, b) in [all.0, all.1, all.2, all.3, all.4, all.5, all.6, all.7] {
+        assert_eq!((s, b), (StatusCode::OK, docx("one fetch")));
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "provider fetches");
+    assert_eq!(ds.load_session(sid).unwrap().versions.len(), 1);
+}
+
 #[tokio::test]
 async fn save_bodies_are_capped_and_checked() {
     let (a, _) = raw(|_, s| {

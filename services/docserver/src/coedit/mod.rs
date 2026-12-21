@@ -894,6 +894,28 @@ impl Docserver {
         model: bool,
         snap: u64,
     ) -> Option<Vec<u8>> {
+        // one engine run per room at a time, and a second request at the same head reuses the file (review A1): a flood of saves in
+        // one room cannot hold the server's engine slots
+        let mut built = room.built.lock().unwrap_or_else(|e| e.into_inner());
+        let head = room.head();
+        if let Some((at, f)) = built.as_ref()
+            && *at == head
+        {
+            return Some(f.clone());
+        }
+        let r = self.coedit_headless_run(room, h, base, model, snap);
+        *built = r.clone().map(|f| (head, f));
+        r
+    }
+
+    fn coedit_headless_run(
+        &self,
+        room: &Room,
+        h: &dyn headless::HeadlessApply,
+        base: &[u8],
+        model: bool,
+        snap: u64,
+    ) -> Option<Vec<u8>> {
         match h.apply(
             &room.file_type(),
             base,
@@ -991,6 +1013,7 @@ impl Docserver {
         let Some(upto) = room.compaction_due(force) else {
             return Ok(false);
         };
+        let _one = room.built.lock().unwrap_or_else(|e| e.into_inner()); // one engine run per room (review A1)
         let r = (|| {
             let (base, snap, model) = room
                 .snapshot_at()

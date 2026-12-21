@@ -9,7 +9,6 @@ use super::room::{Outbox, Refuse, Room, now_ms};
 use crate::Docserver;
 use crate::api::{Cl, authorize, authorize_token, blk, client};
 use crate::tokens::SESSION_TTL_S;
-use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -306,7 +305,7 @@ pub(crate) async fn poll_post(
     cl: Cl,
     Path(sid): Path<String>,
     h: HeaderMap,
-    body: Bytes,
+    body: axum::body::Body,
 ) -> Response {
     if !ds.coedit.cfg.on {
         return off();
@@ -314,6 +313,11 @@ pub(crate) async fn poll_post(
     let rec = match authorize(&ds, &h, &sid, false, "live", &client(cl)) {
         Ok(r) => r,
         Err(e) => return e.into_response(),
+    };
+    // the body is read only now, up to the step cap (review A3: an anonymous body was buffered before the token check)
+    let Ok(body) = axum::body::to_bytes(body, ds.coedit.cfg.limits.max_step_bytes + 4096 + 1).await
+    else {
+        return ApiError::from(crate::sessions::SessErr::TooLarge).into_response();
     };
     let Some(text) = std::str::from_utf8(&body)
         .ok()
