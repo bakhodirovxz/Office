@@ -1,0 +1,665 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 21 Dec 2026 18:00:00 +0500
+Subject: [PATCH] pdfcraft: the apps open documents with their scripts off; the notice bar offers Enable scripts per document
+
+U3 residual (phase-10 area B, Medium): pdfcraft/0942 caps the string builders, but a document's script can still allocate without a cap (string doubling in a loop, ArrayBuffer and typed arrays) and exhaust the tab or app that opens it. Owner decision 2026-12-21: document scripts (PDF JavaScript and XFA scripts) are off when a PDF is opened, in the desktop and the web app; a document that has scripts says so and offers to run them in that document.
+Engine: `Session::scripts_on(id)` (Preferences ▸ JavaScript on, or allowed in that document) and `Session::allow_scripts(id)` (per document, until it is closed); `apply` and `run_javascript` ask `scripts_on`; `reload` keeps the permission and runs the opening scripts with it; `Document::has_scripts` = `DocInfo::has_javascript` or an XFA template with scripts. The engine default stays on (CLI `--js`, automation).
+Apps: both entry points turn the preference off before restoring settings; the preference ("run scripts in every document") is saved under a new key, `javascript_every_document`, because the old `javascript` key was written true on every start. The notice bar adds "This document contains scripts. They are off for your safety." (after what it says about the document, or on the signature bar) and an Enable scripts button; the click is acted on at the top of the next frame: `allow_scripts`, then a document without unsaved changes is reloaded in place so an XFA form's initialize and calculate scripts run. The console's "JavaScript is turned off" follows the active document. Both strings in every catalog.
+Tests `held_back_scripts_run_only_in_the_document_that_allows_them` (engine) and `held_back_scripts_are_offered_per_document` (egui_kittest).
+---
+
+diff --git a/apps/pdfcraft-web/src/main.rs b/apps/pdfcraft-web/src/main.rs
+index a35d73f7..aa4e2234 100644
+--- a/apps/pdfcraft-web/src/main.rs
++++ b/apps/pdfcraft-web/src/main.rs
+@@ -23,6 +23,8 @@ fn main() {
+                 options,
+                 Box::new(|cc| {
+                     let mut app = PdfCraftApp::new();
++                    // PdfCraft patch: documents open with their scripts off; the notice bar offers them per document.
++                    app.session.set_javascript(false);
+                     // "printcraft": settings saved under the app's former name, PrintCraft.
+                     if let Some(json) = cc.storage.and_then(|s| s.get_string("pdfcraft").or_else(|| s.get_string("printcraft"))) {
+                         app.restore(&json);
+diff --git a/apps/pdfcraft/src/main.rs b/apps/pdfcraft/src/main.rs
+index 9868a5fb..a52d7680 100644
+--- a/apps/pdfcraft/src/main.rs
++++ b/apps/pdfcraft/src/main.rs
+@@ -371,6 +371,8 @@ fn app_creator<'a>(
+     Box::new(move |cc| {
+         started.set(true);
+         let mut app = PdfCraftApp::new();
++        // PdfCraft patch: documents open with their scripts off; the notice bar offers them per document.
++        app.session.set_javascript(false);
+         // First start (or settings from before Units existed): the region's unit.
+         app.units = pdfcraft_ui_egui::units::Unit::system();
+         #[cfg(target_os = "linux")]
+diff --git a/crates/engine/src/js.rs b/crates/engine/src/js.rs
+index b797bc8d..80755e90 100644
+--- a/crates/engine/src/js.rs
++++ b/crates/engine/src/js.rs
+@@ -175,6 +175,20 @@ impl Session {
+         !self.js_off
+     }
+ 
++    /// PdfCraft patch: whether document `id`'s scripts run: JavaScript is on, or the user
++    /// allowed them in this document ([`Session::allow_scripts`]).
++    pub fn scripts_on(&self, id: DocId) -> bool {
++        !self.js_off || self.get(id).is_some_and(|d| d.scripts_allowed)
++    }
++
++    /// PdfCraft patch: let document `id`'s scripts run although JavaScript is off, for as long
++    /// as it is open (a viewer's "Enable scripts"). Scripts that run on opening (an XFA form's
++    /// initialize and calculate) run when it is opened again with [`Session::reload`].
++    /// `false` when there is no such document.
++    pub fn allow_scripts(&mut self, id: DocId) -> bool {
++        self.doc_mut(id).map(|d| d.scripts_allowed = true).is_ok()
++    }
++
+     /// What scripts printed or asked for since the last call (alerts, console, print, …).
+     pub fn take_js_output(&mut self, id: DocId) -> JsOutput {
+         self.docs.iter_mut().find(|d| d.id == id).map(|d| std::mem::take(&mut d.js_output)).unwrap_or_default()
+@@ -184,7 +198,7 @@ impl Session {
+     /// the console (no target). Field changes and `resetForm` are applied as one undoable step;
+     /// everything else the script asked for is returned.
+     pub fn run_javascript(&mut self, id: DocId, script: &str, target: Option<&str>) -> Result<Outcome, EditError> {
+-        if self.js_off {
++        if !self.scripts_on(id) {
+             return Err(EditError::Invalid("JavaScript is turned off (Preferences ▸ JavaScript)".into()));
+         }
+         let doc = self.get(id).ok_or(EditError::NoDocument)?;
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+index 182a584b..0f20e84d 100644
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -396,6 +396,9 @@ pub struct Document {
+     xfa_template: Option<Arc<pdfcraft_xfa::model::Template>>,
+     /// A script of the XFA form ran away, so its scripts are off (see [`Document::xfa_scripts_off`]).
+     xfa_scripts_off: bool,
++    /// PdfCraft patch: the user let this document's scripts run although JavaScript is off
++    /// (see [`Session::allow_scripts`]).
++    scripts_allowed: bool,
+     /// A content-only refresh keeps `info` from before the edit; an edit may have added or
+     /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
+     fonts_stale: bool,
+@@ -494,6 +497,12 @@ impl Document {
+         self.xfa_scripts_off
+     }
+ 
++    /// PdfCraft patch: the document has scripts of its own (JavaScript actions, document
++    /// JavaScripts, or an XFA form's scripts), which a viewer with JavaScript off holds back.
++    pub fn has_scripts(&self) -> bool {
++        self.info.has_javascript || self.xfa_template.is_some()
++    }
++
+     /// PDF Optimizer ▸ Audit space usage.
+     pub fn audit_space(&self) -> Vec<optimize::SpaceUse> {
+         self.editor.as_ref().map(|e| optimize::audit_space(&e.cos, self.bytes.len() as u64)).unwrap_or_default()
+@@ -3626,6 +3635,7 @@ impl Session {
+             xfa,
+             xfa_template: None,
+             xfa_scripts_off: false,
++            scripts_allowed: false,
+             fonts_stale: false,
+             xfa_warnings: Vec::new(),
+             edit_notices: Vec::new(),
+@@ -3640,7 +3650,7 @@ impl Session {
+     pub fn apply(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
+         let now = self.now();
+         let today = self.today();
+-        let js_off = self.js_off;
++        let js_off = !self.scripts_on(id);
+         let doc = self.doc_mut(id)?;
+         doc.edit_notices.clear();
+         let name = doc.name.clone();
+@@ -4231,12 +4241,16 @@ impl Session {
+     pub fn reload(&mut self, id: DocId, bytes: Arc<Vec<u8>>) -> Result<(), OpenError> {
+         let old = self.docs.iter().position(|d| d.id == id).ok_or_else(|| OpenError::Invalid("the document is not open".into()))?;
+         let doc = &self.docs[old];
+-        let (name, path, generation) = (doc.name.clone(), doc.path.clone(), doc.generation);
++        let (name, path, generation, allowed) = (doc.name.clone(), doc.path.clone(), doc.generation, doc.scripts_allowed);
+         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
+-        let new_id = self.open(name, path, bytes, password.as_deref())?;
++        // Scripts the user allowed in this document run on reopening too.
++        let mut context = self.open_context();
++        context.js_off &= !allowed;
++        let new_id = self.commit_open(context.prepare_open(name, path, bytes, password.as_deref())?);
+         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
+         let mut doc = self.docs.remove(at);
+         doc.id = id;
++        doc.scripts_allowed = allowed;
+         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new
+         // one; there is nothing new to autosave.
+         doc.generation = generation + 1;
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index 042f88a9..7838012d 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -4880,6 +4880,34 @@ fn xfa_scripts_stay_off_with_javascript_off() {
+     assert!(!s.get(id).unwrap().xfa_scripts_off(), "the preference, not a script that ran away");
+ }
+ 
++/// PdfCraft patch: with JavaScript off, a document's scripts are held back until the user allows
++/// them in that one document; its opening scripts then run when it is opened again.
++#[test]
++fn held_back_scripts_run_only_in_the_document_that_allows_them() {
++    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
++    let mut s = Session::new().with_clock(|| 1_700_000_000);
++    s.set_javascript(false);
++    let id = s.open("scripted.pdf", None, bytes.clone(), None).expect("opens");
++    let other = s.open("other.pdf", None, bytes, None).expect("opens");
++    let plain = s.open("plain.pdf", None, Arc::new(half_red_page()), None).expect("opens");
++    let qty = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value.clone();
++    assert!(s.get(id).unwrap().has_scripts() && !s.get(plain).unwrap().has_scripts());
++    assert!(!s.scripts_on(id) && qty(&s, id).is_empty(), "the initialize script is held back");
++    assert!(s.run_javascript(id, "", Some("addRow")).is_err());
++
++    assert!(s.allow_scripts(id));
++    let opened = s.get(id).unwrap().bytes.clone();
++    s.reload(id, opened).expect("reopens");
++    assert!(s.scripts_on(id) && !s.scripts_on(other));
++    assert_eq!(qty(&s, id), ["2"], "the initialize script ran on reopening");
++    assert!(s.run_javascript(id, "", Some("addRow")).is_ok());
++    assert!(qty(&s, other).is_empty() && s.run_javascript(other, "", Some("addRow")).is_err(), "other documents stay held back");
++    // Scripts of the scripted AcroForm run once allowed, too.
++    let form = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
++    assert!(s.get(form).unwrap().has_scripts() && s.run_javascript(form, "1", None).is_err());
++    assert!(s.allow_scripts(form) && s.run_javascript(form, "1", None).is_ok());
++}
++
+ #[test]
+ fn hostile_xfa_scripts_cannot_hang_or_bloat_the_document() {
+     // A calculate script that adds a row every time it runs, a click script that loops on
+diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
+index eb9244a2..b1035c25 100644
+--- a/crates/ui-egui/src/canvas.rs
++++ b/crates/ui-egui/src/canvas.rs
+@@ -391,6 +391,9 @@ pub struct DocView {
+     /// The snapshot notice bar's Close was clicked: the tab closes at the top of the next
+     /// frame, where no document borrow is held (the bar itself can't close it).
+     pub close_requested: bool,
++    /// PdfCraft patch: the notice bar's Enable scripts was clicked; acted on at the top of the
++    /// next frame, like `close_requested`.
++    pub scripts_requested: bool,
+     /// A historical snapshot of another document (see [`Snapshot`]): `None` for real documents.
+     pub snapshot: Option<Snapshot>,
+     /// Two-page view: show the first page alone, as a cover (View ▸ Page display).
+@@ -713,6 +716,7 @@ impl DocView {
+             scripts_off_noted: false,
+             disk_changed: false,
+             close_requested: false,
++            scripts_requested: false,
+             snapshot: None,
+             cover: false,
+             back: Vec::new(),
+@@ -2390,6 +2394,9 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
+         }
+         return;
+     }
++    if std::mem::take(&mut app.views[index].scripts_requested) {
++        app.enable_scripts(index);
++    }
+     let Some(doc) = app.session.get(app.views[index].id) else { return };
+     let info = &doc.info;
+     if info.pages.is_empty() {
+@@ -2411,7 +2418,9 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
+     // Opened without the owner password and something is restricted.
+     let secured = doc.security_summary().is_some_and(|s| !(s.owner || (s.permissions.modify() && s.permissions.assemble())));
+     let repaired = !doc.repair_log().is_empty();
+-    match notices(view, doc, secured, repaired, crate::sign_ui::banner(&doc.signatures), ui, &t) {
++    // PdfCraft patch: the apps open documents with JavaScript off; scripts are held back until allowed.
++    let held = doc.has_scripts() && !app.session.scripts_on(view.id);
++    match notices(view, doc, secured, repaired, held, crate::sign_ui::banner(&doc.signatures), ui, &t) {
+         #[cfg(not(target_arch = "wasm32"))]
+         Some(Notice::Reload) => app.watch.reload_request = Some(view.id),
+         #[cfg(target_arch = "wasm32")]
+@@ -2429,6 +2438,7 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
+         Some(Notice::Signatures) => app.right = Some(RightPanel::Signatures),
+         Some(Notice::FieldHighlights(on)) => app.view_defaults.highlight_fields = on,
+         Some(Notice::Console) => app.dialog = Some(crate::Dialog::JsConsole),
++        Some(Notice::EnableScripts) => view.scripts_requested = true,
+         None => {}
+     }
+     // No dialog, close prompt or palette over the page: only then does page input count.
+@@ -4419,6 +4429,8 @@ enum Notice {
+     Unlock,
+     /// Close this historical snapshot tab (View signed version / View revision).
+     Close,
++    /// PdfCraft patch: run this document's scripts (they were held back with JavaScript off).
++    EnableScripts,
+ }
+ 
+ /// The notice bar above the pages: a file changed on disk first, then what a historical
+@@ -4429,12 +4441,14 @@ fn notices(
+     doc: &pdfcraft_engine::Document,
+     secured: bool,
+     repaired: bool,
++    held: bool,
+     signed: Option<(&str, Color32, &str, String)>,
+     ui: &mut egui::Ui,
+     t: &Tokens,
+ ) -> Option<Notice> {
+     let info = &doc.info;
+     let xfa = doc.xfa.as_ref();
++    let held_text = tl!("This document contains scripts. They are off for your safety.");
+     // The file changed on disk while this document has unsaved changes (#431): ask before
+     // replacing it, ahead of every other notice.
+     if view.disk_changed {
+@@ -4484,11 +4498,21 @@ fn notices(
+     }
+     if let Some((icon, color, template, arg)) = signed {
+         let mut open = false;
+-        notice_bar(ui, t, icon, color, crate::i18n::fmt(tl!(template), &[("by", &arg)]), |ui| {
++        let mut enable = false;
++        let mut text = crate::i18n::fmt(tl!(template), &[("by", &arg)]);
++        // PdfCraft patch: a signed document's held-back scripts are said on its signature bar.
++        if held {
++            text = format!("{text} {held_text}");
++        }
++        notice_bar(ui, t, icon, color, text, |ui| {
+             if crate::widgets::pill_button(ui, tl!("Signature panel"), false).clicked() {
+                 open = true;
+             }
++            enable = held && crate::widgets::pill_button(ui, tl!("Enable scripts"), true).clicked();
+         });
++        if enable {
++            return Some(Notice::EnableScripts);
++        }
+         return open.then_some(Notice::Signatures);
+     }
+     if view.notice_dismissed {
+@@ -4556,6 +4580,13 @@ fn notices(
+     } else {
+         None
+     };
++    // PdfCraft patch: scripts held back are said after what the document is, as security is.
++    let msg = match msg {
++        Some((icon, text, fields)) if held => Some((icon, format!("{text} {held_text}"), fields)),
++        None if held => Some(("shield-check", held_text.to_string(), false)),
++        msg => msg,
++    };
++    let mut enable_scripts = false;
+     let (icon, text, fields) = msg?;
+     notice_bar(ui, t, icon, t.accent_text, text, |ui| {
+         if icons::button(ui, "x", 22.0, false, tl!("Dismiss")).clicked() {
+@@ -4571,6 +4602,9 @@ fn notices(
+         if scripts_off && crate::widgets::pill_button(ui, tl!("JavaScript Console"), false).clicked() {
+             open_console = true;
+         }
++        if held && crate::widgets::pill_button(ui, tl!("Enable scripts"), true).clicked() {
++            enable_scripts = true;
++        }
+         if secured && crate::widgets::pill_button(ui, tl!("Security settings"), false).clicked() {
+             open_security = true;
+         }
+@@ -4581,6 +4615,9 @@ fn notices(
+             open_repairs = true;
+         }
+     });
++    if enable_scripts {
++        return Some(Notice::EnableScripts);
++    }
+     if open_repairs {
+         return Some(Notice::Repairs);
+     }
+diff --git a/crates/ui-egui/src/i18n/ar.tsv b/crates/ui-egui/src/i18n/ar.tsv
+index 8697887e..066cf142 100644
+--- a/crates/ui-egui/src/i18n/ar.tsv
++++ b/crates/ui-egui/src/i18n/ar.tsv
+@@ -2711,3 +2711,5 @@ certificate	Version	الإصدار
+ 	Make properties default	جعل الخصائص افتراضية
+ 	Pages selected	الصفحات المحددة
+ 	Page properties	خصائص الصفحة
++	This document contains scripts. They are off for your safety.	يحتوي هذا المستند على سكربتات. أُوقفت حفاظًا على أمانك.
++	Enable scripts	تشغيل السكربتات
+diff --git a/crates/ui-egui/src/i18n/bg.tsv b/crates/ui-egui/src/i18n/bg.tsv
+index 813a2c7a..4feee41c 100644
+--- a/crates/ui-egui/src/i18n/bg.tsv
++++ b/crates/ui-egui/src/i18n/bg.tsv
+@@ -2397,3 +2397,5 @@ animation effects	Off	Изключени
+ 	Make properties default	Задаване като свойства по подразбиране
+ 	Pages selected	Избрани страници
+ 	Page properties	Свойства на страницата
++	This document contains scripts. They are off for your safety.	Този документ съдържа скриптове. За ваша безопасност те са изключени.
++	Enable scripts	Включване на скриптовете
+diff --git a/crates/ui-egui/src/i18n/cs.tsv b/crates/ui-egui/src/i18n/cs.tsv
+index 99363255..475f21b0 100644
+--- a/crates/ui-egui/src/i18n/cs.tsv
++++ b/crates/ui-egui/src/i18n/cs.tsv
+@@ -2508,3 +2508,5 @@ animation effects	Off	Vypnuto
+ 	Make properties default	Nastavit vlastnosti jako výchozí
+ 	Pages selected	Vybrané stránky
+ 	Page properties	Vlastnosti stránky
++	This document contains scripts. They are off for your safety.	Tento dokument obsahuje skripty. Z bezpečnostních důvodů jsou vypnuté.
++	Enable scripts	Zapnout skripty
+diff --git a/crates/ui-egui/src/i18n/de.tsv b/crates/ui-egui/src/i18n/de.tsv
+index 4d9207eb..451a1ef4 100644
+--- a/crates/ui-egui/src/i18n/de.tsv
++++ b/crates/ui-egui/src/i18n/de.tsv
+@@ -2435,3 +2435,5 @@ animation effects	Off	Aus
+ 	Make properties default	Eigenschaften als Standard festlegen
+ 	Pages selected	Ausgewählte Seiten
+ 	Page properties	Seiteneigenschaften
++	This document contains scripts. They are off for your safety.	Dieses Dokument enthält Skripte. Zu deiner Sicherheit sind sie ausgeschaltet.
++	Enable scripts	Skripte einschalten
+diff --git a/crates/ui-egui/src/i18n/el.tsv b/crates/ui-egui/src/i18n/el.tsv
+index 06fe2b54..a191b5dc 100644
+--- a/crates/ui-egui/src/i18n/el.tsv
++++ b/crates/ui-egui/src/i18n/el.tsv
+@@ -2440,3 +2440,5 @@ animation effects	Off	Ανενεργά
+ 	Make properties default	Ορισμός ιδιοτήτων ως προεπιλογή
+ 	Pages selected	Επιλεγμένες σελίδες
+ 	Page properties	Ιδιότητες σελίδας
++	This document contains scripts. They are off for your safety.	Αυτό το έγγραφο περιέχει σενάρια. Για την ασφάλειά σας είναι απενεργοποιημένα.
++	Enable scripts	Ενεργοποίηση σεναρίων
+diff --git a/crates/ui-egui/src/i18n/es.tsv b/crates/ui-egui/src/i18n/es.tsv
+index 79c66899..862c95fb 100644
+--- a/crates/ui-egui/src/i18n/es.tsv
++++ b/crates/ui-egui/src/i18n/es.tsv
+@@ -2574,3 +2574,5 @@ animation effects	Off	Desactivados
+ # Historical snapshot notice bar (View signed version / View revision).
+ 	You are viewing the signed version of “{from}” (revision {rev}). It is a snapshot: changes here won't affect the original.	Estás viendo la versión firmada de «{from}» (revisión {rev}). Es una instantánea: los cambios aquí no afectarán al original.
+ 	You are viewing revision {rev} of “{from}”. It is a snapshot: changes here won't affect the original.	Estás viendo la revisión {rev} de «{from}». Es una instantánea: los cambios aquí no afectarán al original.
++	This document contains scripts. They are off for your safety.	Este documento contiene scripts. Están desactivados por tu seguridad.
++	Enable scripts	Activar scripts
+diff --git a/crates/ui-egui/src/i18n/fr.tsv b/crates/ui-egui/src/i18n/fr.tsv
+index 9bdcf0bc..30692e07 100644
+--- a/crates/ui-egui/src/i18n/fr.tsv
++++ b/crates/ui-egui/src/i18n/fr.tsv
+@@ -2434,3 +2434,5 @@ animation effects	Off	Désactivés
+ 	Make properties default	Définir comme propriétés par défaut
+ 	Pages selected	Pages sélectionnées
+ 	Page properties	Propriétés de la page
++	This document contains scripts. They are off for your safety.	Ce document contient des scripts. Ils sont désactivés pour votre sécurité.
++	Enable scripts	Activer les scripts
+diff --git a/crates/ui-egui/src/i18n/hu.tsv b/crates/ui-egui/src/i18n/hu.tsv
+index d537677c..7ea95b3e 100644
+--- a/crates/ui-egui/src/i18n/hu.tsv
++++ b/crates/ui-egui/src/i18n/hu.tsv
+@@ -2433,3 +2433,5 @@ animation effects	Off	Ki
+ 	Make properties default	Tulajdonságok beállítása alapértelmezettként
+ 	Pages selected	Kijelölt oldalak
+ 	Page properties	Oldaltulajdonságok
++	This document contains scripts. They are off for your safety.	Ez a dokumentum szkripteket tartalmaz. A biztonságod érdekében ki vannak kapcsolva.
++	Enable scripts	Szkriptek bekapcsolása
+diff --git a/crates/ui-egui/src/i18n/it.tsv b/crates/ui-egui/src/i18n/it.tsv
+index 35cba7a4..1cec5eae 100644
+--- a/crates/ui-egui/src/i18n/it.tsv
++++ b/crates/ui-egui/src/i18n/it.tsv
+@@ -2646,3 +2646,5 @@ certificate	Key usage	Utilizzo chiave
+ certificate	Self-signed	Autofirmato
+ certificate	SHA-1 digest	Impronta SHA-1
+ certificate	SHA-256 digest	Impronta SHA-256
++	This document contains scripts. They are off for your safety.	Questo documento contiene script. Sono disattivati per la tua sicurezza.
++	Enable scripts	Attiva gli script
+diff --git a/crates/ui-egui/src/i18n/ja.tsv b/crates/ui-egui/src/i18n/ja.tsv
+index e845a736..aee24a18 100644
+--- a/crates/ui-egui/src/i18n/ja.tsv
++++ b/crates/ui-egui/src/i18n/ja.tsv
+@@ -2434,3 +2434,5 @@ animation effects	Off	オフ
+ 	Make properties default	プロパティをデフォルトに設定
+ 	Pages selected	選択したページ
+ 	Page properties	ページのプロパティ
++	This document contains scripts. They are off for your safety.	この文書にはスクリプトが含まれています。安全のため無効になっています。
++	Enable scripts	スクリプトを有効にする
+diff --git a/crates/ui-egui/src/i18n/kk.tsv b/crates/ui-egui/src/i18n/kk.tsv
+index 9acb4ec1..d74f0a69 100644
+--- a/crates/ui-egui/src/i18n/kk.tsv
++++ b/crates/ui-egui/src/i18n/kk.tsv
+@@ -2432,3 +2432,5 @@ animation effects	Off	Өшірулі
+ 	Make properties default	Қасиеттерді әдепкі ету
+ 	Pages selected	Таңдалған беттер
+ 	Page properties	Бет қасиеттері
++	This document contains scripts. They are off for your safety.	Бұл құжатта скрипттер бар. Қауіпсіздігіңіз үшін олар өшірулі.
++	Enable scripts	Скрипттерді қосу
+diff --git a/crates/ui-egui/src/i18n/lt.tsv b/crates/ui-egui/src/i18n/lt.tsv
+index d1dfc330..509aa793 100644
+--- a/crates/ui-egui/src/i18n/lt.tsv
++++ b/crates/ui-egui/src/i18n/lt.tsv
+@@ -2685,3 +2685,5 @@ key	Space	Tarpas
+ 	The password must have at least 6 characters.	Slaptažodį turi sudaryti bent 6 simboliai.
+ 	This file changed on disk. Reload it to see the new version; your unsaved changes will be lost.	Šis failas diske pasikeitė. Įkelkite jį iš naujo, kad pamatytumėte naują versiją; neįrašyti pakeitimai bus prarasti.
+ theme	Appearance	Išvaizda
++	This document contains scripts. They are off for your safety.	Šiame dokumente yra scenarijų. Jūsų saugumui jie išjungti.
++	Enable scripts	Įjungti scenarijus
+diff --git a/crates/ui-egui/src/i18n/pl.tsv b/crates/ui-egui/src/i18n/pl.tsv
+index c432a6a9..ac9f2d3b 100644
+--- a/crates/ui-egui/src/i18n/pl.tsv
++++ b/crates/ui-egui/src/i18n/pl.tsv
+@@ -2410,3 +2410,5 @@ animation effects	Off	Wyłączone
+ 	Make properties default	Ustaw właściwości jako domyślne
+ 	Pages selected	Zaznaczone strony
+ 	Page properties	Właściwości strony
++	This document contains scripts. They are off for your safety.	Ten dokument zawiera skrypty. Ze względów bezpieczeństwa są wyłączone.
++	Enable scripts	Włącz skrypty
+diff --git a/crates/ui-egui/src/i18n/pt-br.tsv b/crates/ui-egui/src/i18n/pt-br.tsv
+index 89ff80f9..d0171928 100644
+--- a/crates/ui-egui/src/i18n/pt-br.tsv
++++ b/crates/ui-egui/src/i18n/pt-br.tsv
+@@ -2448,3 +2448,5 @@ animation effects	Off	Desativados
+ 	Make properties default	Tornar propriedades padrão
+ 	Pages selected	Páginas selecionadas
+ 	Page properties	Propriedades da página
++	This document contains scripts. They are off for your safety.	Este documento contém scripts. Eles estão desativados para sua segurança.
++	Enable scripts	Ativar scripts
+diff --git a/crates/ui-egui/src/i18n/ru.tsv b/crates/ui-egui/src/i18n/ru.tsv
+index 75c16094..68157e33 100644
+--- a/crates/ui-egui/src/i18n/ru.tsv
++++ b/crates/ui-egui/src/i18n/ru.tsv
+@@ -2347,3 +2347,5 @@ animation effects	Off	Выкл
+ 	Make properties default	Сделать свойства стандартными
+ 	Pages selected	Выделенные страницы
+ 	Page properties	Свойства страницы
++	This document contains scripts. They are off for your safety.	Этот документ содержит скрипты. Для вашей безопасности они выключены.
++	Enable scripts	Включить скрипты
+diff --git a/crates/ui-egui/src/i18n/sl.tsv b/crates/ui-egui/src/i18n/sl.tsv
+index dd169bc9..c98ab2ee 100644
+--- a/crates/ui-egui/src/i18n/sl.tsv
++++ b/crates/ui-egui/src/i18n/sl.tsv
+@@ -2439,3 +2439,5 @@ animation effects	Off	Izklopljeni
+ 	Make properties default	Nastavi lastnosti kot privzete
+ 	Pages selected	Izbrane strani
+ 	Page properties	Lastnosti strani
++	This document contains scripts. They are off for your safety.	Ta dokument vsebuje skripte. Zaradi vaše varnosti so izklopljeni.
++	Enable scripts	Vklopi skripte
+diff --git a/crates/ui-egui/src/i18n/te.tsv b/crates/ui-egui/src/i18n/te.tsv
+index 47aee36f..05f70732 100644
+--- a/crates/ui-egui/src/i18n/te.tsv
++++ b/crates/ui-egui/src/i18n/te.tsv
+@@ -2343,3 +2343,5 @@ animation effects	Off	ఆఫ్
+ 	Make properties default	లక్షణాలను డిఫాల్ట్‌గా చేయి
+ 	Pages selected	ఎంచుకున్న పేజీలు
+ 	Page properties	పేజీ లక్షణాలు
++	This document contains scripts. They are off for your safety.	ఈ పత్రంలో స్క్రిప్ట్‌లు ఉన్నాయి. మీ భద్రత కోసం అవి ఆపివేయబడ్డాయి.
++	Enable scripts	స్క్రిప్ట్‌లను ఆన్ చేయి
+diff --git a/crates/ui-egui/src/i18n/tr.tsv b/crates/ui-egui/src/i18n/tr.tsv
+index 95ca0b60..4f0f22be 100644
+--- a/crates/ui-egui/src/i18n/tr.tsv
++++ b/crates/ui-egui/src/i18n/tr.tsv
+@@ -2430,3 +2430,5 @@ animation effects	Off	Kapalı
+ 	Make properties default	Özellikleri varsayılan yap
+ 	Pages selected	Seçilen sayfalar
+ 	Page properties	Sayfa özellikleri
++	This document contains scripts. They are off for your safety.	Bu belge komut dosyaları içeriyor. Güvenliğiniz için kapalılar.
++	Enable scripts	Komut dosyalarını aç
+diff --git a/crates/ui-egui/src/i18n/uk.tsv b/crates/ui-egui/src/i18n/uk.tsv
+index 7993a061..09debfc7 100644
+--- a/crates/ui-egui/src/i18n/uk.tsv
++++ b/crates/ui-egui/src/i18n/uk.tsv
+@@ -2456,3 +2456,5 @@ animation effects	Off	Вимкнено
+ 	Make properties default	Зробити властивості типовими
+ 	Pages selected	Вибрані сторінки
+ 	Page properties	Властивості сторінки
++	This document contains scripts. They are off for your safety.	Цей документ містить сценарії. Для вашої безпеки їх вимкнено.
++	Enable scripts	Увімкнути сценарії
+diff --git a/crates/ui-egui/src/i18n/vi.tsv b/crates/ui-egui/src/i18n/vi.tsv
+index bae599bf..87fcab01 100644
+--- a/crates/ui-egui/src/i18n/vi.tsv
++++ b/crates/ui-egui/src/i18n/vi.tsv
+@@ -2687,3 +2687,5 @@ key	Space	Space
+ # Historical snapshot notice bar (View signed version / View revision).
+ 	You are viewing the signed version of “{from}” (revision {rev}). It is a snapshot: changes here won't affect the original.	Bạn đang xem phiên bản đã ký của “{from}” (bản sửa đổi {rev}). Đây là ảnh nhanh: các thay đổi ở đây không được áp dụng đến bản gốc.
+ 	You are viewing revision {rev} of “{from}”. It is a snapshot: changes here won't affect the original.	Bạn đang xem bản sửa đổi {rev} của “{from}”. Đây là ảnh nhanh: các thay đổi ở đây không được áp dụng đến bản gốc.
++	This document contains scripts. They are off for your safety.	Tài liệu này có script. Các script đã bị tắt để bảo vệ bạn.
++	Enable scripts	Bật script
+diff --git a/crates/ui-egui/src/i18n/zh-hans.tsv b/crates/ui-egui/src/i18n/zh-hans.tsv
+index 1ddecc65..15ed025a 100644
+--- a/crates/ui-egui/src/i18n/zh-hans.tsv
++++ b/crates/ui-egui/src/i18n/zh-hans.tsv
+@@ -2398,3 +2398,5 @@ animation effects	Off	关
+ 	Make properties default	将属性设为默认
+ 	Pages selected	选定的页面
+ 	Page properties	页面属性
++	This document contains scripts. They are off for your safety.	此文档包含脚本。为了你的安全，脚本已关闭。
++	Enable scripts	启用脚本
+diff --git a/crates/ui-egui/src/i18n/zh-hant.tsv b/crates/ui-egui/src/i18n/zh-hant.tsv
+index bb5ec364..9fc4434b 100644
+--- a/crates/ui-egui/src/i18n/zh-hant.tsv
++++ b/crates/ui-egui/src/i18n/zh-hant.tsv
+@@ -2384,3 +2384,5 @@ animation effects	Off	關
+ 	Make properties default	將內容設為預設
+ 	Pages selected	選取的頁面
+ 	Page properties	頁面屬性
++	This document contains scripts. They are off for your safety.	此文件包含指令碼。為了你的安全，指令碼已關閉。
++	Enable scripts	啟用指令碼
+diff --git a/crates/ui-egui/src/js_ui.rs b/crates/ui-egui/src/js_ui.rs
+index df461fc6..bdb60aef 100644
+--- a/crates/ui-egui/src/js_ui.rs
++++ b/crates/ui-egui/src/js_ui.rs
+@@ -75,6 +75,26 @@ impl PdfCraftApp {
+         }
+     }
+ 
++    /// PdfCraft patch: the notice bar's Enable scripts. Tab `i`'s document runs its own scripts
++    /// until it is closed (the apps open documents with JavaScript off). A document without
++    /// unsaved changes opens again in place, so the scripts that run on opening (an XFA form's)
++    /// run now; one with unsaved changes keeps them, and its scripts run from the next change.
++    pub fn enable_scripts(&mut self, i: usize) {
++        let Some(id) = self.views.get(i).map(|v| v.id) else { return };
++        self.session.allow_scripts(id);
++        let Some(bytes) = self.session.get(id).filter(|d| !d.dirty).map(|d| d.bytes.clone()) else { return };
++        match self.session.reload(id, bytes) {
++            Ok(()) => {
++                if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
++                    view.document_replaced(&doc.info);
++                }
++                let out = self.session.take_js_output(id);
++                self.handle_js(id, out);
++            }
++            Err(e) => self.notify_error(e),
++        }
++    }
++
+     /// Run a push button's JavaScript (its Mouse Up action).
+     pub fn run_button_script(&mut self, id: DocId, field: &str, script: &str) {
+         // A script reads the fields: include what's still being typed in one (#166).
+@@ -163,7 +183,8 @@ fn buttons(ui: &mut egui::Ui, primary: &str, others: &[&str]) -> Option<String>
+ pub(crate) fn console_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
+     ui.label(egui::RichText::new(tl!("JavaScript Console")).font(theme::semibold(18.0)));
+     ui.add_space(6.0);
+-    if !app.session.javascript() {
++    // PdfCraft patch: the active document's scripts may be on (Enable scripts) with JavaScript off.
++    if !app.active_ids().map_or(app.session.javascript(), |(_, id)| app.session.scripts_on(id)) {
+         ui.label(egui::RichText::new(tl!("JavaScript is turned off (Preferences ▸ JavaScript).")).small().color(t.text_muted));
+     }
+     egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index d4c194a6..d063c681 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -2300,7 +2300,8 @@ impl PdfCraftApp {
+             "digital_ids": self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).collect::<Vec<_>>(),
+             "trusted": trusted,
+             "custom_stamps": stamps_ui::encode(&self.custom_stamps),
+-            "javascript": self.session.javascript(),
++            // PdfCraft patch: a new key; "javascript" was written true by every start, so it was no choice.
++            "javascript_every_document": self.session.javascript(),
+             "actions": actions_ui::encode(&self.custom_actions),
+             "combine_columns": self.combine_columns.to_json(),
+             "combine_view": self.combine_view.as_str(),
+@@ -2465,7 +2466,7 @@ impl PdfCraftApp {
+         }
+         self.custom_stamps = stamps_ui::decode(&v["custom_stamps"]);
+         self.custom_actions = actions_ui::decode(&v["actions"]);
+-        if let Some(on) = v["javascript"].as_bool() {
++        if let Some(on) = v["javascript_every_document"].as_bool() {
+             self.session.set_javascript(on);
+         }
+         if let Ok(pems) = serde_json::from_value::<Vec<String>>(v["trusted"].clone()) {
+diff --git a/crates/ui-egui/tests/javascript.rs b/crates/ui-egui/tests/javascript.rs
+index 2d525104..700ed0cd 100644
+--- a/crates/ui-egui/tests/javascript.rs
++++ b/crates/ui-egui/tests/javascript.rs
+@@ -7,14 +7,28 @@ use pdfcraft_ui_egui::{Dialog, PdfCraftApp};
+ 
+ /// A form with a text field and a push button whose Mouse Up script fills it in.
+ fn form() -> Vec<u8> {
+-    let objs = [
++    pdf(&[
+         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>",
+         "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (greeting) /Rect [20 250 280 270] /P 3 0 R /F 4 >>",
+         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (hello) /Rect [20 200 120 230] /P 3 0 R /F 4 /A << /S /JavaScript /JS (getField\\('greeting'\\).value = 'Hello from JavaScript'; app.alert\\('Filled in'\\);) >> >>",
+         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+-    ];
++    ])
++}
++
++/// A form with one text field and no script.
++fn plain_form() -> Vec<u8> {
++    pdf(&[
++        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
++        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>",
++        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
++        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (greeting) /Rect [20 250 280 270] /P 3 0 R /F 4 >>",
++        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
++    ])
++}
++
++fn pdf(objs: &[&str]) -> Vec<u8> {
+     let mut out = b"%PDF-1.7\n".to_vec();
+     let mut offsets = Vec::new();
+     for (i, o) in objs.iter().enumerate() {
+@@ -140,3 +154,40 @@ fn prepare_a_form_detects_fields_on_a_paper_form() {
+     assert_eq!(names, ["Name", "Phone"]);
+     assert_eq!(app.toast.clone().unwrap().0, "Detected 2 form fields");
+ }
++
++/// PdfCraft patch: the apps start with JavaScript off. A document with scripts says so on its
++/// notice bar and its button script is refused; Enable scripts runs them in that document only.
++/// A document without scripts has nothing to say about them.
++#[test]
++fn held_back_scripts_are_offered_per_document() {
++    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
++        let mut app = PdfCraftApp::new();
++        app.set_option("language", "en").unwrap();
++        app.session.set_javascript(false);
++        app.open_bytes("form.pdf", None, form()).unwrap();
++        app
++    });
++    h.run_steps(4);
++    let id = h.state().active_ids().unwrap().1;
++    h.get_by_label_contains("This document contains scripts. They are off for your safety.");
++    let script = "getField('greeting').value = 'Hello from JavaScript';";
++    h.state_mut().run_button_script(id, "hello", script);
++    h.run_steps(2);
++    assert!(value(&h, "greeting").iter().all(String::is_empty), "held back");
++    h.get_by_label("Enable scripts").click();
++    h.run_steps(4);
++    assert!(h.state().session.scripts_on(id) && !h.state().session.javascript(), "this document only");
++    assert!(h.query_by_label_contains("They are off for your safety").is_none());
++    h.state_mut().run_button_script(id, "hello", script);
++    h.run_steps(2);
++    assert_eq!(value(&h, "greeting"), ["Hello from JavaScript"]);
++
++    h.state_mut().open_bytes("plain.pdf", None, plain_form()).unwrap();
++    h.run_steps(4);
++    h.get_by_label_contains("interactive form fields");
++    assert!(h.query_by_label_contains("They are off for your safety").is_none(), "no scripts, nothing to say");
++    h.state_mut().open_bytes("again.pdf", None, form()).unwrap();
++    h.run_steps(4);
++    assert!(!h.state().session.scripts_on(h.state().active_ids().unwrap().1));
++    h.get_by_label_contains("They are off for your safety");
++}
