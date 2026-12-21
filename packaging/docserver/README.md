@@ -42,6 +42,7 @@ Chromium on a page that is not `localhost`:
 - Copying from an editor to the system clipboard does not work: the browser gives its clipboard API to secure pages only, and the
   editor logs "Clipboard is not available because we are not in a secure context". Paste comes from the browser's paste event,
   which needs no secure context (read in the code, not measured). WebGPU is not offered either; the editors draw with WebGL.
+- Browsers offer `br` (brotli) to secure origins only, so a plain-http page gets the gzip files the image carries beside each brotli one: the Docs editor's first open is about 16.9 MB instead of 10.0 MB over https (measured, Chromium). Without them it would be the raw 45.9 MB wasm.
 - No HSTS header, and nothing redirects to https.
 - Pages on plain http may embed the editor (`DOCSERVER_FRAME_ORIGINS` may list `http://` origins; over https only `localhost` may be http).
 - `X-Forwarded-For` is ignored unless the peer is listed in `DOCSERVER_TRUSTED_PROXIES` (optional here: a plain-http proxy).

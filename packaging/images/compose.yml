@@ -1,0 +1,57 @@
+# Example: the document server and the converter on one host (PLAN phase 10, WP2). Copy it, change every value marked CHANGE,
+# put the secrets in ./secrets (see packaging/docserver/README.md). Images are named by version tag and run with a read-only root.
+# The PDF-to-DOCX helper (pdf2docx) is optional and off by default: its image is AGPL-3.0 and is NOT distributed by us, so it is built
+# here from sidecars/pdf2docx (steps in packaging/images/README.md). Remove the "pdf2docx" service and the two CONVERT_PDF* lines if unused.
+name: hoshiya
+networks:
+  app:
+    internal: false
+  tools:
+    internal: true          # the converter and the helper talk here; the helper has no route out
+services:
+  docserver:
+    image: hoshiya-docserver:${HOSHIYA_VERSION:?set HOSHIYA_VERSION to the release version}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=256m,uid=10002"]
+    ports: ["8080:8787"]
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET_FILE: /run/secrets/jwt                       # CHANGE: the secret your application signs with (16 bytes or more)
+      DOCSERVER_PUBLIC_URL: http://docs.example.lan:8080      # CHANGE: the URL browsers use
+      DOCSERVER_FRAME_ORIGINS: http://app.example.lan         # CHANGE: the origin of your application's pages
+      DOCSERVER_FETCH_ALLOW: http://app:3000                  # CHANGE: where your application serves and receives files
+    volumes:
+      - docserver-data:/data
+      - ./secrets:/run/secrets:ro
+    networks: [app]
+    restart: unless-stopped
+  converter:
+    image: hoshiya-converter:${HOSHIYA_VERSION:?set HOSHIYA_VERSION to the release version}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=2g,uid=10003"]       # work and store dirs live here (convert.toml); results are deleted after retention_s
+    environment:
+      CONVERT_PDF2DOCX_URL: http://pdf2docx:8080              # only with the pdf2docx service
+      CONVERT_PDF_FALLBACK: "1"
+    volumes:
+      - ./convert.toml:/etc/hoshiya/convert.toml:ro           # CHANGE: see packaging/converter/README.md
+      - ./secrets:/run/secrets:ro
+    ports: ["8787:8787"]
+    networks: [app, tools]
+    restart: unless-stopped
+  pdf2docx:
+    build: ../../sidecars/pdf2docx          # run sidecars/pdf2docx/fetch-wheels.sh first; the operator builds and owns this image
+    image: pdf2docx:local
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=512m"]
+    mem_limit: 2g
+    pids_limit: 128
+    networks: [tools]
+    restart: unless-stopped
+volumes:
+  docserver-data:

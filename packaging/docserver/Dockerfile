@@ -3,6 +3,10 @@
 # Nothing is fetched here: the binary and the dists are built on the host and copied in (the dev PC's proxy breaks TLS in containers).
 # Run it with a read-only root: only /data (sessions, audit log) and /tmp (conversion scratch) are written.
 FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
+# build.sh fills these from brand/brand.toml and git; the digest above is refreshed by the rule in packaging/images/README.md
+ARG VERSION=unknown
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="hoshiya-docserver"       org.opencontainers.image.description="Document server, ONLYOFFICE-API compatible"       org.opencontainers.image.version="$VERSION"       org.opencontainers.image.revision="$REVISION"       org.opencontainers.image.licenses="MIT OR Apache-2.0"       org.opencontainers.image.source="https://github.com/bakhodirovxz/Office"
 RUN useradd --system --uid 10002 --no-create-home --shell /usr/sbin/nologin hoshiya \
  && mkdir /data /app && chown hoshiya /data
 COPY --chmod=0755 hoshiya-serve /app/hoshiya-serve
@@ -10,6 +14,8 @@ COPY --chmod=0755 entrypoint.sh /app/entrypoint.sh
 COPY --chmod=0755 diff /app/diff
 COPY dist /app/dist
 COPY brand.toml /app/brand/brand.toml
+# NOTICE, both licences and the third-party notices of every shipped crate (the MSI carries the same files); build.sh stages them
+COPY licenses /app/licenses
 USER 10002
 WORKDIR /app
 # the converter routes need the domain CLIs, which this image does not carry (the document server does not use them)
