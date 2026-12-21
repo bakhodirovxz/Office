@@ -396,6 +396,9 @@ pub struct Document {
     xfa_template: Option<Arc<pdfcraft_xfa::model::Template>>,
     /// A script of the XFA form ran away, so its scripts are off (see [`Document::xfa_scripts_off`]).
     xfa_scripts_off: bool,
+    /// PdfCraft patch: the user let this document's scripts run although JavaScript is off
+    /// (see [`Session::allow_scripts`]).
+    scripts_allowed: bool,
     /// A content-only refresh keeps `info` from before the edit; an edit may have added or
     /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
     fonts_stale: bool,
@@ -492,6 +495,12 @@ impl Document {
     /// error is in the JavaScript output; this is the state, for a viewer to show.
     pub fn xfa_scripts_off(&self) -> bool {
         self.xfa_scripts_off
+    }
+
+    /// PdfCraft patch: the document has scripts of its own (JavaScript actions, document
+    /// JavaScripts, or an XFA form's scripts), which a viewer with JavaScript off holds back.
+    pub fn has_scripts(&self) -> bool {
+        self.info.has_javascript || self.xfa_template.is_some()
     }
 
     /// PDF Optimizer ▸ Audit space usage.
@@ -3626,6 +3635,7 @@ impl Session {
             xfa,
             xfa_template: None,
             xfa_scripts_off: false,
+            scripts_allowed: false,
             fonts_stale: false,
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
@@ -3640,7 +3650,7 @@ impl Session {
     pub fn apply(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
         let now = self.now();
         let today = self.today();
-        let js_off = self.js_off;
+        let js_off = !self.scripts_on(id);
         let doc = self.doc_mut(id)?;
         doc.edit_notices.clear();
         let name = doc.name.clone();
@@ -4231,12 +4241,16 @@ impl Session {
     pub fn reload(&mut self, id: DocId, bytes: Arc<Vec<u8>>) -> Result<(), OpenError> {
         let old = self.docs.iter().position(|d| d.id == id).ok_or_else(|| OpenError::Invalid("the document is not open".into()))?;
         let doc = &self.docs[old];
-        let (name, path, generation) = (doc.name.clone(), doc.path.clone(), doc.generation);
+        let (name, path, generation, allowed) = (doc.name.clone(), doc.path.clone(), doc.generation, doc.scripts_allowed);
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
-        let new_id = self.open(name, path, bytes, password.as_deref())?;
+        // Scripts the user allowed in this document run on reopening too.
+        let mut context = self.open_context();
+        context.js_off &= !allowed;
+        let new_id = self.commit_open(context.prepare_open(name, path, bytes, password.as_deref())?);
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
         let mut doc = self.docs.remove(at);
         doc.id = id;
+        doc.scripts_allowed = allowed;
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new
         // one; there is nothing new to autosave.
         doc.generation = generation + 1;

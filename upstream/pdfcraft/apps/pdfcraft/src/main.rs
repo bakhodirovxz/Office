@@ -371,6 +371,8 @@ fn app_creator<'a>(
     Box::new(move |cc| {
         started.set(true);
         let mut app = PdfCraftApp::new();
+        // PdfCraft patch: documents open with their scripts off; the notice bar offers them per document.
+        app.session.set_javascript(false);
         // First start (or settings from before Units existed): the region's unit.
         app.units = pdfcraft_ui_egui::units::Unit::system();
         #[cfg(target_os = "linux")]
