@@ -15,12 +15,54 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// The longest a config token may be valid, and the session's absolute life when the token has no `exp` (Q4).
 pub const MAX_SESSION_S: u64 = 12 * 3600;
 
 static LOCK: Mutex<()> = Mutex::new(());
+
+/// Provider fetches at once, server-wide (P10 security review A2): each holds a whole document in memory.
+const MAX_FETCHES: usize = 8;
+/// History compares at once, server-wide (A5): each runs a diff process over two documents.
+pub const MAX_COMPARES: usize = 2;
+
+/// A counting semaphore for blocking threads (the work runs under `spawn_blocking`).
+pub struct Slots(Mutex<usize>, std::sync::Condvar);
+
+pub struct Slot<'a>(&'a Slots);
+
+impl Slots {
+    pub const fn new(n: usize) -> Self {
+        Slots(Mutex::new(n), std::sync::Condvar::new())
+    }
+
+    /// A slot, or `None` when none came free within `wait`.
+    pub fn acquire(&self, wait: std::time::Duration) -> Option<Slot<'_>> {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut g, r) = self
+            .1
+            .wait_timeout_while(g, wait, |n| *n == 0)
+            .unwrap_or_else(|e| e.into_inner());
+        if r.timed_out() && *g == 0 {
+            return None;
+        }
+        *g -= 1;
+        Some(Slot(self))
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *(self.0).0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        (self.0).1.notify_one();
+    }
+}
+
+static FETCH_SLOTS: Slots = Slots::new(MAX_FETCHES);
+/// One lock per session whose first fetch is in flight; an entry goes when its fetch ends.
+static FETCHING: Mutex<Vec<(String, Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
+pub static COMPARE_SLOTS: Slots = Slots::new(MAX_COMPARES);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SessErr {
@@ -753,13 +795,41 @@ impl Docserver {
         self.providers.iter().find(|p| p.name == name)
     }
 
-    /// Fetches version 1 from the provider when the session has none yet (WP4, S6-S9). The fetch runs outside the lock; two racing
-    /// opens may each fetch and the second adds a version 2 with the same bytes. `shortcut: harmless, and the wrapper opens once.`
+    /// Fetches version 1 from the provider when the session has none yet (WP4, S6-S9). The fetch runs outside the global lock but
+    /// single-flight per session: racing opens wait for the first fetch and then find its version (P10 security review A2; before,
+    /// N parallel opens made N fetches and N stored versions). At most `MAX_FETCHES` sessions fetch at once. A failed fetch is
+    /// retried by the next waiter in turn, never in parallel.
     pub fn ensure_document(&self, sid: &str, now: u64) -> Result<(), SessErr> {
+        let gate = {
+            let mut f = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+            match f.iter().find(|(k, _)| k == sid) {
+                Some((_, m)) => m.clone(),
+                None => {
+                    let m = Arc::new(Mutex::new(()));
+                    f.push((sid.to_string(), m.clone()));
+                    m
+                }
+            }
+        };
+        let r = {
+            let _one = gate.lock().unwrap_or_else(|e| e.into_inner());
+            self.fetch_first(sid, now)
+        };
+        let mut f = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&gate) == 2 {
+            f.retain(|(k, _)| k != sid);
+        }
+        r
+    }
+
+    fn fetch_first(&self, sid: &str, now: u64) -> Result<(), SessErr> {
         let rec = self.load_session(sid).ok_or(SessErr::NotFound)?;
         if !rec.versions.is_empty() {
             return Ok(());
         }
+        let _slot = FETCH_SLOTS
+            .acquire(std::time::Duration::from_secs(60))
+            .ok_or_else(|| SessErr::Upstream("the server is busy fetching documents".into()))?;
         let p = self.provider(&rec.provider).ok_or(SessErr::NotFound)?;
         let internal = url_allowed(&rec.document_url, &p.fetch_allow, "document.url")?;
         let cap = self.max_document_mb << 20;
