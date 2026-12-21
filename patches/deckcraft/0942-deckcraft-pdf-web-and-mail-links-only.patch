@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 21 Dec 2026 12:00:00 +0500
+Subject: [PATCH] deckcraft: pdf: export only web and mail links as URI actions
+
+A slide's URL click action became a PDF /URI action whatever its scheme, so a `javascript:` or `file:` link reached the PDF reader (U14). Only http, https and mailto are exported (the rule of deckcraft_anim::show::safe_url, copied: the pdf crate does not depend on anim); slide jumps are unchanged. Test `only_web_and_mail_links_are_exported`.
+---
+
+diff --git a/crates/pdf/src/lib.rs b/crates/pdf/src/lib.rs
+index 8d42b7c8..c90b3ad3 100644
+--- a/crates/pdf/src/lib.rs
++++ b/crates/pdf/src/lib.rs
+@@ -547,7 +547,8 @@ impl Exporter<'_> {
+                 slide.and_then(|s| page_of.get(&s)).map(|p| Target::Destination(XyzDestination::new(*p, Point::from_xy(0.0, 0.0)).into()))
+             };
+             let target = match &l.link.action {
+-                ClickAction::Url { url } => Some(Target::Action(Action::Link(LinkAction::new(url.clone())))),
++                // Web and mail links only: a `javascript:`, `file:` or other scheme would run on a click in the reader
++                ClickAction::Url { url } if web_or_mail(url) => Some(Target::Action(Action::Link(LinkAction::new(url.clone())))),
+                 ClickAction::Slide { slide } => goto(pres.slides.iter().position(|x| x.id == *slide)),
+                 ClickAction::NextSlide => goto(Some(i + 1)),
+                 ClickAction::PreviousSlide => goto(i.checked_sub(1)),
+@@ -675,5 +676,11 @@ fn to_path(bp: &kurbo::BezPath) -> Option<krilla::geom::Path> {
+     pb.finish()
+ }
+ 
++/// Whether a slide's URL link may become a PDF `/URI` action: http, https and mailto only (the rule of
++/// `deckcraft_anim::show::safe_url` and wordcraft's `is_web_or_mail_link`).
++fn web_or_mail(url: &str) -> bool {
++    url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s)))
++}
++
+ #[cfg(test)]
+ mod tests;
+diff --git a/crates/pdf/src/tests.rs b/crates/pdf/src/tests.rs
+index 2bc5c41a..a258cd91 100644
+--- a/crates/pdf/src/tests.rs
++++ b/crates/pdf/src/tests.rs
+@@ -130,6 +130,30 @@ fn text_layer_links_and_bookmarks_survive_serialization() {
+     }
+ }
+ 
++/// Only web and mail links become `/URI` actions: a `javascript:` or `file:` link would run or open something on a click.
++#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
++#[cfg_attr(not(target_arch = "wasm32"), test)]
++fn only_web_and_mail_links_are_exported() {
++    use deckcraft_model::text::{Action, Hyperlink};
++    use hayro_syntax::object::{Array, Dict};
++    for (bad, good) in [
++        ("javascript:app.alert(1)", "https://example.com/ok"),
++        ("file:///c:/Windows/win.ini", "mailto:a@example.com"),
++        ("calc.exe", "HTTP://example.com"),
++    ] {
++        let mut p = deck(1);
++        let slide = Arc::make_mut(&mut p.slides[0]);
++        for (shape, url) in slide.shapes.iter_mut().zip([bad, good]) {
++            let action = Action::Url { url: url.into() };
++            shape.click =
++                Some(Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None });
++        }
++        let pdf = hayro_syntax::Pdf::new(export(&p, &opts(PageLayout::Slides)).unwrap()).unwrap();
++        let annotations = pdf.pages()[0].raw().get::<Array<'_>>(b"Annots").unwrap();
++        assert_eq!(annotations.iter::<Dict<'_>>().count(), 1, "{bad} is dropped, {good} kept");
++    }
++}
++
+ /// Build a small damaged derivative of our openly licensed last-resort font entirely in
+ /// memory. Its naming/shaping tables still parse, but its missing head table prevents PDF
+ /// embedding. No font bytes or vendor assets are stored as test fixtures.
