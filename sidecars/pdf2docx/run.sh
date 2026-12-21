@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the sidecar with hard limits: no egress (internal network), read-only root, capped tmpfs, non-root.
+# DEV ONLY. For production use compose.yaml (no relay, no egress path). This script runs the sidecar with hard limits: no egress (internal network), read-only root, capped tmpfs, non-root.
 # Usage: run.sh [image] ; env PORT (default 18080) is published on 127.0.0.1 only.
 set -euo pipefail
 IMAGE=${1:-office/pdf2docx:dev}

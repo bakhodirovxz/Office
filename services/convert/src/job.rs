@@ -544,7 +544,10 @@ fn pdf_grids(
     pages: u32,
 ) -> usize {
     let n = pages.clamp(1, GRID_PAGES);
-    let mut script = vec![json!({"tool": "doc_open", "args": {"path": g.pdf}})];
+    let mut script = vec![
+        plan::js_off(),
+        json!({"tool": "doc_open", "args": {"path": g.pdf}}),
+    ];
     script.extend(
         (1..=n).map(|page| json!({"tool": "text_paragraphs", "args": {"doc": 1, "page": page}})),
     );
