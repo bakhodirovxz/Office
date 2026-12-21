@@ -86,6 +86,8 @@ pub struct Settings {
     pub per_user_active: usize,
     pub max_file_mb: u64,
     pub max_xlsx_mb: u64,
+    /// the most one tool may write for one step (B5); more stops it
+    pub max_output_mb: u64,
     pub max_batch_files: usize,
     pub max_batch_mb: u64,
     pub retention_s: u64,
@@ -138,6 +140,7 @@ impl Default for Settings {
             per_user_active: 3,
             max_file_mb: 50,
             max_xlsx_mb: 100,
+            max_output_mb: 2048,
             max_batch_files: 30,
             max_batch_mb: 300,
             retention_s: 3600,
