@@ -142,6 +142,21 @@ pub fn class_of(tool: ToolId, argv: &[String]) -> Class {
     }
 }
 
+/// The argv a tool really gets. Every `pdf-cli` command that opens the user's PDF itself also gets `--no-js` (U3): the PDF's
+/// own XFA and field scripts never run in a conversion (`run` scripts start with `plan::js_off()` instead). The CLI's default
+/// is already off; saying it makes a pdf-cli without the flag fail the step instead of running the scripts.
+pub fn tool_argv(tool: ToolId, argv: &[String]) -> Vec<String> {
+    let mut v = argv.to_vec();
+    let opens = matches!(
+        argv.first().map(String::as_str),
+        Some("info" | "text" | "render" | "edit" | "extract" | "split")
+    );
+    if tool == ToolId::Pdf && opens {
+        v.push("--no-js".into());
+    }
+    v
+}
+
 /// `pages == 0` means unknown; the per-page classes then assume 100 pages (`shortcut: generous, tighten when the pdf info
 /// of the input is read before the step`).
 pub fn timeout_for(c: Class, input_mb: f64, pages: u32) -> Duration {
@@ -529,7 +544,7 @@ pub fn run_tool(
     }
     let mut cmd = Command::new(&exe);
     suite_oslimit::limit_command(&mut cmd, mem_cap);
-    cmd.args(argv)
+    cmd.args(tool_argv(tool, argv))
         .current_dir(job_dir)
         .env_clear()
         .stdin(Stdio::null());
@@ -942,5 +957,17 @@ mod tests {
         assert_eq!(s(Class::PdfNativeDocx, 5.0, 20), 50);
         assert_eq!(s(Class::Docs, 1000.0, 0), TIMEOUT_CAP_S);
         assert_eq!(class_of(ToolId::Sheets, &["run".into()]), Class::SheetsPdf);
+    }
+
+    #[test]
+    fn pdf_commands_that_open_the_file_run_with_js_off() {
+        let v = |tool, a: &[&str]| tool_argv(tool, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for cmd in ["info", "text", "render", "edit", "extract", "split"] {
+            assert_eq!(v(ToolId::Pdf, &[cmd, "in/input.pdf"]), [cmd, "in/input.pdf", "--no-js"]);
+        }
+        // combine copies pages without opening a session; run scripts carry js_enabled false (plan::js_off)
+        assert_eq!(v(ToolId::Pdf, &["combine", "a.pdf", "b.pdf"]), ["combine", "a.pdf", "b.pdf"]);
+        assert_eq!(v(ToolId::Pdf, &["run", "--script", "s.json"]), ["run", "--script", "s.json"]);
+        assert_eq!(v(ToolId::Slides, &["info", "deck.pptx"]), ["info", "deck.pptx"]);
     }
 }

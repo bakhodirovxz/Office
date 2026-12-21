@@ -1085,6 +1085,33 @@ fn ref_fields_export_cached_links() {
     }
 }
 
+/// Only web and mail links become `/URI` actions: a `javascript:`, `file:`, UNC or relative target would run or open
+/// something on a click in the reader.
+#[test]
+fn only_web_and_mail_links_are_exported() {
+    let mut d = Document::new();
+    let mut p = Paragraph::new();
+    for url in [
+        "javascript:app.alert(1)",
+        "file:///c:/Windows/win.ini",
+        r"\\host\share",
+        "other.docx",
+        " vbscript:x",
+        "https://example.com/ok",
+        "mailto:a@example.com",
+    ] {
+        let n = p.len();
+        p.insert_text(n, "link ", &CharProps { link: Some(url.into()), ..Default::default() }).unwrap();
+    }
+    d.body = vec![para_block(p)];
+    let raw = String::from_utf8_lossy(&export(&d, &PdfOptions { compress: false, ..Default::default() }).unwrap()).into_owned();
+    assert_eq!(raw.matches("/URI").count(), 4, "two link actions, each /S /URI /URI (...)");
+    assert!(raw.contains("https://example.com/ok") && raw.contains("mailto:a@example.com"));
+    for bad in ["javascript", "win.ini", "other.docx", "vbscript"] {
+        assert!(!raw.contains(bad), "{bad}");
+    }
+}
+
 #[test]
 fn outline_after_leading_breaks() {
     use hayro_syntax::object::{Array, Dict};

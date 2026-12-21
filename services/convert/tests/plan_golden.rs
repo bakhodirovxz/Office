@@ -384,3 +384,28 @@ fn generated_pdf_scripts_switch_javascript_off_first() {
         assert_eq!(v[0], js_off(), "{s}");
     }
 }
+
+/// U3: every `pdf-cli` step in the golden table runs with the PDF's JavaScript off: a `run` script starts with
+/// `js_enabled false`, `combine` opens no session, and every other command gets `--no-js` from the executor.
+#[test]
+fn every_pdf_cli_step_runs_with_javascript_off() {
+    let mut n = 0;
+    for l in include_str!("golden/plan.txt").lines() {
+        let Some(at) = l.find("pdf-cli ") else {
+            continue;
+        };
+        let argv: Vec<String> = l[at + 8..].split(' ').map(String::from).collect();
+        let sent = convert::exec::tool_argv(ToolId::Pdf, &argv);
+        match argv[0].as_str() {
+            "run" => assert!(
+                l.contains(r#"[writes mid/"#)
+                    && l.contains(r#": [{"args":{"enabled":false},"tool":"js_enabled"}"#),
+                "{l}"
+            ),
+            "combine" => assert_eq!(sent, argv, "{l}"),
+            _ => assert_eq!(sent.last().map(String::as_str), Some("--no-js"), "{l}"),
+        }
+        n += 1;
+    }
+    assert_eq!(n, 10, "the pdf-cli steps of the golden table");
+}

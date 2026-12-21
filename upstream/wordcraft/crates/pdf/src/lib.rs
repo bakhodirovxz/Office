@@ -1499,7 +1499,8 @@ impl Exporter<'_> {
                 }
             } else {
                 let url = target.trim();
-                if url.is_empty() {
+                // Web and mail links only: a `javascript:`, `file:` or other scheme would run on a click in the reader
+                if !wordcraft_doc::link::is_web_or_mail_link(url) {
                     continue;
                 }
                 Target::Action(Action::Link(LinkAction::new(url.to_string())))

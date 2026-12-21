@@ -130,6 +130,30 @@ fn text_layer_links_and_bookmarks_survive_serialization() {
     }
 }
 
+/// Only web and mail links become `/URI` actions: a `javascript:` or `file:` link would run or open something on a click.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn only_web_and_mail_links_are_exported() {
+    use deckcraft_model::text::{Action, Hyperlink};
+    use hayro_syntax::object::{Array, Dict};
+    for (bad, good) in [
+        ("javascript:app.alert(1)", "https://example.com/ok"),
+        ("file:///c:/Windows/win.ini", "mailto:a@example.com"),
+        ("calc.exe", "HTTP://example.com"),
+    ] {
+        let mut p = deck(1);
+        let slide = Arc::make_mut(&mut p.slides[0]);
+        for (shape, url) in slide.shapes.iter_mut().zip([bad, good]) {
+            let action = Action::Url { url: url.into() };
+            shape.click =
+                Some(Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None });
+        }
+        let pdf = hayro_syntax::Pdf::new(export(&p, &opts(PageLayout::Slides)).unwrap()).unwrap();
+        let annotations = pdf.pages()[0].raw().get::<Array<'_>>(b"Annots").unwrap();
+        assert_eq!(annotations.iter::<Dict<'_>>().count(), 1, "{bad} is dropped, {good} kept");
+    }
+}
+
 /// Build a small damaged derivative of our openly licensed last-resort font entirely in
 /// memory. Its naming/shaping tables still parse, but its missing head table prevents PDF
 /// embedding. No font bytes or vendor assets are stored as test fixtures.
