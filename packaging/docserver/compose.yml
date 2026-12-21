@@ -27,7 +27,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: ["/tmp:size=256m,uid=10002"]
+    tmpfs: ["/tmp:size=256m,uid=10002,noexec,nosuid"]
     volumes:
       - ${REHEARSE_DIR}/config:/etc/hoshiya:ro
       - ${REHEARSE_DIR}/secrets:/run/secrets:ro

@@ -393,7 +393,7 @@ SYSCTL=(); [ "$LOW" -lt 1024 ] && SYSCTL=(--sysctl "net.ipv4.ip_unprivileged_por
 MEM=(); [ "$OLD_MEMORY" -gt 0 ] && MEM=(--memory "$OLD_MEMORY")
 # shellcheck disable=SC2046
 docker run -d --name "$OLD_NAME" --restart "$OLD_RESTART" \
-  --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002 "${SYSCTL[@]}" "${MEM[@]}" \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002,noexec,nosuid "${SYSCTL[@]}" "${MEM[@]}" \
   -v "$OLD_NAME-docserver-data:/data" -v "$ETC/secrets:/run/secrets:ro" \
   --network "$FIRSTNET" $(alias_args "$FIRSTNET") "${PORTS[@]}" "${LABEL_ARGS[@]}" \
   -e JWT_SECRET_FILE=/run/secrets/provider-secret -e DOCSERVER_SECRETS_DIR=/run/secrets \

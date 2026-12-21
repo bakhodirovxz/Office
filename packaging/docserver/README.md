@@ -14,18 +14,12 @@ Like ONLYOFFICE Document Server, the server runs on plain http when its public U
 
 ```sh
 mkdir -p secrets && openssl rand -hex 32 > secrets/server-secret && openssl rand -hex 32 > secrets/audit-key
-docker run -d --name docserver --network appnet -p 80:8787 \
-  -v docserver-data:/data -v ./secrets:/run/secrets:ro \
-  -e JWT_ENABLED=true \
-  -e JWT_SECRET="$(openssl rand -hex 24)" \
-  -e DOCSERVER_PUBLIC_URL=http://docs.example.lan \
-  -e DOCSERVER_FETCH_ALLOW=http://app:3000 \
-  -e DOCSERVER_FRAME_ORIGINS=http://app.example.lan \
-  -e DOCSERVER_INTERNAL_PORT=8780 -e DOCSERVER_INTERNAL_URL=http://docserver:8780 -e DOCSERVER_INTERNAL_ALLOW=app \
-  <image>
+openssl rand -hex 24 > secrets/ds_jwt   # the shared secret; give the same value to your app
+docker run -d --name docserver --network appnet -p 80:8787   --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002,noexec,nosuid   -v docserver-data:/data -v ./secrets:/run/secrets:ro   -e JWT_ENABLED=true   -e JWT_SECRET_FILE=/run/secrets/ds_jwt   -e DOCSERVER_PUBLIC_URL=http://docs.example.lan   -e DOCSERVER_FETCH_ALLOW=http://app:3000   -e DOCSERVER_FRAME_ORIGINS=http://app.example.lan   -e DOCSERVER_INTERNAL_PORT=8780 -e DOCSERVER_INTERNAL_URL=http://docserver:8780 -e DOCSERVER_INTERNAL_ALLOW=app   <image>
 ```
 
-Use the same `JWT_SECRET` in your app (keep it somewhere better than a shell line; `JWT_SECRET_FILE=/run/secrets/ds` works too).
+Use the same secret in your app. `JWT_SECRET_FILE` keeps it out of the container environment (`docker inspect`, `/proc`); `-e JWT_SECRET=...` also works, for tests only.
+The container runs with a read-only root, no capabilities and no-new-privileges; it writes only `/data` and the `/tmp` tmpfs.
 At least 16 bytes are required, 32 or more recommended. Without `JWT_SECRET` or `JWT_SECRET_FILE` the container refuses to start;
 there is no built-in secret.
 
@@ -162,7 +156,17 @@ The live connection is a WebSocket at `/ds/session/{sid}/live` (plain `ws://` wh
 with a long-poll fallback on `/ds/session/{sid}/steps` for proxies that do not pass `Upgrade`; the browser chooses by itself. A TLS
 proxy must forward the upgrade, as it does for ONLYOFFICE's own socket:
 
-- nginx: `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_read_timeout 3600s;`
+- nginx, in the `location` that proxies to the document server (pass `Host` and `X-Forwarded-Proto` on, or the server sees the proxy rather than the public host and scheme):
+
+  ```nginx
+  proxy_pass http://docserver:8787;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection $connection_upgrade;  # map $http_upgrade $connection_upgrade { default upgrade; '' close; } in http{}
+  proxy_read_timeout 3600s;
+  ```
 - Traefik: nothing to add, it passes `Upgrade` by default.
 
 **Who writes the final file.** With the engine tool (`DOCSERVER_COEDIT_CLI`, present in the image) the file your callback receives is
@@ -241,6 +245,9 @@ Your own Android or iOS app can embed the editor in a WebView with the same Docs
   Without a web base URL (no base, `file://`, an app scheme) the page has no origin; that works only with
   `DOCSERVER_ALLOW_OPAQUE_ORIGIN=1` (it removes the frame check for everyone, see dropin.md D3b). Otherwise the editor never opens and
   `onError` arrives after 30 s.
+  With the switch on, the editor wrapper also posts its events (and export links) to `'*'` and sends no `frame-ancestors`, so a page of any
+  site, including a sandboxed `null`-origin frame, can embed the wrapper and receive them. The config token stays the bearer capability
+  (an attacker needs a config signed for that document), so leave the switch off unless a WebView needs it.
 
 A phone gets the desktop UI of every editor, made to work on a narrow touch screen, with or without `"type": "mobile"` in the
 config. In Docs the user can switch to the phone layout with the status bar's Phone button and back; the choice is kept per device.
