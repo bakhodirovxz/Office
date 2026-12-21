@@ -1154,3 +1154,48 @@ async fn engine_scratch_folders_a_crash_left_behind_are_removed_at_start() {
     assert!(!scratch.exists());
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// P10 U1: an engine or diff tool that asks for far more than `engine_max_mem_mb` is stopped by the OS; the compare fails like any tool
+/// failure, the headless apply returns its error (the room then keeps the newest saved copy) and the server answers the next request.
+#[tokio::test]
+async fn a_tool_over_the_memory_cap_fails_as_an_engine_failure_and_the_server_stays_up() {
+    let (ds, d) = build_with(
+        "cmp-mem",
+        "diff_bin_dir = \"{d}/bin\"
+engine_max_mem_mb = 512",
+        30,
+    );
+    assert_eq!(ds.engine_max_mem_mb, 512);
+    install_fake(&d, "docs");
+    let r = ds.routes::<()>();
+    let (sid, tok) = session(&ds, &r, "k1", true).await;
+    ds.put_version(&sid, b"ALLOC", "provider", false, now())
+        .unwrap();
+    ds.put_version(&sid, b"plain", "provider", false, now())
+        .unwrap();
+    let (s, j) = compare_of(&r, &sid, &tok, 2, 3).await;
+    assert_eq!(
+        (s, j["error"]["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("compare_failed")),
+        "{j}"
+    );
+    assert!(j["error"]["message"].as_str().unwrap().contains("memory"));
+    // the same tool as the headless engine
+    use docserver::coedit::headless::{CliApply, HeadlessApply};
+    let exe = d
+        .join("bin")
+        .join(format!("docs-diff{}", std::env::consts::EXE_SUFFIX));
+    let cli = CliApply {
+        exe,
+        timeout_s: 30,
+        tmp: d.join("tmp"),
+        mem_mb: 512,
+    };
+    std::fs::create_dir_all(d.join("tmp")).unwrap();
+    let e = cli.apply("docx", b"ALLOC", false, &[], false).unwrap_err();
+    assert!(e.contains("memory"), "{e}");
+    // the server is still up and compares what fits
+    assert_eq!(compare_of(&r, &sid, &tok, 3, 3).await.0, StatusCode::OK);
+    assert_eq!(leftovers(&d, &sid), 0);
+    let _ = std::fs::remove_dir_all(d);
+}

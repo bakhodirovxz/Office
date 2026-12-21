@@ -38,6 +38,7 @@ suite-core = { path = "../../crates/suite-core" }
 plugin-api = { path = "../../crates/plugin-api" }
 # Phase 9: the step check of co-editing (a payload every replica can read) and the model snapshot's check. The model and the step
 # codec only: no engine (default features off), the server still runs the engine as the CLI process
+suite-oslimit = { path = "../suite-oslimit" }
 docs-coedit = { path = "../../domains/docs/crates/docs-coedit", default-features = false }
 
 [dev-dependencies]
