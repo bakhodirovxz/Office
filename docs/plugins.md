@@ -316,11 +316,13 @@ consent), and the other versions of the id are removed.
 and (docserver) audited. A package without a record is refused in the user folder and accepted in a machine or operator folder.
 `%PROGRAMDATA%` is writable by standard users by default, so the MSI creates `%PROGRAMDATA%\<product>` with a protected DACL
 (SYSTEM and Administrators full, Users read and execute), and every host (the desktop shell and the native editors alike,
-`suite_core::plugins::Store::open`) ignores the machine folder unless it and its `plugins` folder are owned by Administrators or
-SYSTEM and no one else holds a write right (`suite_core::winsec`). A machine folder that exists but fails that check gives the
-closed policy (no user install, no user grants, no unsigned packages; said once on stderr). `ProgramData` is asked of Windows
-(`SHGetKnownFolderPath`), never read from the environment. The `icacls` custom actions are in `scripts/build-msi.ps1`; they have not been exercised
-on an installed MSI yet.
+`suite_core::plugins::Store::open`) ignores the machine folder unless it, `policy.toml` and everything below `plugins` are owned by
+Administrators or SYSTEM, no one else (TrustedInstaller aside) holds a write right and none is a link (`suite_core::winsec`). A
+machine folder that exists but fails that check gives the closed policy (no user install, no user grants, no unsigned packages; the
+reason is said once on stderr and shown as a "machine folder" row of the Plugins page). `ProgramData` is asked of Windows
+(`SHGetKnownFolderPath`), never read from the environment. The MSI makes the folders with one SYSTEM custom action
+(`services/machine-ca`, docs/phase7/c1-c2-fix.md), which moves aside what a user planted; it has not been exercised on an installed
+MSI yet (VM checklist in that file).
 
 **Signatures (decision P7-O4: pin + optional signature).** A package may carry `SIGNATURE`, one line of UTF-8:
 

@@ -2649,6 +2649,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "suite-machine-ca"
+version = "0.1.0"
+dependencies = [
+ "suite-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "suite-serve"
 version = "0.1.0"
 dependencies = [

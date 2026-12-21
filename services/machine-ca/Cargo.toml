@@ -1,0 +1,22 @@
+[package]
+name = "suite-machine-ca"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The MSI custom action that makes the machine plugin folder (ProgramData/<product>) as SYSTEM without following what a user planted (docs/phase7/c1-c2-fix.md). The logic is suite-core's; this is the DLL entry point and the MSI log"
+
+# Not `workspace = true`: the workspace forbids unsafe code, and an MSI entry point is FFI. `deny` here; only `lib.rs`'s FFI items
+# carry an `allow`, each unsafe block with a SAFETY comment.
+[lints.rust]
+unsafe_code = "deny"
+
+# Built by scripts/build.sh (services, --msvc) with the C runtime linked in (+crt-static): the MSI runs the DLL from
+# C:\Windows\Installer, where no vcruntime140.dll is next to it.
+[lib]
+crate-type = ["cdylib"]
+test = false
+
+[target.'cfg(windows)'.dependencies]
+suite-core = { path = "../../crates/suite-core" }
+windows-sys = { version = "0.61", features = ["Win32_System_ApplicationInstallationAndServicing"] }
