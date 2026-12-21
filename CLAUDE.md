@@ -1,8 +1,11 @@
 # Office suite on the Craft engines — agent working rules
 
-**Phase 9 gate passed 2026-12-18** (owner "Go" given in advance; close-out docs/phase9/gate-review.md §11, Docs scope). Next: the
-Phase 10 (Release and operations) plan. Owner 2026-12-18: every §9 recommendation (decisions 2-6), so first the Phase 9 follow-ups
-S9, S10, S11, F3b and the comment/review-only UI on `phase-9`, then docs/phase10/PLAN.md on a new branch from `phase-9`.
+**Phase 10 (Release and operations)**, owner "Go" 2026-12-21 on docs/phase10/PLAN.md and every recommendation P10-O1..O14
+(PLAN 6.4-6.5). Branch `phase-10` (worktree `E:/office-wt/phase-10`, from `phase-9`). Gate: a fresh install from the docs works on a
+clean server (owner-provided, P10-O9) and the whole-system security review has no open High. Version 1.0.0 (rc 0.9.N); GitHub Releases
++ GHCR, each publish needs the owner's OK; public MSI unsigned + SHA256SUMS; APK and plugin keys made offline by the owner.
+**Phase 9 gate passed 2026-12-18** (owner "Go" given in advance; close-out docs/phase9/gate-review.md §11, Docs scope). Decisions 2-6:
+every recommendation; follow-ups S9-S11, F3b and the comment/review-only UI done and published 2026-12-19. Phase 9 fixes go on `phase-9`.
 **Phase 9 (Real-time co-editing)**, from the Phase 7 gate (owner "Go" 2026-12-12). Plan docs/phase9/PLAN.md on branch
 `phase-9` (from `phase-7`). **Owner "Go" 2026-12-14 on the plan, every recommendation P9-O1..O11 (PLAN §16.4):** spike done
 (B, server-ordered steps with rebase, chosen by the rule). **Implementation go 2026-12-14 (P9-O12), WP2-WP12, Docs only; P9-O13:
