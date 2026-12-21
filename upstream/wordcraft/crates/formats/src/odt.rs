@@ -39,6 +39,8 @@ const MAX_REGIONS: usize = 10_000;
 const MAX_OPEN_INSERTIONS: usize = 64;
 /// Longest change author or date kept, in characters.
 const MAX_INFO_CHARS: usize = 256;
+/// Spaces a document may gain from `text:s` runs in all (each element is a few bytes, so unbounded it multiplies the file by 40).
+const MAX_TEXT_S_TOTAL: usize = 4_000_000;
 
 // ---------------------------------------------------------------------------------------------
 // Export
@@ -1484,6 +1486,8 @@ struct Body<'a> {
     para: Option<Para>,
     /// The text read last ended in a space collapsed from XML whitespace (not a `text:s`).
     xml_space_end: bool,
+    /// Spaces `text:s` may still add to this document.
+    s_budget: usize,
     para_cont: bool,
     /// Open lists: (style name, item open, item used).
     lists: Vec<(Option<String>, bool)>,
@@ -1863,7 +1867,8 @@ impl Body<'_> {
                 self.fmt.push(f);
             }
             "s" => {
-                let n = get(a, "text:c").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
+                let n = get(a, "text:c").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000).min(self.s_budget);
+                self.s_budget -= n;
                 self.push_text(&" ".repeat(n));
             }
             "tab" => self.push_text("\t"),
@@ -2367,6 +2372,7 @@ fn parse_tracked(bytes: &[u8]) -> Result<(Flow, SectionProps, Option<bool>, Opti
         fmt: Vec::new(),
         para: None,
         xml_space_end: false,
+        s_budget: MAX_TEXT_S_TOTAL,
         para_cont: false,
         lists: Vec::new(),
         lists_saved: Vec::new(),
@@ -2554,6 +2560,18 @@ fn apply_layout(a: &Attrs, sec: &mut SectionProps) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_s_runs_are_capped_in_total() {
+        let n = MAX_TEXT_S_TOTAL / 1000 * 2; // twice the budget
+        let body = format!("<text:p>{}</text:p>", r#"<text:s text:c="1000"/>"#.repeat(n));
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
+        );
+        let f = parse(&package(&content, None)).unwrap();
+        let text = format!("{f:?}");
+        assert!(text.matches(' ').count() < MAX_TEXT_S_TOTAL + 100_000, "the spaces were not capped");
+    }
 
     #[test]
     fn lengths() {

@@ -36,6 +36,32 @@ pub struct Imp<'a> {
     pub table_style_ids: Vec<String>,
     /// Per legacy VML drawing part: shape id → preview picture part (see `shapes::vml_preview`).
     pub vml_previews: HashMap<String, HashMap<String, String>>,
+    /// SmartArt drawings being read, and how many were read (see [`SmartArtGuard`]).
+    pub smartart: SmartArtGuard,
+}
+
+/// Stops SmartArt that refers to itself, directly or through another frame, from recursing: a drawing
+/// part already being read is refused, and so is any drawing past [`SmartArtGuard::MAX_VISITS`] in all.
+#[derive(Default)]
+pub struct SmartArtGuard {
+    open: Vec<String>,
+    visits: usize,
+}
+
+impl SmartArtGuard {
+    pub const MAX_VISITS: usize = 1000;
+    /// Whether the drawing part `part` may be read now; call [`Self::leave`] after if it may.
+    pub fn enter(&mut self, part: &str) -> bool {
+        if self.visits >= Self::MAX_VISITS || self.open.iter().any(|p| p == part) {
+            return false;
+        }
+        self.visits += 1;
+        self.open.push(part.to_string());
+        true
+    }
+    pub fn leave(&mut self) {
+        self.open.pop();
+    }
 }
 
 impl Imp<'_> {
@@ -380,6 +406,7 @@ pub fn import_theme(bytes: &[u8]) -> Result<(deckcraft_model::theme::Theme, Vec<
         custom_show_names: HashMap::new(),
         table_style_ids: Vec::new(),
         vml_previews: HashMap::new(),
+        smartart: Default::default(),
     };
     let part = Part::new(&pkg, &theme_path, &doc);
     let theme = theme::read_theme(&mut imp, &part, &doc.root);
@@ -448,6 +475,7 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
         custom_show_names: HashMap::new(),
         table_style_ids: Vec::new(),
         vml_previews: HashMap::new(),
+        smartart: Default::default(),
     };
     // Slide ids first so hyperlinks anywhere can point at slides.
     let mut slide_ids: Vec<(u32, String, SlideId)> = vec![];
