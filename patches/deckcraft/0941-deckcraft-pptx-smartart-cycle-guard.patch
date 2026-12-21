@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 21 Dec 2026 12:00:00 +0500
+Subject: [PATCH] deckcraft: pptx: refuse SmartArt drawings that refer to themselves and cap drawings per import
+
+Two SmartArt frames whose drawing parts hold each other recursed (bounded only by a depth of 32, exponentially wide). `Imp` now has a `SmartArtGuard`: a drawing part already being read is refused (the frame is skipped), and so is any drawing past 1000 in one import. Test `smartart_guard_refuses_cycles_and_floods`.
+---
+
+diff --git a/crates/pptx/src/read/mod.rs b/crates/pptx/src/read/mod.rs
+index 979cdb70..cf5fcb66 100644
+--- a/crates/pptx/src/read/mod.rs
++++ b/crates/pptx/src/read/mod.rs
+@@ -36,6 +36,32 @@ pub struct Imp<'a> {
+     pub table_style_ids: Vec<String>,
+     /// Per legacy VML drawing part: shape id → preview picture part (see `shapes::vml_preview`).
+     pub vml_previews: HashMap<String, HashMap<String, String>>,
++    /// SmartArt drawings being read, and how many were read (see [`SmartArtGuard`]).
++    pub smartart: SmartArtGuard,
++}
++
++/// Stops SmartArt that refers to itself, directly or through another frame, from recursing: a drawing
++/// part already being read is refused, and so is any drawing past [`SmartArtGuard::MAX_VISITS`] in all.
++#[derive(Default)]
++pub struct SmartArtGuard {
++    open: Vec<String>,
++    visits: usize,
++}
++
++impl SmartArtGuard {
++    pub const MAX_VISITS: usize = 1000;
++    /// Whether the drawing part `part` may be read now; call [`Self::leave`] after if it may.
++    pub fn enter(&mut self, part: &str) -> bool {
++        if self.visits >= Self::MAX_VISITS || self.open.iter().any(|p| p == part) {
++            return false;
++        }
++        self.visits += 1;
++        self.open.push(part.to_string());
++        true
++    }
++    pub fn leave(&mut self) {
++        self.open.pop();
++    }
+ }
+ 
+ impl Imp<'_> {
+@@ -380,6 +406,7 @@ pub fn import_theme(bytes: &[u8]) -> Result<(deckcraft_model::theme::Theme, Vec<
+         custom_show_names: HashMap::new(),
+         table_style_ids: Vec::new(),
+         vml_previews: HashMap::new(),
++        smartart: Default::default(),
+     };
+     let part = Part::new(&pkg, &theme_path, &doc);
+     let theme = theme::read_theme(&mut imp, &part, &doc.root);
+@@ -448,6 +475,7 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
+         custom_show_names: HashMap::new(),
+         table_style_ids: Vec::new(),
+         vml_previews: HashMap::new(),
++        smartart: Default::default(),
+     };
+     // Slide ids first so hyperlinks anywhere can point at slides.
+     let mut slide_ids: Vec<(u32, String, SlideId)> = vec![];
+diff --git a/crates/pptx/src/read/shapes.rs b/crates/pptx/src/read/shapes.rs
+index 273b11b1..d72a0ff1 100644
+--- a/crates/pptx/src/read/shapes.rs
++++ b/crates/pptx/src/read/shapes.rs
+@@ -544,12 +544,18 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
+     super::resolve_mc(&mut d.root, 0);
+     let dpart = Part::new(imp.pkg, &drawing_rel, &d);
+     let tree = d.root.child("spTree")?;
++    // A drawing that holds a frame pointing back at itself (or at one that does) is refused.
++    if !imp.smartart.enter(&drawing_rel) {
++        return None;
++    }
+     let mut sub = IdCtx { fresh: true, ..Default::default() };
+     let children = sp_tree(imp, &dpart, &mut sub, tree, depth + 1);
+     if children.is_empty() {
++        imp.smartart.leave();
+         return None;
+     }
+     let children = smartart_text_rects(imp, &mut sub, tree, children, depth + 1);
++    imp.smartart.leave();
+     let mut g = frame.clone();
+     let x = frame.xfrm.unwrap_or_default();
+     g.kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
+@@ -816,4 +822,19 @@ mod tests {
+         assert!(t.rows.len() * t.cols.len() <= MAX_TABLE_CELLS);
+         assert!(!t.rows.is_empty());
+     }
++
++    #[test]
++    fn smartart_guard_refuses_cycles_and_floods() {
++        let mut g = crate::read::SmartArtGuard::default();
++        assert!(g.enter("a"));
++        assert!(g.enter("b"));
++        assert!(!g.enter("a"), "a drawing already being read");
++        g.leave();
++        g.leave();
++        for i in 0..crate::read::SmartArtGuard::MAX_VISITS - 2 {
++            assert!(g.enter(&format!("p{i}")));
++            g.leave();
++        }
++        assert!(!g.enter("fresh"), "visit budget spent");
++    }
+ }

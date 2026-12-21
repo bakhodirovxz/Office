@@ -17,6 +17,13 @@ impl ImageColorSpace {
     }
 }
 
+/// PdfCraft patch: whether a JPX image of `width` × `height` with `components` (alpha included) may be
+/// decoded: at most 2^27 samples. The size comes from the JPX header, not the PDF dictionary, so
+/// a 700-byte PDF could declare 60000 × 60000 and commit tens of GB.
+fn jpx_size_ok(width: u32, height: u32, components: u8) -> bool {
+    width > 0 && height > 0 && u128::from(width) * u128::from(height) * u128::from(components.max(1)) <= 1 << 27
+}
+
 pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterResult<'static>> {
     use crate::object::stream::ImageColorSpace;
 
@@ -58,6 +65,9 @@ pub(crate) fn decode(data: &[u8], params: &ImageDecodeParams) -> Option<FilterRe
         },
     };
     let has_alpha = image.has_alpha();
+    if !jpx_size_ok(width, height, cs.num_components() + u8::from(has_alpha)) {
+        return None;
+    }
     let bitmap = image.decode().ok()?;
 
     let (mut data, mut alpha) = if !has_alpha {
@@ -221,6 +231,14 @@ fn scale(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn huge_jpx_headers_are_refused_before_decoding() {
+        assert!(super::jpx_size_ok(5000, 7000, 3));
+        assert!(!super::jpx_size_ok(60000, 60000, 3));
+        assert!(!super::jpx_size_ok(u32::MAX, u32::MAX, 255));
+        assert!(!super::jpx_size_ok(0, 5, 1));
+    }
+
     use super::{scale, without_refused_enumerated_colour};
     use crate::bit_reader::{BitReader, bit_mask};
     use alloc::vec::Vec;
