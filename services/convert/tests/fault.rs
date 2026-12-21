@@ -108,6 +108,34 @@ fn timeout_is_exit_4() {
 }
 
 #[test]
+fn one_huge_allocation_is_refused_by_the_os_and_reported_as_memory() {
+    // B4: a single 8 GB allocation lands between two samples; the OS limit refuses it and the tool aborts. Windows (Job Object)
+    // reports it; on Linux the RLIMIT_DATA path is the same code but is not run here.
+    let s = Sandbox::new("e5big");
+    let mut c = s.cfg();
+    c.max_mem_mb = Some(300);
+    c.sample_ms = 5000;
+    let r = s.run(&c, &["allocbig", "8192"], "out/output.pdf");
+    if cfg!(windows) {
+        expect(&r, Exit::Memory, "more than 300 mb");
+    } else {
+        assert_eq!(r.status, "failed");
+    }
+}
+
+#[test]
+fn output_bytes_are_capped_exit_9() {
+    // B5
+    let s = Sandbox::new("e9out");
+    let mut c = s.cfg();
+    c.max_output_mb = 20;
+    let t = std::time::Instant::now();
+    let r = s.run(&c, &["fill", "out/output.pdf", "200"], "out/output.pdf");
+    expect(&r, Exit::Rejected, "more than 20 mb of output");
+    assert!(t.elapsed().as_secs() < 20);
+}
+
+#[test]
 fn memory_cap_is_exit_5() {
     let s = Sandbox::new("e5");
     let mut c = s.cfg();

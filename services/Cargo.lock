@@ -309,12 +309,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "suite-oslimit",
  "sys-locale",
  "sysinfo",
  "toml 1.1.8+spec-1.1.0",
  "ureq",
  "uz-translit",
- "win32job",
  "xdfu-core",
  "zip",
 ]
@@ -2657,6 +2657,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "suite-oslimit"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "suite-serve"
 version = "0.1.0"
 dependencies = [
@@ -3421,16 +3429,6 @@ dependencies = [
  "thiserror 2.0.21",
  "windows 0.62.2",
  "windows-core 0.62.2",
-]
-
-[[package]]
-name = "win32job"
-version = "2.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c6a6724ccfbf34154a8691bd868b0fcd2be2ca3f7b47b32614654f1a01b191c"
-dependencies = [
- "thiserror 1.0.69",
- "windows 0.61.3",
 ]
 
 [[package]]

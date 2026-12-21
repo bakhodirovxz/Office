@@ -20,6 +20,8 @@ pub const MAX_RATIO: u64 = 100;
 pub const RATIO_FROM_BYTES: u64 = 1 << 20;
 /// The most bytes of one part (or of an RTF / HTML file) the feature search reads. Over it the features of that part count as present.
 pub const PART_CAP: u64 = 64 << 20;
+/// All the part bytes `scan_with` keeps for one file (B2); parts past it count as "has every feature".
+const KEPT_CAP: u64 = 64 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -258,13 +260,13 @@ fn content_features(scan: &mut Scan, kept: &[(String, Vec<u8>, bool)]) {
 }
 
 /// The non-zip inputs the loss table asks about: RTF and HTML, by a byte search over the file.
-fn scan_text(path: &Path) -> Scan {
+fn scan_text(path: &Path, dl: &Deadline) -> Result<Scan, Failure> {
     let mut bytes = Vec::new();
     let Ok(f) = File::open(path) else {
-        return Scan::default();
+        return Ok(Scan::default());
     };
     if f.take(PART_CAP + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > PART_CAP {
-        return Scan::default();
+        return Ok(Scan::default());
     }
     let head: Vec<u8> = bytes
         .iter()
@@ -298,8 +300,12 @@ fn scan_text(path: &Path) -> Scan {
             "merged",
             word("clmgf") + word("clmrg") + word("clvmgf") + word("clvmrg"),
         );
-        add(&mut s, "headers_footers", rtf_headers_with_text(&bytes));
-        s
+        add(
+            &mut s,
+            "headers_footers",
+            rtf_headers_with_text(&bytes, dl).ok_or_else(timed_out)?,
+        );
+        Ok(s)
     } else if head.starts_with("<!doctype html") || head.starts_with("<html") {
         let low = bytes.to_ascii_lowercase();
         add(&mut s, "tables", count(&low, b"<table"));
@@ -310,16 +316,16 @@ fn scan_text(path: &Path) -> Scan {
             "merged",
             span_gt1(&low, b"colspan=") + span_gt1(&low, b"rowspan="),
         );
-        s
+        Ok(s)
     } else if path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| ["md", "markdown"].iter().any(|m| e.eq_ignore_ascii_case(m)))
     {
         add(&mut s, "tables", md_pipe_tables(&bytes));
-        s
+        Ok(s)
     } else {
-        Scan::default()
+        Ok(Scan::default())
     }
 }
 
@@ -372,71 +378,95 @@ fn rtf_words(b: &[u8], word: &str) -> u32 {
     n
 }
 
-/// The header and footer groups (`{\header`, `{\headerl`, `{\footerf`, ...) that hold text. An empty first-page variant is not one.
-fn rtf_headers_with_text(b: &[u8]) -> u32 {
+/// The header and footer groups (`{\header`, `{\headerl`, `{ooterf`, ...) that hold text. An empty first-page variant is not one.
+/// One pass with a stack of open groups (B1: the old per-group rescan was quadratic). A text character counts for every open
+/// header/footer group that has no `{\*...}` destination between it and the character; each group is counted once, so the work
+/// is linear. `None` when the deadline passed.
+fn rtf_headers_with_text(b: &[u8], dl: &Deadline) -> Option<u32> {
     let mut n = 0;
-    for kind in [&b"{\\header"[..], b"{\\footer"] {
-        let mut i = 0;
-        while let Some(p) = b[i..].windows(kind.len()).position(|w| w == kind) {
-            let start = i + p;
-            i = start + kind.len();
-            if rtf_group_has_text(&b[start..]) {
-                n += 1;
-            }
-        }
-    }
-    n
-}
-
-/// Does the group that opens at `b[0]` contain visible characters (outside control words and `{\*...}` destinations)?
-fn rtf_group_has_text(b: &[u8]) -> bool {
-    let (mut depth, mut i, mut skip_to) = (0i32, 0, None::<i32>);
+    // stack depth of every open `{\*` group, and of every open header/footer group that has not shown text yet (both ascending)
+    let (mut depth, mut stars, mut pending) = (0usize, Vec::<usize>::new(), Vec::<usize>::new());
+    let mut i = 0;
     while i < b.len() {
+        if i & 0xFFFF == 0 && dl.hit() {
+            return None;
+        }
+        let mut text = false;
         match b[i] {
             b'{' => {
                 depth += 1;
-                if skip_to.is_none() && b[i..].starts_with(b"{\\*") {
-                    skip_to = Some(depth - 1);
+                if b[i..].starts_with(b"{\\*") {
+                    stars.push(depth);
+                }
+                if b[i..].starts_with(b"{\\header") || b[i..].starts_with(b"{\\footer") {
+                    pending.push(depth);
                 }
             }
             b'}' => {
-                depth -= 1;
-                if skip_to == Some(depth) {
-                    skip_to = None;
+                if stars.last() == Some(&depth) {
+                    stars.pop();
                 }
-                if depth == 0 {
-                    return false;
+                if pending.last() == Some(&depth) {
+                    pending.pop();
                 }
+                depth = depth.saturating_sub(1);
             }
             b'\\' => {
                 i += 1;
                 match b.get(i) {
-                    Some(b'\'') if skip_to.is_none() => return true,
+                    Some(b'\'') => text = true,
                     Some(c) if c.is_ascii_alphabetic() => {
                         let start = i;
                         while b.get(i).is_some_and(u8::is_ascii_alphabetic) {
                             i += 1;
                         }
-                        if skip_to.is_none()
-                            && &b[start..i] == b"u"
-                            && b.get(i).is_some_and(|d| d.is_ascii_digit() || *d == b'-')
-                        {
-                            return true;
-                        }
+                        text = &b[start..i] == b"u"
+                            && b.get(i).is_some_and(|d| d.is_ascii_digit() || *d == b'-');
                         while b.get(i).is_some_and(|d| d.is_ascii_digit() || *d == b'-') {
                             i += 1;
+                        }
+                        if text {
+                            count_text(&mut pending, &stars, &mut n);
                         }
                         continue;
                     }
                     _ => {}
                 }
             }
-            c if skip_to.is_none() && c.is_ascii_alphanumeric() => return true,
-            _ => {}
+            c => text = c.is_ascii_alphanumeric(),
+        }
+        if text {
+            count_text(&mut pending, &stars, &mut n);
         }
         i += 1;
     }
-    false
+    Some(n)
+}
+
+/// Text was seen: every pending group opened inside the innermost `{\*` group (or any, with none open) now has text.
+fn count_text(pending: &mut Vec<usize>, stars: &[usize], n: &mut u32) {
+    let floor = stars.last().copied().unwrap_or(0);
+    while pending.last().is_some_and(|d| *d > floor) {
+        pending.pop();
+        *n += 1;
+    }
+}
+
+/// A point in time after which a scan gives up (B3). `None` never fires.
+#[derive(Clone, Copy)]
+pub struct Deadline(pub Option<std::time::Instant>);
+
+impl Deadline {
+    pub fn hit(&self) -> bool {
+        self.0.is_some_and(|t| std::time::Instant::now() >= t)
+    }
+}
+
+fn timed_out() -> Failure {
+    Failure {
+        exit: Exit::Rejected,
+        msg: "the upload check ran out of time (the file is too complex to inspect)".into(),
+    }
 }
 
 /// A scan result bound to the content it was made from: the API scans an upload once at `POST` and hands the verdict to the job,
@@ -484,19 +514,19 @@ pub fn directory(path: &Path) -> Option<(Vec<Entry>, u64)> {
 /// Scan a file by content: anything that is not a zip package comes back as `inspected: false`.
 pub fn scan(path: &Path) -> Result<Scan, Failure> {
     let mut unlimited = u64::MAX;
-    scan_with(path, &mut unlimited)
+    scan_with(path, &mut unlimited, Deadline(None))
 }
 
 /// `scan` that charges every measured inflated byte to `budget` (the API gives one budget to a whole upload). A file that would
 /// overdraw it is rejected like a bomb, and so is every later file of the same upload.
-pub fn scan_with(path: &Path, budget: &mut u64) -> Result<Scan, Failure> {
+pub fn scan_with(path: &Path, budget: &mut u64, dl: Deadline) -> Result<Scan, Failure> {
     let reject = |m: String| fail(Exit::Rejected, m);
     let Ok(mut f) = File::open(path) else {
         return Ok(Scan::default());
     };
     let mut magic = [0u8; 4];
     if f.read_exact(&mut magic).is_err() || &magic != b"PK\x03\x04" {
-        return Ok(scan_text(path));
+        return scan_text(path, &dl);
     }
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let mut z = match zip::ZipArchive::new(f) {
@@ -536,6 +566,7 @@ pub fn scan_with(path: &Path, budget: &mut u64) -> Result<Scan, Failure> {
     let mut used = 0u64;
     let mut buf = vec![0u8; 64 * 1024];
     let mut kept: Vec<(String, Vec<u8>, bool)> = vec![];
+    let mut kept_bytes = 0u64;
     for (i, e) in entries.iter_mut().enumerate() {
         if e.name.ends_with('/') {
             continue;
@@ -557,6 +588,9 @@ pub fn scan_with(path: &Path, budget: &mut u64) -> Result<Scan, Failure> {
                     ));
                 }
             };
+            if dl.hit() {
+                return Err(timed_out());
+            }
             n += got;
             if n > e.size || used + n > MAX_TOTAL_BYTES {
                 return reject(format!(
@@ -571,10 +605,14 @@ pub fn scan_with(path: &Path, budget: &mut u64) -> Result<Scan, Failure> {
             }
             *budget -= got;
             if let Some((_, bytes, over)) = part.as_mut() {
-                if n <= PART_CAP {
+                // B2: bounded in all per file; past a cap the part counts as "has it"
+                if !*over && n <= PART_CAP && kept_bytes + got <= KEPT_CAP {
                     bytes.extend_from_slice(&buf[..got as usize]);
-                } else {
+                    kept_bytes += got;
+                } else if !*over {
                     *over = true;
+                    kept_bytes -= bytes.len() as u64;
+                    *bytes = Vec::new();
                 }
             }
         }
@@ -781,6 +819,45 @@ mod tests {
                 ("tables", 1)
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rtf_header_scan_is_linear_and_honours_the_deadline() {
+        // B1: 1 MB of `{\header` with no text and no closing brace took 80 s with the per-group rescan
+        let hostile = b"{\\header".repeat(125_000);
+        let t = std::time::Instant::now();
+        assert_eq!(rtf_headers_with_text(&hostile, &Deadline(None)), Some(0));
+        eprintln!("1 MB hostile RTF scanned in {:?}", t.elapsed());
+        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+        // nesting: text in an inner header counts for it and for the enclosing one, text in a `{\*` destination for neither
+        assert_eq!(
+            rtf_headers_with_text(b"{\\header a{\\footer b}}{\\header{\\*\\x z}}{\\header{\\*\\x{\\footer q}}}", &Deadline(None)),
+            Some(3)
+        );
+        // B3: a deadline in the past stops the scan
+        let past = Deadline(Some(std::time::Instant::now()));
+        assert_eq!(rtf_headers_with_text(&hostile, &past), None);
+    }
+
+    #[test]
+    fn kept_header_bytes_are_capped_per_file() {
+        // B2: 80 header parts of 1 MiB of text each would be 80 MiB kept; past KEPT_CAP they count as "has content"
+        let dir = std::env::temp_dir().join(format!("convert-scan-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("h.docx");
+        let mut w = zip::ZipWriter::new(File::create(&f).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("word/document.xml", o).unwrap();
+        w.write_all(b"<x/>").unwrap();
+        for i in 0..80 {
+            w.start_file(format!("word/header{i}.xml"), o).unwrap();
+            w.write_all(&vec![b' '; 1 << 20]).unwrap();
+        }
+        w.finish().unwrap();
+        let s = scan(&f).unwrap();
+        // 64 parts are kept and empty; the 16 past the cap count as having content
+        assert!((16..=17).contains(&s.count("headers_footers")), "{}", s.count("headers_footers"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
