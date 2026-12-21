@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 
 const PROV_SECRET: &str = "pppppppppppppppppppppppppppppppppppppppp";
@@ -492,6 +493,48 @@ async fn compare_runs_the_diff_tool_on_copies_and_cleans_up() {
         0,
         "the copies are removed, on success and on error"
     );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// P10 security review A5: a compare under the disk floor is refused 507 and writes no scratch copy; with every compare slot taken
+/// a further one is refused 503 once its wait is over.
+#[tokio::test]
+async fn compare_honours_the_disk_floor_and_the_slot_cap() {
+    let (ds, d) = build_with("cmp-cap", "diff_bin_dir = \"{d}/bin\"", 5);
+    install_fake(&d, "docs");
+    let r = ds.routes::<()>();
+    let (sid, tok) = session(&ds, &r, "k1", true).await;
+    ds.put_version(&sid, b"plain two", "provider", false, now())
+        .unwrap();
+    // every slot taken: the wait is `diff_timeout_s` (5 s), then 503
+    let held: Vec<_> = (0..docserver::sessions::MAX_COMPARES)
+        .map(|_| {
+            docserver::sessions::COMPARE_SLOTS
+                .acquire(Duration::from_secs(1))
+                .unwrap()
+        })
+        .collect();
+    let (s, j) = compare_of(&r, &sid, &tok, 2, 1).await;
+    assert_eq!(
+        (s, j["error"]["code"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("busy"))
+    );
+    drop(held);
+    let (s, j) = compare_of(&r, &sid, &tok, 2, 1).await;
+    assert_eq!(s, StatusCode::OK, "{j}");
+    // a floor no disk meets
+    let ds = Arc::new(open_at(
+        &d,
+        "diff_bin_dir = \"{d}/bin\"
+min_free_mb = 1048576",
+    ));
+    let r = ds.routes::<()>();
+    let (s, j) = compare_of(&r, &sid, &tok, 2, 1).await;
+    assert_eq!(
+        (s, j["error"]["code"].as_str()),
+        (StatusCode::INSUFFICIENT_STORAGE, Some("disk_low"))
+    );
+    assert_eq!(leftovers(&d, &sid), 0);
     let _ = std::fs::remove_dir_all(d);
 }
 

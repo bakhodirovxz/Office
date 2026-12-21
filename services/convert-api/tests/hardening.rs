@@ -552,6 +552,8 @@ fn limits() -> tls::ConnLimits {
         max_age: Duration::from_secs(60),
         max_requests: 100,
         head_timeout: Duration::from_secs(1),
+        body_grace: Duration::from_secs(2),
+        body_min_rate: 1 << 20,
     }
 }
 
@@ -663,6 +665,47 @@ async fn a_connection_is_closed_after_its_request_budget_so_keepalive_drip_ends(
             s.read(&mut buf).unwrap_or(0),
             0,
             "the server hung up after the last request"
+        );
+    })
+    .await
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P10 security review A4: a request body that trickles in is cut at the minimum-rate deadline, not held up to `max_age`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trickled_request_body_is_cut_at_the_body_deadline() {
+    let (port, _app, dir) = plain_server(tls::ConnLimits {
+        head_timeout: Duration::from_secs(30),
+        ..limits()
+    })
+    .await;
+    tokio::task::spawn_blocking(move || {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let t = Instant::now();
+        s.write_all(
+            b"POST /api/v1/jobs HTTP/1.1\r\nHost: 127.0.0.1:8787\r\nContent-Length: 1000\r\n\r\n",
+        )
+        .unwrap();
+        let mut buf = [0u8; 64];
+        let mut closed = false;
+        while t.elapsed() < Duration::from_secs(8) {
+            if s.write_all(b"x").is_err() {
+                closed = true;
+                break;
+            }
+            // an answer (4xx) or the close: either way the connection is not held open
+            if let Ok(n) = s.read(&mut buf) {
+                assert!(n <= buf.len());
+                closed = true;
+                break;
+            }
+        }
+        assert!(
+            closed && t.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            t.elapsed()
         );
     })
     .await
