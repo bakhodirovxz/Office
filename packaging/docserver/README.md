@@ -161,7 +161,17 @@ The live connection is a WebSocket at `/ds/session/{sid}/live` (plain `ws://` wh
 with a long-poll fallback on `/ds/session/{sid}/steps` for proxies that do not pass `Upgrade`; the browser chooses by itself. A TLS
 proxy must forward the upgrade, as it does for ONLYOFFICE's own socket:
 
-- nginx: `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade"; proxy_read_timeout 3600s;`
+- nginx, in the `location` that proxies to the document server (pass `Host` and `X-Forwarded-Proto` on, or the server sees the proxy rather than the public host and scheme):
+
+  ```nginx
+  proxy_pass http://docserver:8787;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection $connection_upgrade;  # map $http_upgrade $connection_upgrade { default upgrade; '' close; } in http{}
+  proxy_read_timeout 3600s;
+  ```
 - Traefik: nothing to add, it passes `Upgrade` by default.
 
 **Who writes the final file.** With the engine tool (`DOCSERVER_COEDIT_CLI`, present in the image) the file your callback receives is
