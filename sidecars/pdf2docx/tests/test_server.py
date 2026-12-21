@@ -185,6 +185,19 @@ class FakeWorker(unittest.TestCase):
         th.join()
         self.assertEqual(first[0][0], 504)
 
+    def test_stalled_upload_does_not_hold_the_slot(self):
+        # B6: Content-Length announced, body never sent
+        import socket
+        s = serve(worker=self.fake(SLEEPER), slots=1, idle_s=0.5, body_s=5)
+        self.addCleanup(s.shutdown)
+        k = socket.create_connection(("127.0.0.1", s.server_address[1]))
+        self.addCleanup(k.close)
+        k.sendall(b"POST /v1/pdf2docx HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n%PDF-")
+        time.sleep(0.2)
+        self.assertEqual(json.loads(call(s, "GET", "/healthz")[2])["busy"], 1)
+        time.sleep(1.5)
+        self.assertEqual(json.loads(call(s, "GET", "/healthz")[2])["busy"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1156,6 +1156,7 @@ fn stamp_with_tools(
         "pdf" => {
             let text = s.ascii_line();
             let steps = json!([
+                crate::plan::js_off(),
                 {"tool": "doc_open", "args": {"path": rel_in}},
                 {"tool": "doc_header_footer", "args": {"doc": 1, "footer_center": text, "font_size": 8, "color": "#CC0000"}},
                 {"tool": "doc_watermark", "args": {"doc": 1, "text": format!("XDFU {}", s.copy), "opacity": 0.2, "rotation": 45}},
@@ -1209,6 +1210,7 @@ fn png_strip(
         format!("mid/xdfu-strip-{width_px}.png"),
     );
     let steps = json!([
+        crate::plan::js_off(),
         {"tool": "doc_create", "args": {"from": "blank", "pages": 1, "width": width_pt, "height": 48}},
         {"tool": "page_add_text", "args": {"doc": 1, "page": 1, "text": line, "at": [4, 4], "width": width_pt - 8.0, "size": 9, "bold": true, "color": "#CC0000"}},
         {"tool": "doc_save", "args": {"doc": 1, "path": pdf, "full": true}},

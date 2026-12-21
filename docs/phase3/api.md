@@ -112,6 +112,7 @@ and `application/octet-stream` for markup, so a downloaded html file can never r
 | `mem_budget_mb` | 12288 | each conversion reserves its estimate first (sheets 20 MB per input MB, others 40, plus 256, capped at the tool cap) |
 | `queue_max`, `per_user_active` | 100, 3 | active jobs in total, and per `sub` |
 | `max_file_mb`, `max_xlsx_mb` | 50, 100 | per file (sheet kinds by extension get the larger one) |
+| `max_output_mb` | 2048 | the most one tool step may write; past it the step is stopped (exit 9) |
 | `max_batch_files`, `max_batch_mb` | 30, 300 | per request |
 | `store_max_mb` | 20480 | the store never grows beyond this: a new job is refused (503 `store_full`) when what the store holds plus one batch reservation (`max_batch_mb`) would pass it |
 | `user_store_mb` | 2048 | the most one `sub` keeps in the store at once (429 `user_store_full`), reservation included |
