@@ -128,7 +128,7 @@ pub const DOCS: List = List {
     prefixes: PREFIXES,
     reads: READS,
     exceptions: EXCEPTIONS,
-    denied_keys: &["detect", "includeTextBoxes"],
+    denied_keys: &["detect", "includeTextBoxes", "lockEdit"],
     object_keys: &["props", "chr", "para"],
     no_formulas: false,
 };

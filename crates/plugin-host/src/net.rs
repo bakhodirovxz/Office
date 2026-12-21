@@ -52,6 +52,11 @@ fn blocked_v4(a: Ipv4Addr) -> bool {
         || o[0] == 0 // 0.0.0.0/8 "this network"
         || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10 CGNAT
         || o[0] >= 240 // 240.0.0.0/4 reserved
+        || o[..3] == [192, 0, 0] // 192.0.0.0/24 IETF protocol assignments
+        || o[..3] == [192, 0, 2] // TEST-NET-1
+        || o[..3] == [198, 51, 100] // TEST-NET-2
+        || o[..3] == [203, 0, 113] // TEST-NET-3
+        || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15 benchmarking
 }
 
 fn blocked_v6(a: Ipv6Addr) -> bool {
@@ -70,6 +75,10 @@ fn blocked_v6(a: Ipv6Addr) -> bool {
         || (s[0] & 0xffc0) == 0xfec0 // fec0::/10 site-local (deprecated)
         || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0; 4] && embedded(12)) // NAT64
         || (s[0] == 0x2002 && embedded(2)) // 6to4
+        || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1) // 64:ff9b:1::/48 local-use NAT64
+        || (s[0] == 0x2001 && s[1] == 0) // 2001::/32 Teredo
+        || ((s[4] | 0x0200) == 0x0200 && s[5] == 0x5efe && embedded(12)) // ISATAP
+        || (s[..4] == [0; 4] && s[4] == 0xffff && s[5] == 0 && embedded(12)) // SIIT ::ffff:0:a.b.c.d
 }
 
 type Resolver = dyn Fn(&str, u16) -> std::io::Result<Vec<IpAddr>> + Send + Sync;
@@ -77,7 +86,7 @@ type Resolver = dyn Fn(&str, u16) -> std::io::Result<Vec<IpAddr>> + Send + Sync;
 /// The host side of `fetch` for one plugin: the origins it was granted.
 pub struct Net {
     origins: Vec<String>,
-    resolve: Box<Resolver>,
+    resolve: Arc<Resolver>,
 }
 
 impl Net {
@@ -94,7 +103,7 @@ impl Net {
     ) -> Net {
         Net {
             origins,
-            resolve: Box::new(resolve),
+            resolve: Arc::new(resolve),
         }
     }
 
@@ -114,7 +123,7 @@ impl Net {
             if first.as_deref() != Some(target.origin) {
                 return Err("a redirect to another origin was refused".into());
             }
-            let addr = self.pick(&target)?;
+            let addr = self.pick(&target, deadline)?;
             let (head, resp) = self.once(addr, &target, &method, headers, body, deadline)?;
             if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
                 && let Some(loc) = head.header("location")
@@ -132,8 +141,15 @@ impl Net {
     }
 
     /// Resolve and check: one blocked address among the answers refuses the name (a mixed answer is a rebinding attempt).
-    fn pick(&self, t: &Target) -> Result<SocketAddr, String> {
-        let ips = (self.resolve)(t.host, t.port)
+    fn pick(&self, t: &Target, deadline: Instant) -> Result<SocketAddr, String> {
+        // the system resolver has no timeout of its own: ask on a helper thread and stop waiting at the deadline
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (r, host, port) = (self.resolve.clone(), t.host.to_string(), t.port);
+        std::thread::spawn(move || drop(tx.send(r(&host, port))));
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ips = rx
+            .recv_timeout(left)
+            .map_err(|_| "the request timed out".to_string())?
             .map_err(|_| "the host name could not be resolved".to_string())?;
         if ips.is_empty() || ips.iter().any(|ip| blocked(*ip)) {
             return Err(format!(
@@ -195,7 +211,8 @@ impl Net {
         let mut raw = Vec::new();
         let mut buf = [0u8; 16 * 1024];
         while raw.len() < MAX_HEAD + MAX_BODY + 64 * 1024 {
-            left()?;
+            // one timeout per read would let a slow trickle run for n x TOTAL: each read gets only what is left
+            tls.sock.set_read_timeout(Some(left()?)).map_err(|e| e.to_string())?;
             match tls.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => raw.extend_from_slice(&buf[..n]),
@@ -413,6 +430,22 @@ mod tests {
             ("240.0.0.1", true),
             ("8.8.8.8", false),
             ("93.184.216.34", false),
+            ("192.0.0.9", true),
+            ("192.0.2.1", true),
+            ("198.51.100.7", true),
+            ("203.0.113.7", true),
+            ("198.18.0.1", true),
+            ("198.19.255.255", true),
+            ("198.17.255.255", false),
+            ("198.20.0.1", false),
+            ("192.0.1.1", false),
+            ("2001:0:4136:e378:8000:63bf:3fff:fdd2", true),
+            ("64:ff9b:1::1", true),
+            ("fe80::5efe:7f00:1", true),
+            ("2001:db8::200:5efe:a00:1", true),
+            ("2a00:1450::5efe:808:808", false),
+            ("::ffff:0:7f00:1", true),
+            ("::ffff:0:808:808", false),
             ("::", true),
             ("::1", true),
             ("ff02::1", true),
@@ -455,6 +488,19 @@ mod tests {
 
     fn get(n: &Net, url: &str) -> Result<Response, String> {
         n.fetch(url, "GET", &Default::default(), None)
+    }
+
+    #[test]
+    fn a_resolver_that_hangs_ends_at_the_total_deadline() {
+        let n = Net::with_resolver(vec!["https://api.example.org".into()], |_, _| {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(vec![])
+        });
+        let t = Target::parse("https://api.example.org/", &n.origins).unwrap();
+        let t0 = Instant::now();
+        let e = n.pick(&t, Instant::now() + Duration::from_millis(200)).unwrap_err();
+        assert_eq!(e, "the request timed out");
+        assert!(t0.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

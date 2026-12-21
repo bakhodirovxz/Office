@@ -262,7 +262,7 @@ impl Run {
                     return fail("the document changed since the text map was read (stale revision)");
                 }
                 let bytes = answer_blobs.get(*blob as usize).ok_or_else(|| CmdError::Failed("blob index out of range".into()))?;
-                let ap = Apply::decode(bytes).map_err(|e| CmdError::Failed(format!("plugin answer refused: {e}")))?;
+                let ap = Apply::decode_for(bytes, &map).map_err(|e| CmdError::Failed(format!("plugin answer refused: {e}")))?;
                 self.mutating(s);
                 let st = apply_map(s, scope, fr, &map, &ap)?;
                 s.touch();
