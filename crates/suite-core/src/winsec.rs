@@ -348,13 +348,32 @@ fn create_dir(path: &Path, sddl: &str) -> std::io::Result<()> {
 
 /// Renames the entry at `path` itself (a link, never its target) to `<to_dir>\<name>.untrusted-<guid>`, a name nobody can guess
 /// ahead. Same volume only. Returns the new path.
+/// `rename_once` with a short retry on a sharing violation: an antivirus or indexer scan of a folder that was just made holds it
+/// briefly without FILE_SHARE_DELETE (os error 32, seen under load). A user holding it for good still ends in the stated error.
 fn rename_aside(path: &Path, to_dir: &Path) -> Result<PathBuf, String> {
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        match rename_once(path, to_dir) {
+            Err((_, Some(SHARING_VIOLATION))) if tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            r => return r.map_err(|(e, _)| e),
+        }
+    }
+}
+
+fn rename_once(path: &Path, to_dir: &Path) -> Result<PathBuf, (String, Option<i32>)> {
     let name = format!(
         "{}.untrusted-{}",
         path.file_name().unwrap_or_default().to_string_lossy(),
-        guid()?
+        guid().map_err(|e| (e, None))?
     );
-    let fail = |e: std::io::Error| format!("cannot move {} aside: {e}", path.display());
+    let fail = |e: std::io::Error| {
+        let code = e.raw_os_error();
+        (format!("cannot move {} aside: {e}", path.display()), code)
+    };
     let h = open(path, DELETE | SYNCHRONIZE).map_err(fail)?;
     // the full target path: kernel32 refuses a name relative to a RootDirectory handle (ERROR_INVALID_PARAMETER, seen here). Its
     // folders are trusted (`ProgramData`, or the good machine folder), so resolving it by name follows nothing a user made.
