@@ -874,6 +874,10 @@ fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
         || sh.spill.range(range.start..=range.end).any(|(c, _)| range.contains(*c) && spilled_over(*c))
 }
 
+/// How many formula cells may wait on each other, one `compute` inside another. Each level costs
+/// 1-2 KB of stack (a 5000-cell reverse chain overflowed 1 MB past about 600); past it the cell is `#CIRC!`.
+const MAX_COMPUTE_DEPTH: usize = 400;
+
 impl PassHost<'_> {
     fn compute(&mut self, k: Key) -> Value {
         match self.slots.get(k) {
@@ -891,7 +895,7 @@ impl PassHost<'_> {
         let Some(expr) = self.wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.expr_arc()) else {
             return self.wb.sheet(k.0).map(|s| s.value(k.1)).unwrap_or_default();
         };
-        if self.in_progress.contains(&k) || self.depth > 2000 {
+        if self.in_progress.contains(&k) || self.depth > MAX_COMPUTE_DEPTH {
             self.cycle = true;
             if self.iterate {
                 return self.circular_read(k);
@@ -1688,6 +1692,26 @@ pub(crate) mod tests {
                 assert_eq!(deps_of_range(runs, sheet, range), deps_of_range(plain, sheet, range), "dependents of {sheet}:{}", range.a1());
             }
         }
+    }
+
+    /// A reverse chain (A1 reads A2, A2 reads A3, ...) with no cached values recurses once per cell.
+    /// On a 1 MB stack (the Windows main thread) it must end with an error value, not abort.
+    #[test]
+    fn deep_reverse_chain_does_not_overflow_the_stack() {
+        const N: u32 = 5000;
+        let h = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let mut wb = Workbook::new();
+                let sh = wb.sheet_mut(0).unwrap();
+                for r in 0..N {
+                    sh.cells.set(CellRef::new(r, 0), Cell::formula(Formula::new(&format!("A{}+1", r + 2))));
+                }
+                sh.cells.set(CellRef::new(N, 0), Cell::value(Value::Number(1.0)));
+                Calc::new().recalc_all(&mut wb);
+            })
+            .unwrap();
+        h.join().expect("recalc must not overflow the stack");
     }
 
     #[test]
