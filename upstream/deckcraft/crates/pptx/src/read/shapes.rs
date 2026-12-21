@@ -753,8 +753,20 @@ fn table(imp: &mut Imp, part: &Part, tbl: &El) -> Table {
         let n = t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         t.cols = vec![72.0; n];
     }
+    cap_table_cells(&mut t);
     t.normalize();
     t
+}
+
+/// Most cells (rows x padded width) one imported table may have: `normalize` pads every row to the
+/// grid width and a cell costs about 4 KB, so 1000 columns and 1000 empty rows became 7.7 GB.
+const MAX_TABLE_CELLS: usize = 10_000;
+
+/// Drops the rows past [`MAX_TABLE_CELLS`] for the table's width (and columns past that many).
+fn cap_table_cells(t: &mut Table) {
+    t.cols.truncate(MAX_TABLE_CELLS);
+    let width = t.cols.len().max(t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)).max(1);
+    t.rows.truncate((MAX_TABLE_CELLS / width).max(1));
 }
 
 fn cell(imp: &mut Imp, part: &Part, tc: &El) -> Cell {
@@ -791,4 +803,17 @@ fn cell(imp: &mut Imp, part: &Part, tc: &El) -> Cell {
         c.fill = dml::fill_of(imp, part, pr);
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_of_empty_rows_is_capped() {
+        let mut t = Table { cols: vec![72.0; 1000], rows: (0..1000).map(|_| Row { height: 0.0, cells: vec![] }).collect(), ..Default::default() };
+        cap_table_cells(&mut t);
+        assert!(t.rows.len() * t.cols.len() <= MAX_TABLE_CELLS);
+        assert!(!t.rows.is_empty());
+    }
 }
