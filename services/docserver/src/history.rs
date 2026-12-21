@@ -35,6 +35,10 @@ pub enum HistErr {
     /// the backend is not configured (the provider stub)
     Unavailable,
     Io(String),
+    /// 503: every compare slot stayed busy
+    Busy,
+    /// the disk floor (507)
+    Sess(SessErr),
 }
 
 impl From<std::io::Error> for HistErr {
@@ -141,6 +145,12 @@ impl From<HistErr> for ApiError {
                 "version history is not available for this document",
             ),
             HistErr::Io(m) => ApiError::internal(m),
+            HistErr::Busy => ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "busy",
+                "the server is comparing other versions now; try again later",
+            ),
+            HistErr::Sess(e) => ApiError::from(e),
         }
     }
 }
@@ -449,10 +459,16 @@ async fn compare(
             )
         })?;
     let out = blk(move || {
+        // at most `MAX_COMPARES` diff processes at once, and the disk floor for the two plaintext copies (P10 security review A5)
+        let _slot = crate::sessions::COMPARE_SLOTS
+            .acquire(std::time::Duration::from_secs(ds.diff_timeout_s))
+            .ok_or(HistErr::Busy)?;
         // `read` opens the sealed objects: the plaintext copies live in the session folder only, and go when this scope ends
         let backend = ds.version_backend();
         let id = doc_id(&rec);
         let (ba, bb) = (backend.read(&id, a)?, backend.read(&id, b)?);
+        ds.room(&rec, ba.len() + bb.len(), false)
+            .map_err(HistErr::Sess)?;
         let base = ds.session_dir(&rec.sid).ok_or(HistErr::NotFound)?;
         let ext: String = rec
             .file_type
