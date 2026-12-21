@@ -63,6 +63,11 @@ fn harness_full(name: &str, local_key: Option<&str>, plugin_shell: bool) -> H {
         b"fake-brotli",
     )
     .unwrap();
+    std::fs::write(
+        docs.join("docs-web-0123456789abcdef_bg.wasm.gz"),
+        b"fake-gzip",
+    )
+    .unwrap();
     if plugin_shell {
         std::fs::create_dir_all(dir.join("shell/plugins")).unwrap();
         for f in ["index.html", "shell.js"] {
@@ -227,6 +232,22 @@ async fn editor_routes_get_their_own_csp() {
     assert_eq!(hv(&hd, "content-type"), "application/wasm");
     assert_eq!(hv(&hd, "content-encoding"), "br");
     assert_eq!(body, b"fake-brotli");
+    assert_eq!(hv(&hd, "vary"), "Accept-Encoding");
+    // a client without brotli (plain http, F4) gets the .gz; brotli wins when both are offered
+    let (_, hd, body) = get(
+        &h,
+        "/docs/docs-web-0123456789abcdef_bg.wasm",
+        &[("accept-encoding", "gzip")],
+    )
+    .await;
+    assert_eq!((hv(&hd, "content-encoding"), &body[..]), ("gzip", &b"fake-gzip"[..]));
+    let (_, hd, _) = get(
+        &h,
+        "/docs/docs-web-0123456789abcdef_bg.wasm",
+        &[("accept-encoding", "gzip, br")],
+    )
+    .await;
+    assert_eq!(hv(&hd, "content-encoding"), "br");
     assert_eq!(
         hv(&hd, "cache-control"),
         "public, max-age=31536000, immutable"

@@ -37,12 +37,20 @@ cp "$T/linux/release/hoshiya-serve" "$T/linux/release/fake-hrm" "$CTX/"
 rm -rf "$CTX/dist" && mkdir -p "$CTX/dist" && cp -r "$DOCS_DIST" "$CTX/dist/docs-web" && cp -r "$SHELL_DIST" "$CTX/dist/shell"
 # docs-web-coedit: the co-edit build of Docs (PLAN phase 9, P9-O13), loaded by the wrapper only for a co-editing room
 for x in docs-web-coedit sheets-web slides-web pdf-web; do [ -f "$DIST_ROOT/$x/index.html" ] && cp -r "$DIST_ROOT/$x" "$CTX/dist/$x" || echo "build.sh: no $x in $DIST_ROOT (not in the image)"; done
+# a .gz beside every .br for clients that send no `br` (browsers offer br only on secure origins: a plain-http page gets the raw
+# 46 MB wasm otherwise, PLAN phase 10 F4); suite-serve picks by Accept-Encoding. Written here, not in the dist: the MSI serves loopback only.
+command -v brotli >/dev/null || { echo "build.sh: brotli CLI not found" >&2; exit 2; }
+while IFS= read -r f; do
+  [ -e "$f.br" ] || brotli -q 11 --lgwin=24 -f -c "$f" > "$f.br"   # a dist that missed scripts/shell-dist.sh
+  gzip -9 -n -c "$f" > "$f.gz"
+done < <(find "$CTX/dist" -type f \( -name '*.js' -o -name '*.wasm' -o -name '*.html' -o -name '*.css' -o -name '*.json' -o -name '*.ttf' \))
 cp "$HERE/entrypoint.sh" "$CTX/entrypoint.sh"
 cp "$REPO/brand/brand.toml" "$CTX/brand.toml"
+. "$HERE/../images/stage-legal.sh"; stage_legal "$REPO" "$CTX/licenses"
 cp "$REPO/domains/docs/crates/docs-translit/tests/fixtures/word/01-split-runs.docx" "$CTX/sample.docx"
 cp "$REPO/domains/sheets/tests/translit-fixtures/xlsx/01-styles.xlsx" "$CTX/sample.xlsx"
 cp "$REPO/domains/slides/tests/translit-fixtures/pptx/01-shapes-notes.pptx" "$CTX/sample.pptx"
-docker build -t hoshiya-docserver:${TAG:-rehearsal} -f "$HERE/Dockerfile" "$CTX"
+docker build --build-arg VERSION="$(brand_version "$REPO")" --build-arg REVISION="$(git -C "$REPO" rev-parse HEAD)" -t hoshiya-docserver:${TAG:-rehearsal} -f "$HERE/Dockerfile" "$CTX"
 # SKIP_FAKEHRM=1: the docserver image only (the fake-HRM tag is shared by the HRM-profile rehearsals)
 [ "${SKIP_FAKEHRM:-0}" = 1 ] || docker build -t hoshiya-fakehrm:rehearsal -f "$HERE/Dockerfile.fake-hrm" "$CTX"
 docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E '^hoshiya-(docserver|fakehrm)'

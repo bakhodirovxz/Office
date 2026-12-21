@@ -175,7 +175,7 @@ struct Editor {
     cross_site: bool,
 }
 
-/// An editor route: the dist, precompressed `.br` files when present, its own CSP, and the cache rule: `index.html` is revalidated,
+/// An editor route: the dist, precompressed `.br` and `.gz` files when present (gzip is for clients that do not send `br`: plain http, F4), its own CSP, and the cache rule: `index.html` is revalidated,
 /// every other file of a trunk dist has a content hash in its name and never changes.
 fn editor(route: &str, dir: &Path, ds: Option<&Docserver>) -> Option<Router<Arc<App>>> {
     let html = std::fs::read_to_string(dir.join("index.html")).ok()?;
@@ -191,8 +191,9 @@ fn editor(route: &str, dir: &Path, ds: Option<&Docserver>) -> Option<Router<Arc<
     });
     Some(
         Router::new()
-            .nest_service(&format!("/{route}"), ServeDir::new(dir).precompressed_br())
-            .layer(middleware::from_fn_with_state(ed, editor_headers)),
+            .nest_service(&format!("/{route}"), ServeDir::new(dir).precompressed_br().precompressed_gzip())
+            .layer(middleware::from_fn_with_state(ed, editor_headers))
+            .layer(middleware::from_fn(vary_encoding)),
     )
 }
 
@@ -238,6 +239,14 @@ async fn editor_headers(State(ed): State<Arc<Editor>>, req: Request, next: Next)
         res.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
     }
+    res
+}
+
+/// The answer depends on the client's `Accept-Encoding` (a `.br` or `.gz` file next to the original): a cache between must know.
+async fn vary_encoding(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     res
 }
 
@@ -416,9 +425,16 @@ pub fn router_plugins(
     let shell = Router::new()
         .route_service(
             "/",
-            ServeFile::new(layout.shell.join("index.html")).precompressed_br(),
+            ServeFile::new(layout.shell.join("index.html"))
+                .precompressed_br()
+                .precompressed_gzip(),
         )
-        .nest_service("/shell", ServeDir::new(&layout.shell).precompressed_br())
+        .nest_service(
+            "/shell",
+            ServeDir::new(&layout.shell)
+                .precompressed_br()
+                .precompressed_gzip(),
+        )
         .route(
             "/shell-config.json",
             get({
@@ -449,6 +465,7 @@ pub fn router_plugins(
             get(|| async { convert_api::routes::converter_page() }),
         )
         .layer(middleware::from_fn(no_cache))
+        .layer(middleware::from_fn(vary_encoding))
         .layer(middleware::from_fn(worker_csp));
     if let Some(d) = &ds {
         extra = extra.merge(d.routes());

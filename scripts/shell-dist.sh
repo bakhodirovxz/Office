@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Assemble what suite-serve serves (PLAN phase 4, 3.1): copy web/shell and the Noto Sans Uz subset to $OFFICE_TARGET/dist/shell, then
-# write a .br next to every shell file and every file of the four trunk dists. Same settings as the size budgets
+# write a .br next to every shell file and every file of the four trunk dists (and the co-edit Docs dist, served by the document server). Same settings as the size budgets
 # (brotli -q 11 --lgwin=24). A .br that is newer than its source is kept, so a rerun after one rebuilt editor is cheap.
 #   scripts/shell-dist.sh [--check]     --check only verifies that every .br exists and is not older than its source
 set -euo pipefail
@@ -31,5 +31,5 @@ while IFS= read -r f; do
   elif [ ! -e "$f.br" ] || [ "$f" -nt "$f.br" ]; then
     brotli -q 11 --lgwin=24 -f -c "$f" > "$f.br"
   fi
-done < <(find "$SHELL_OUT" "$DIST"/{docs,sheets,slides,pdf}-web -type f \( -name '*.js' -o -name '*.wasm' -o -name '*.html' -o -name '*.css' -o -name '*.json' -o -name '*.ttf' \) 2>/dev/null)
+done < <(find "$SHELL_OUT" "$DIST"/{docs,sheets,slides,pdf}-web "$DIST"/docs-web-coedit -type f \( -name '*.js' -o -name '*.wasm' -o -name '*.html' -o -name '*.css' -o -name '*.json' -o -name '*.ttf' \) 2>/dev/null)
 exit $bad

@@ -46,7 +46,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<String, String> {
 
 /// The release version must be MAJOR.MINOR.PATCH (the MSI compares three numeric fields) and every place that carries it must
 /// match brand.toml: the generated MSI source, the APK build (reads brand.toml, must still pass versionName and versionCode) and
-/// any literal image version label (the docserver image has none yet; WP2 adds it).
+/// any literal image version label (the docserver and converter Dockerfiles take it from a build argument).
 fn version_problems(root: &Path, version: &str) -> Vec<String> {
     let rd = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_default();
     let brand = rd("brand/brand.toml");
@@ -71,6 +71,8 @@ fn version_problems(root: &Path, version: &str) -> Vec<String> {
     for f in [
         "packaging/docserver/Dockerfile",
         "packaging/docserver/build.sh",
+        "packaging/converter/Dockerfile",
+        "packaging/converter/build.sh",
     ] {
         files.push((f, rd(f)));
     }
