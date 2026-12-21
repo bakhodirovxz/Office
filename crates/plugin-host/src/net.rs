@@ -212,7 +212,9 @@ impl Net {
         let mut buf = [0u8; 16 * 1024];
         while raw.len() < MAX_HEAD + MAX_BODY + 64 * 1024 {
             // one timeout per read would let a slow trickle run for n x TOTAL: each read gets only what is left
-            tls.sock.set_read_timeout(Some(left()?)).map_err(|e| e.to_string())?;
+            tls.sock
+                .set_read_timeout(Some(left()?))
+                .map_err(|e| e.to_string())?;
             match tls.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => raw.extend_from_slice(&buf[..n]),
@@ -498,7 +500,9 @@ mod tests {
         });
         let t = Target::parse("https://api.example.org/", &n.origins).unwrap();
         let t0 = Instant::now();
-        let e = n.pick(&t, Instant::now() + Duration::from_millis(200)).unwrap_err();
+        let e = n
+            .pick(&t, Instant::now() + Duration::from_millis(200))
+            .unwrap_err();
         assert_eq!(e, "the request timed out");
         assert!(t0.elapsed() < Duration::from_secs(5));
     }
