@@ -14,6 +14,8 @@ pub fn folder_is_admin_only(path: &std::path::Path) -> Result<(), String> {
 
 /// SYSTEM, Administrators.
 const OWNERS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
+/// NT SERVICE\TrustedInstaller, the one service that may also write (same rule as suite-core `winsec`).
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 /// Write, append, EA, attributes, delete-child, delete, write-DAC, write-owner, generic write and generic all.
 const WRITE: u32 =
     0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x4000_0000 | 0x1000_0000;
@@ -30,7 +32,7 @@ pub fn verdict(owner: &str, dacl: Option<&[Ace]>) -> Result<(), String> {
         return Err("it has no access list (everybody may write)".into());
     };
     match aces.iter().find(|a| {
-        a.mask & WRITE != 0 && !OWNERS.contains(&a.sid.as_str()) && !a.sid.starts_with("S-1-5-80-")
+        a.mask & WRITE != 0 && !OWNERS.contains(&a.sid.as_str()) && a.sid != TRUSTED_INSTALLER
     }) {
         Some(a) => Err(format!("{} may write to it", a.sid)),
         None => Ok(()),
@@ -63,7 +65,20 @@ mod tests {
             "a user owns it"
         );
         assert!(verdict("S-1-5-32-544", None).is_err(), "NULL DACL");
-        for sid in ["S-1-5-32-545", "S-1-5-11", "S-1-1-0", "S-1-5-21-1-2-3-1001"] {
+        let mut ti = good.to_vec();
+        ti.push(ace(TRUSTED_INSTALLER, 0x1f01ff));
+        assert!(
+            verdict("S-1-5-32-544", Some(&ti)).is_ok(),
+            "TrustedInstaller may write"
+        );
+        // any other service SID may not
+        for sid in [
+            "S-1-5-32-545",
+            "S-1-5-11",
+            "S-1-1-0",
+            "S-1-5-21-1-2-3-1001",
+            "S-1-5-80-1-2-3-4-5",
+        ] {
             for mask in [0x2, 0x4, 0x40, 0x1000_0000, 0x4000_0000, 0x1f01ff] {
                 let mut v = good.to_vec();
                 v.push(ace(sid, mask));

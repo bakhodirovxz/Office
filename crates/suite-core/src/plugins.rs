@@ -512,46 +512,63 @@ pub fn machine_dir() -> Option<PathBuf> {
     base.map(|b| b.join(crate::PRODUCT))
 }
 
-/// The machine plugin folder and whether the policy is closed. On Windows `ProgramData` lets standard users create folders, so the
-/// product folder and its `plugins` folder count only when Administrators or SYSTEM own them and no one else may write (the MSI
-/// sets that). A folder that exists but fails the check is ignored, the policy is the closed one, and the reason is said once on
-/// stderr. A folder that does not exist: local mode, the default policy. Debug builds with `SUITE_MACHINE_DIR` skip the check.
-fn trusted_machine() -> (Option<PathBuf>, bool) {
+/// The machine plugin folder, or why it is ignored. On Windows `ProgramData` lets standard users create folders, so the product
+/// folder, its `plugins` folder with everything below it and `policy.toml` count only when Administrators or SYSTEM own them, no one
+/// else may write and none is a link (the MSI makes them so). A folder that exists but fails the check is ignored, the policy is the
+/// closed one, and the reason is said once on stderr and as a row of the Plugins page. A folder that does not exist: local mode, the
+/// default policy. Debug builds with `SUITE_MACHINE_DIR` skip the check.
+fn trusted_machine() -> (Option<PathBuf>, Option<String>) {
     let Some(dir) = machine_dir() else {
-        return (None, false);
+        return (None, None);
     };
     if cfg!(debug_assertions) && std::env::var_os("SUITE_MACHINE_DIR").is_some() {
-        return (Some(dir.join("plugins")), false);
+        return (Some(dir.join("plugins")), None);
     }
-    trust(dir)
+    #[cfg(windows)]
+    return trust(dir, &crate::winsec::folder_is_admin_only);
+    #[cfg(not(windows))]
+    (Some(dir.join("plugins")), None)
 }
 
-fn trust(dir: PathBuf) -> (Option<PathBuf>, bool) {
+/// `ok` decides on one entry (owner, writers, link); one bad entry closes the whole machine folder (fail closed: the MSI moves bad
+/// entries aside, so a closed folder means someone changed it after the install).
+#[cfg(windows)]
+fn trust(
+    dir: PathBuf,
+    ok: &dyn Fn(&Path) -> Result<(), String>,
+) -> (Option<PathBuf>, Option<String>) {
     let plugins = dir.join("plugins");
-    #[cfg(windows)]
-    {
-        // the two top folders, `policy.toml` and every package below `plugins` (folders and files): admin-owned, no other writer, no
-        // reparse point anywhere. One bad entry closes the whole machine folder (fail closed; the MSI makes a clean one).
-        let bad = [&dir, &plugins, &dir.join(POLICY)]
-            .into_iter()
-            .filter(|d| d.symlink_metadata().is_ok())
-            .find_map(|d| {
-                let tree = d == &plugins;
-                (if tree {
-                    crate::winsec::tree_is_admin_only(d)
-                } else {
-                    crate::winsec::folder_is_admin_only(d)
-                })
-                .err()
-                .map(|e| (d.clone(), e))
-            });
-        if let Some((d, e)) = bad {
-            static SAID: std::sync::Once = std::sync::Once::new();
-            SAID.call_once(|| eprintln!("plugins: machine folder {} ignored: {e}", d.display()));
-            return (None, true);
-        }
+    let bad = [&dir, &plugins, &dir.join(POLICY)]
+        .into_iter()
+        .filter(|d| d.symlink_metadata().is_ok())
+        .find_map(|d| {
+            let r = if d == &plugins {
+                crate::winsec::walk(d, ok)
+            } else {
+                ok(d).map_err(|e| format!("{}: {e}", d.display()))
+            };
+            r.err()
+        });
+    if let Some(e) = bad {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| eprintln!("plugins: machine folder ignored: {e}"));
+        return (None, Some(e));
     }
-    (Some(plugins), false)
+    (Some(plugins), None)
+}
+
+/// The MSI custom action (services/machine-ca): makes `ProgramData\<product>` and its `plugins` folder Administrators' folders,
+/// moving aside what a user planted (see `winsec::prepare`). Runs as SYSTEM; `log` gets each change.
+#[cfg(windows)]
+pub fn prepare_machine_folder(log: &mut dyn FnMut(String)) -> Result<(), String> {
+    crate::winsec::enable_backup_restore();
+    let base = crate::winsec::program_data().ok_or("cannot find the ProgramData folder")?;
+    crate::winsec::prepare(
+        &base.join(crate::PRODUCT),
+        POLICY,
+        &crate::winsec::MACHINE,
+        log,
+    )
 }
 
 // ---- what is enabled ----
@@ -689,8 +706,8 @@ pub struct Store {
     pub user: PathBuf,
     pub machine: Option<PathBuf>,
     pub settings_dir: PathBuf,
-    /// the machine folder exists but cannot be trusted: the closed policy applies (see `trusted_machine`)
-    closed: bool,
+    /// why the machine folder, which exists, cannot be trusted: the closed policy applies (see `trusted_machine`)
+    closed: Option<String>,
 }
 
 impl Store {
@@ -711,11 +728,11 @@ impl Store {
             user,
             machine,
             settings_dir,
-            closed: false,
+            closed: None,
         }
     }
     pub fn policy(&self) -> Policy {
-        if self.closed {
+        if self.closed.is_some() {
             return Policy::closed();
         }
         load_policy(self.machine.as_deref().and_then(Path::parent))
@@ -739,7 +756,20 @@ impl Store {
     }
     pub fn list(&self) -> Vec<Item> {
         let (st, pol) = (self.state(), self.policy());
-        let mut out: Vec<Item> = vec![];
+        // a machine folder that is ignored is a row too, so IT sees why plugins are locked
+        let mut out: Vec<Item> = self
+            .closed
+            .iter()
+            .map(|e| Item {
+                name: "machine folder".into(),
+                package: None,
+                machine: true,
+                enabled: false,
+                problem: Some(format!("ignored, plugin settings locked: {e}")),
+                grant: vec![],
+                verified: false,
+            })
+            .collect();
         for r in self.roots() {
             for (dir, p) in scan(&r.dir) {
                 let name = dir
@@ -1388,15 +1418,59 @@ user_install = false
     fn a_machine_folder_made_by_a_user_is_not_trusted_and_closes_the_policy() {
         let d = std::env::temp_dir().join(format!("core-trust-{}", std::process::id()));
         std::fs::create_dir_all(d.join("plugins")).unwrap();
-        let (m, closed) = trust(d.clone());
+        let (m, closed) = trust(d.clone(), &crate::winsec::folder_is_admin_only);
         std::fs::remove_dir_all(&d).unwrap();
-        assert!(m.is_none() && closed);
+        assert!(m.is_none() && closed.is_some());
         let s = Store {
             closed,
             ..Store::new("u".into(), m, "s".into())
         };
         assert_eq!(s.policy(), Policy::closed());
         assert!(s.roots().is_empty(), "no machine folder, user installs off");
+        // the reason is a row of the Plugins page
+        let rows = s.list();
+        assert!(
+            rows.len() == 1
+                && rows[0].machine
+                && rows[0].problem.as_ref().unwrap().contains("locked"),
+            "{rows:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_bad_entry_deep_below_a_good_machine_folder_closes_it() {
+        // real admin ownership cannot be made unelevated: the per-entry check is injected, the walk and the decision are real
+        let d = std::env::temp_dir().join(format!("core-trust-deep-{}", std::process::id()));
+        let deep = d.join("plugins").join("org").join("pkg");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("plugin.toml"), "x").unwrap();
+        std::fs::write(d.join(POLICY), "").unwrap();
+        let ok = |p: &Path| match p.file_name().is_some_and(|n| n == "planted") {
+            true => Err("S-1-1-0 may write to it".to_string()),
+            false => Ok(()),
+        };
+        let good = trust(d.clone(), &ok);
+        std::fs::write(deep.join("planted"), "x").unwrap();
+        let bad = trust(d.clone(), &ok);
+        // too deep is refused too
+        let mut far = d.join("plugins");
+        for i in 0..=crate::winsec::MAX_DEPTH {
+            far = far.join(i.to_string());
+        }
+        std::fs::remove_file(deep.join("planted")).unwrap();
+        std::fs::create_dir_all(&far).unwrap();
+        let too_deep = trust(d.clone(), &ok);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(good, (Some(d.join("plugins")), None));
+        assert!(
+            bad.0.is_none() && bad.1.as_ref().unwrap().contains("planted"),
+            "{bad:?}"
+        );
+        assert!(
+            too_deep.0.is_none() && too_deep.1.as_ref().unwrap().contains("too deep"),
+            "{too_deep:?}"
+        );
     }
 
     #[cfg(windows)]
