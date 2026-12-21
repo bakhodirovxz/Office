@@ -544,12 +544,18 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
     super::resolve_mc(&mut d.root, 0);
     let dpart = Part::new(imp.pkg, &drawing_rel, &d);
     let tree = d.root.child("spTree")?;
+    // A drawing that holds a frame pointing back at itself (or at one that does) is refused.
+    if !imp.smartart.enter(&drawing_rel) {
+        return None;
+    }
     let mut sub = IdCtx { fresh: true, ..Default::default() };
     let children = sp_tree(imp, &dpart, &mut sub, tree, depth + 1);
     if children.is_empty() {
+        imp.smartart.leave();
         return None;
     }
     let children = smartart_text_rects(imp, &mut sub, tree, children, depth + 1);
+    imp.smartart.leave();
     let mut g = frame.clone();
     let x = frame.xfrm.unwrap_or_default();
     g.kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
@@ -815,5 +821,20 @@ mod tests {
         cap_table_cells(&mut t);
         assert!(t.rows.len() * t.cols.len() <= MAX_TABLE_CELLS);
         assert!(!t.rows.is_empty());
+    }
+
+    #[test]
+    fn smartart_guard_refuses_cycles_and_floods() {
+        let mut g = crate::read::SmartArtGuard::default();
+        assert!(g.enter("a"));
+        assert!(g.enter("b"));
+        assert!(!g.enter("a"), "a drawing already being read");
+        g.leave();
+        g.leave();
+        for i in 0..crate::read::SmartArtGuard::MAX_VISITS - 2 {
+            assert!(g.enter(&format!("p{i}")));
+            g.leave();
+        }
+        assert!(!g.enter("fresh"), "visit budget spent");
     }
 }
