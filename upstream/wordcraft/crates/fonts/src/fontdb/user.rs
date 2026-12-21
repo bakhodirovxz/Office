@@ -149,7 +149,10 @@ pub fn decode_font_file(bytes: &[u8]) -> Result<Vec<u8>, UserFontError> {
     }
     let decoded = match sniff(bytes).ok_or(UserFontError::NotAFont)? {
         FontFormat::TrueType | FontFormat::OpenType | FontFormat::Collection => return Ok(bytes.to_vec()),
-        FontFormat::Woff => unwrap_web_font(|| wuff::decompress_woff1(bytes))?,
+        FontFormat::Woff => {
+            woff1_declared_size_ok(bytes)?;
+            unwrap_web_font(|| wuff::decompress_woff1(bytes))?
+        }
         FontFormat::Woff2 => unwrap_web_font(|| wuff::decompress_woff2(bytes))?,
     };
     if decoded.len() > MAX_DECODED_BYTES {
@@ -159,6 +162,28 @@ pub fn decode_font_file(bytes: &[u8]) -> Result<Vec<u8>, UserFontError> {
         Some(FontFormat::TrueType | FontFormat::OpenType | FontFormat::Collection) => Ok(decoded),
         _ => Err(UserFontError::BadWebFont("it doesn't hold a TrueType or OpenType font".into())),
     }
+}
+
+/// A WOFF1 header declares the unpacked size (`totalSfntSize`) and each table's (`origLength`); wuff
+/// allocates `origLength` per table before it checks anything, so a few KB can ask for GBs. Refuse
+/// a file whose declared sizes pass [`MAX_DECODED_BYTES`] before the decoder runs.
+fn woff1_declared_size_ok(b: &[u8]) -> Result<(), UserFontError> {
+    let be32 = |at: usize| b.get(at..at + 4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]]) as u64);
+    let too_large = |n: u64| UserFontError::TooLarge { bytes: n.min(usize::MAX as u64) as usize };
+    let bad = || UserFontError::BadWebFont("damaged file".into());
+    let total = be32(16).ok_or_else(bad)?;
+    if total > MAX_DECODED_BYTES as u64 {
+        return Err(too_large(total));
+    }
+    let tables = b.get(12..14).map(|x| u16::from_be_bytes([x[0], x[1]])).ok_or_else(bad)? as usize;
+    let mut sum = 0u64;
+    for i in 0..tables {
+        sum += be32(44 + i * 20 + 12).ok_or_else(bad)?;
+        if sum > MAX_DECODED_BYTES as u64 {
+            return Err(too_large(sum));
+        }
+    }
+    Ok(())
 }
 
 /// Run a WOFF/WOFF2 decoder. The decoder checks its input, but it is third-party code reading
@@ -602,6 +627,28 @@ pub(crate) mod tests {
         assert!(g != 0);
         assert_eq!(face.advance(g), src.advance(src.glyph_for('W')));
         assert_eq!(db.user_fonts().len(), 1);
+    }
+
+    #[test]
+    fn a_woff1_declaring_a_huge_table_is_refused_before_decoding() {
+        // Header (44 bytes) plus one table entry whose origLength is 0xF0000000; no table data at all.
+        let mut w = Vec::new();
+        w.extend_from_slice(b"wOFF");
+        w.extend_from_slice(&[0, 1, 0, 0]);
+        w.extend_from_slice(&64u32.to_be_bytes());
+        w.extend_from_slice(&1u16.to_be_bytes());
+        w.extend_from_slice(&[0, 0]);
+        w.extend_from_slice(&1000u32.to_be_bytes());
+        w.resize(44, 0);
+        w.extend_from_slice(b"glyf");
+        w.extend_from_slice(&64u32.to_be_bytes());
+        w.extend_from_slice(&8u32.to_be_bytes());
+        w.extend_from_slice(&0xF000_0000u32.to_be_bytes());
+        w.extend_from_slice(&0u32.to_be_bytes());
+        assert!(matches!(super::decode_font_file(&w), Err(UserFontError::TooLarge { .. })));
+        // The same with an honest header total but a lying table.
+        w[16..20].copy_from_slice(&1000u32.to_be_bytes());
+        assert!(matches!(super::decode_font_file(&w), Err(UserFontError::TooLarge { .. })));
     }
 
     #[test]
