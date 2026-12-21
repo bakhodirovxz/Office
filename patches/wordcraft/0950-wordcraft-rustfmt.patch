@@ -8,6 +8,7 @@ Last patch of the queue: regenerate it on every sync and after a new patch leave
 ---
 
 diff --git a/apps/wordcraft-web/src/web/host.rs b/apps/wordcraft-web/src/web/host.rs
+index a20f1b0..2907b6d 100644
 --- a/apps/wordcraft-web/src/web/host.rs
 +++ b/apps/wordcraft-web/src/web/host.rs
 @@ -128,8 +128,10 @@ impl Bridge {
@@ -23,8 +24,24 @@ diff --git a/apps/wordcraft-web/src/web/host.rs b/apps/wordcraft-web/src/web/hos
          }));
          // Keep the hook the web shell installed (the leave-page guard reads it).
          let bridge = self.clone();
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index 9372aad..27e2f50 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -2565,9 +2565,8 @@ mod tests {
+     fn text_s_runs_are_capped_in_total() {
+         let n = MAX_TEXT_S_TOTAL / 1000 * 2; // twice the budget
+         let body = format!("<text:p>{}</text:p>", r#"<text:s text:c="1000"/>"#.repeat(n));
+-        let content = format!(
+-            r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
+-        );
++        let content =
++            format!(r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
+         let f = parse(&package(&content, None)).unwrap();
+         let text = format!("{f:?}");
+         assert!(text.matches(' ').count() < MAX_TEXT_S_TOTAL + 100_000, "the spaces were not capped");
 diff --git a/crates/ui-egui/src/backstage.rs b/crates/ui-egui/src/backstage.rs
-index 6399175..ac03a3f 100644
+index 73c470f..25fd619 100644
 --- a/crates/ui-egui/src/backstage.rs
 +++ b/crates/ui-egui/src/backstage.rs
 @@ -41,12 +41,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
