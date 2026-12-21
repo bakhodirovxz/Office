@@ -66,6 +66,8 @@ pdfcraft-cli edit   <in.pdf> --out out.pdf [--rotate 1,3:90] [--delete 2,4] [--m
 pdfcraft-cli combine <a.pdf> <b.pdf> … --out combined.pdf
 pdfcraft-cli extract <in.pdf> --pages 1,3,5-8 --out out.pdf    (pages and ranges, in the order given)
 pdfcraft-cli split   <in.pdf> (--every N | --before 3,7) [--out-dir DIR]
+                      info, text, render, edit, extract and split run none of the document's own JavaScript
+                      (XFA and field scripts) unless --js is given; --no-js says so explicitly
 pdfcraft-cli check  <files or dirs…> [--timeout 20] [--dpi 36] [--json out.json]
 pdfcraft-cli audit  <file.pdf> [--password PW]            find faux redactions (fails when found)
 pdfcraft-cli batch <files or dirs...> --steps convert,ocr,optimize --out-dir DIR
@@ -235,26 +237,35 @@ fn validate_options(command: &str, args: &[String], specs: &[OptionSpec]) -> Res
     Ok(())
 }
 
-const INFO_OPTIONS: &[OptionSpec] = &[OptionSpec { name: "--password", takes_value: true }];
+/// PdfCraft patch: `--js` runs the document's own scripts on open (as the app does); `--no-js`, the default, does not.
+const JS: [OptionSpec; 2] = [OptionSpec { name: "--js", takes_value: false }, OptionSpec { name: "--no-js", takes_value: false }];
+const INFO_OPTIONS: &[OptionSpec] = &[OptionSpec { name: "--password", takes_value: true }, JS[0], JS[1]];
 const AUDIT_OPTIONS: &[OptionSpec] = &[OptionSpec { name: "--password", takes_value: true }];
-const TEXT_OPTIONS: &[OptionSpec] = &[OptionSpec { name: "--page", takes_value: true }, OptionSpec { name: "--password", takes_value: true }];
+const TEXT_OPTIONS: &[OptionSpec] =
+    &[OptionSpec { name: "--page", takes_value: true }, OptionSpec { name: "--password", takes_value: true }, JS[0], JS[1]];
 const COMBINE_OPTIONS: &[OptionSpec] = &[OptionSpec { name: "--out", takes_value: true }];
 const EXTRACT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--out", takes_value: true },
     OptionSpec { name: "--pages", takes_value: true },
     OptionSpec { name: "--password", takes_value: true },
+    JS[0],
+    JS[1],
 ];
 const SPLIT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--every", takes_value: true },
     OptionSpec { name: "--before", takes_value: true },
     OptionSpec { name: "--out-dir", takes_value: true },
     OptionSpec { name: "--password", takes_value: true },
+    JS[0],
+    JS[1],
 ];
 const RENDER_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--page", takes_value: true },
     OptionSpec { name: "--dpi", takes_value: true },
     OptionSpec { name: "--out", takes_value: true },
     OptionSpec { name: "--password", takes_value: true },
+    JS[0],
+    JS[1],
 ];
 const CHECK_ONE_OPTIONS: &[OptionSpec] = &[OptionSpec { name: "--dpi", takes_value: true }, OptionSpec { name: "--edit", takes_value: false }];
 const CHECK_OPTIONS: &[OptionSpec] = &[
@@ -281,6 +292,9 @@ fn positional(args: &[String]) -> Vec<&str> {
             skip = false;
             continue;
         }
+        if a == "--js" || a == "--no-js" {
+            continue;
+        }
         if a.starts_with("--") {
             skip = true;
             continue;
@@ -294,6 +308,14 @@ fn read(path: &str) -> Result<Arc<Vec<u8>>, String> {
     std::fs::read(path).map(Arc::new).map_err(|e| format!("{path}: {e}"))
 }
 
+/// PdfCraft patch: a session for a command run on a file nobody is watching. Its XFA and field scripts run only with `--js`
+/// (and never with `--no-js`): an untrusted file's script could otherwise allocate without bound or change the output.
+fn session(args: &[String]) -> pdfcraft_engine::Session {
+    let mut s = pdfcraft_engine::Session::new();
+    s.set_javascript(args.iter().any(|a| a == "--js") && !args.iter().any(|a| a == "--no-js"));
+    s
+}
+
 fn info(args: &[String]) -> Result<(), CliError> {
     validate_options("info", args, INFO_OPTIONS)?;
     let path = *positional(args).first().ok_or("info: missing file")?;
@@ -305,7 +327,7 @@ fn info(args: &[String]) -> Result<(), CliError> {
     // Dynamic XFA forms: say what laying the template out gives (what the app shows).
     let xfa_layout = (info.xfa == Some(pdfcraft_render::Xfa::Dynamic))
         .then(|| {
-            let mut s = pdfcraft_engine::Session::new();
+            let mut s = session(args);
             let id = s.open("info.pdf", None, bytes.clone(), password).ok()?;
             let d = s.get(id)?;
             d.xfa.as_ref().map(|x| {
@@ -368,7 +390,7 @@ fn text(args: &[String]) -> Result<(), CliError> {
     let mut bytes = read(path)?;
     // Printing the text is copying it, so ask what `text_extract` asks (#1645): without the
     // permissions password, a document that doesn't allow copying gives no text.
-    let mut session = pdfcraft_engine::Session::new();
+    let mut session = session(args);
     if let Some(doc) = session.open(path, None, bytes.clone(), password).ok().and_then(|id| session.get(id)) {
         // The engine's hint is about editing in the app; on the command line the way in is
         // `--password`.
@@ -439,7 +461,7 @@ fn page_list(s: &str) -> Result<Vec<usize>, String> {
 }
 
 /// The options `edit` understands, for its "unknown option" message.
-const EDIT_OPTIONS: &str = "--out, --password, --full, --rotate, --delete, --move, --insert-blank, --title, --author";
+const EDIT_OPTIONS: &str = "--out, --password, --full, --js, --no-js, --rotate, --delete, --move, --insert-blank, --title, --author";
 
 /// Apply page and metadata edits through the engine and save (incrementally unless `--full`).
 ///
@@ -447,7 +469,7 @@ const EDIT_OPTIONS: &str = "--out, --password, --full, --rotate, --delete, --mov
 /// (a typo like `--rotat`) is an error, not something to skip — skipping it would write an
 /// unchanged copy and exit 0, which looks like a successful edit (#133).
 fn edit(args: &[String]) -> Result<(), CliError> {
-    use pdfcraft_engine::{Edit, Session};
+    use pdfcraft_engine::Edit;
     let mut path: Option<&str> = None;
     let mut out: Option<&str> = None;
     let mut password: Option<&str> = None;
@@ -459,6 +481,10 @@ fn edit(args: &[String]) -> Result<(), CliError> {
         match arg {
             "--full" => {
                 full = true;
+                i += 1;
+                continue;
+            }
+            "--js" | "--no-js" => {
                 i += 1;
                 continue;
             }
@@ -498,7 +524,7 @@ fn edit(args: &[String]) -> Result<(), CliError> {
     }
     let path = path.ok_or("edit: missing file")?;
     let out = out.ok_or("edit: missing --out")?;
-    let mut session = Session::new();
+    let mut session = session(args);
     let id = session.open(path, Some(path.to_string()), read(path)?, password).map_err(|e| e.to_string())?;
     for e in edits {
         // A destination past the end must fail like `page_move` / `page_insert_blank` do, not
@@ -559,7 +585,7 @@ fn extract(args: &[String]) -> Result<(), CliError> {
     let path = *positional(args).first().ok_or("extract: missing file")?;
     let out = flag(args, "--out").ok_or("extract: missing --out")?;
     let pages = page_list(flag(args, "--pages").ok_or("extract: missing --pages")?)?;
-    let mut session = pdfcraft_engine::Session::new();
+    let mut session = session(args);
     let id = session.open(path, None, read(path)?, flag(args, "--password")).map_err(|e| e.to_string())?;
     let bytes = session.extract(id, &pages).map_err(|e| e.to_string())?;
     write_pdf(Path::new(out), &bytes)
@@ -575,7 +601,7 @@ fn split(args: &[String]) -> Result<(), CliError> {
         _ => return Err("split: give either --every N or --before PAGES".into()),
     };
     let dir = PathBuf::from(flag(args, "--out-dir").unwrap_or("."));
-    let mut session = pdfcraft_engine::Session::new();
+    let mut session = session(args);
     let id = session.open(path, None, read(path)?, flag(args, "--password")).map_err(|e| e.to_string())?;
     let stem = file_stem(path);
     let parts = session.split(id, &by).map_err(|e| e.to_string())?;
@@ -610,7 +636,7 @@ fn render(args: &[String]) -> Result<(), CliError> {
     let bytes = read(path)?;
     let password = flag(args, "--password");
     let display = if inspect(bytes.clone(), password).is_ok_and(|info| info.xfa == Some(pdfcraft_render::Xfa::Dynamic)) {
-        let mut session = pdfcraft_engine::Session::new();
+        let mut session = session(args);
         let id = session.open(path, None, bytes, password).map_err(|e| e.to_string())?;
         session.get(id).ok_or("render: the document could not be opened")?.display.clone()
     } else {
