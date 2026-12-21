@@ -30,12 +30,109 @@ pub fn run(root: &Path, args: &[&str]) -> Result<String, String> {
         ["brand", "icons"] => overlay(root, "all"),
         ["brand", "check"] => {
             let b = load(root)?;
-            Ok(format!("brand.toml OK: product '{}' v{}, {} apps", b.id, b.version, b.apps.len()))
+            let bad = version_problems(root, &b.version);
+            if !bad.is_empty() {
+                return Err(format!("version sources disagree with brand.toml (RELEASING.md):
+  {}", bad.join("
+  ")));
+            }
+            Ok(format!("brand.toml OK: product '{}' v{}, {} apps; MSI, APK and image versions agree", b.id, b.version, b.apps.len()))
         }
         ["brand-grep"] => brand_grep(root),
         ["brand-scan-bin", files @ ..] => scan_bin(root, files),
         _ => Err("usage: cargo xt overlay <app|all> | brand check | brand icons | brand-grep | brand-scan-bin [file...]".into()),
     }
+}
+
+/// The release version must be MAJOR.MINOR.PATCH (the MSI compares three numeric fields) and every place that carries it must
+/// match brand.toml: the generated MSI source, the APK build (reads brand.toml, must still pass versionName and versionCode) and
+/// any literal image version label (the docserver image has none yet; WP2 adds it).
+fn version_problems(root: &Path, version: &str) -> Vec<String> {
+    let rd = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_default();
+    let brand = rd("brand/brand.toml");
+    let doc: Result<toml_edit::DocumentMut, _> = brand.parse();
+    let code = doc
+        .ok()
+        .and_then(|d| d["android"]["version_code"].as_integer());
+    let mut files = vec![
+        (
+            "packaging/windows/suite.wxs",
+            rd("packaging/windows/suite.wxs"),
+        ),
+        (
+            "packaging/android/gen-brand.py",
+            rd("packaging/android/gen-brand.py"),
+        ),
+        (
+            "packaging/android/build.sh",
+            rd("packaging/android/build.sh"),
+        ),
+    ];
+    for f in [
+        "packaging/docserver/Dockerfile",
+        "packaging/docserver/build.sh",
+    ] {
+        files.push((f, rd(f)));
+    }
+    version_problems_in(version, code, &files)
+}
+
+fn version_problems_in(version: &str, code: Option<i64>, files: &[(&str, String)]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let nums: Vec<&str> = version.split('.').collect();
+    if nums.len() != 3
+        || nums
+            .iter()
+            .any(|n| n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()))
+    {
+        bad.push(format!(
+            "brand.toml [product].version '{version}' is not MAJOR.MINOR.PATCH"
+        ));
+    }
+    if !code.is_some_and(|c| c >= 1) {
+        bad.push("brand.toml [android].version_code must be an integer >= 1".into());
+    }
+    let get = |n: &str| {
+        files
+            .iter()
+            .find(|(f, _)| f.ends_with(n))
+            .map(|(_, t)| t.as_str())
+            .unwrap_or("")
+    };
+    let msi = get("suite.wxs")
+        .split("<Package ")
+        .nth(1)
+        .and_then(|t| t.split("Version=\"").nth(1))
+        .and_then(|t| t.split('"').next())
+        .unwrap_or("");
+    if msi != version {
+        bad.push(format!("packaging/windows/suite.wxs Package Version '{msi}' != '{version}' (run scripts/build-msi.ps1 to regenerate)"));
+    }
+    let (py, sh) = (get("gen-brand.py"), get("build.sh"));
+    if !(py.contains("a[\"version_code\"]") && py.contains("b[\"product\"][\"version\"]"))
+        || !(sh.contains("--version-code \"$VCODE\"") && sh.contains("--version-name \"$VNAME\""))
+    {
+        bad.push("packaging/android: versionCode/versionName no longer come from brand.toml via gen-brand.py and build.sh".into());
+    }
+    for (f, t) in files.iter().filter(|(f, _)| f.contains("docserver")) {
+        for l in t
+            .lines()
+            .filter(|l| l.contains("org.opencontainers.image.version"))
+        {
+            let v = l
+                .split("image.version")
+                .nth(1)
+                .unwrap_or("")
+                .trim_start_matches(['=', ' ', '"'])
+                .split(['"', ' '])
+                .next()
+                .unwrap_or("");
+            if v != version && !v.starts_with('$') {
+                bad.push(format!("{f}: image version label '{v}' != '{version}'"));
+            }
+        }
+    }
+    bad
 }
 
 fn overlay(root: &Path, which: &str) -> Result<String, String> {
@@ -342,5 +439,71 @@ fn scan_bin(root: &Path, files: &[&str]) -> Result<String, String> {
             "{report}\nbrand-scan-bin: 0 leaks in {} file(s)",
             list.len()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(wxs_version: &str, label: &str) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "packaging/windows/suite.wxs",
+                format!(
+                    "<Wix><Package Name=\"X\" Version=\"{wxs_version}\" UpgradeCode=\"{{A}}\">"
+                ),
+            ),
+            (
+                "packaging/android/gen-brand.py",
+                "print(a[\"version_code\"], b[\"product\"][\"version\"])".into(),
+            ),
+            (
+                "packaging/android/build.sh",
+                "--version-code \"$VCODE\" --version-name \"$VNAME\"".into(),
+            ),
+            ("packaging/docserver/Dockerfile", label.into()),
+        ]
+    }
+
+    #[test]
+    fn agreeing_versions_pass() {
+        assert!(
+            version_problems_in(
+                "1.0.0",
+                Some(3),
+                &files("1.0.0", "LABEL org.opencontainers.image.version=\"1.0.0\"")
+            )
+            .is_empty()
+        );
+        assert!(version_problems_in("0.9.2", Some(1), &files("0.9.2", "")).is_empty());
+    }
+
+    #[test]
+    fn a_planted_mismatch_fails() {
+        let p = version_problems_in("1.0.0", Some(1), &files("0.7.0", ""));
+        assert!(p.iter().any(|m| m.contains("suite.wxs")), "{p:?}");
+        let p = version_problems_in(
+            "1.0.0",
+            Some(1),
+            &files("1.0.0", "LABEL org.opencontainers.image.version=\"0.9.1\""),
+        );
+        assert!(p.iter().any(|m| m.contains("image version")), "{p:?}");
+        let mut f = files("1.0.0", "");
+        f[1].1 = "print(1)".into();
+        assert!(
+            version_problems_in("1.0.0", Some(1), &f)
+                .iter()
+                .any(|m| m.contains("android"))
+        );
+        assert!(!version_problems_in("1.0", Some(1), &files("1.0", "")).is_empty());
+        assert!(!version_problems_in("1.0.0", Some(0), &files("1.0.0", "")).is_empty());
+    }
+
+    #[test]
+    fn the_repository_head_agrees() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let v = load(&root).unwrap().version;
+        assert_eq!(version_problems(&root, &v), Vec::<String>::new());
     }
 }
