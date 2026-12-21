@@ -26,7 +26,7 @@ usage:
       --pdf-engine sidecar|native (pdf to docx; default native; sidecar needs CONVERT_PDF2DOCX_URL)
       --locale en-US|ru|uz-Latn|uz-Cyrl   (how numbers and dates in csv, tsv and spreadsheets are read and written;
                                            default: your Windows user locale, en-US when that is not one of these)
-      --timeout SECS  --max-mem MB  -j N  --json  --strict  --verify  --keep-work  --work-dir DIR  --max-input-mb N
+      --timeout SECS  --max-mem MB  -j N  --json  --strict  --verify  --keep-work  --work-dir DIR  --max-input-mb N  --max-output-mb N
       --xdfu off|watermark|refuse (default off: nothing is detected, logged or marked)
           a document with the XDFU grif (XDFU, ХДФУ, ДСП, Для служебного пользования) is refused, or converted with a watermark
           (copy number, this computer's address, user, date and time) on every output; each such job goes in the audit log
@@ -63,6 +63,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--before",
     "--work-dir",
     "--max-input-mb",
+    "--max-output-mb",
     "--xdfu",
     "--xdfu-audit",
     "--xdfu-audit-key",
@@ -116,6 +117,9 @@ fn config(a: &Args) -> Result<Config, String> {
     c.max_mem_mb = a.num("--max-mem")?;
     if let Some(m) = a.num("--max-input-mb")? {
         c.max_input_mb = m;
+    }
+    if let Some(m) = a.num("--max-output-mb")? {
+        c.max_output_mb = m;
     }
     if let Some(d) = a.val.get("--work-dir") {
         c.work_dir = d.into();

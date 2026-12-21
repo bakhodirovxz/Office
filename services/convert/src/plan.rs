@@ -342,6 +342,12 @@ pub fn input_path(kind: Kind) -> String {
     format!("in/input.{}", kind.ext())
 }
 
+/// The first step of every `pdf-cli run` script we generate (U3): a PDF's own JavaScript (XFA, field scripts) never runs in a
+/// conversion, so it can neither change the rendering nor allocate without a bound.
+pub fn js_off() -> serde_json::Value {
+    json!({"tool": "js_enabled", "args": {"enabled": false}})
+}
+
 fn tool(tool: ToolId, argv: &[&str], out: &str) -> ToolStep {
     ToolStep {
         tool,
@@ -670,6 +676,7 @@ fn pdf(inp: &str, t: Target, o: &Options, tr: Option<&Translit>) -> Result<Vec<S
                 PdfEngine::Native => {
                     // doc id 1: a fresh `run` process opens exactly one document
                     let script = json!([
+                        js_off(),
                         {"tool": "doc_open", "args": {"path": inp}},
                         {"tool": "doc_export_office", "args": {"doc": 1, "path": first}}
                     ]);
@@ -760,7 +767,7 @@ pub fn expand_pages(
 ) -> Result<Expanded, PlanError> {
     let total = count(info, "pages", "pages")?;
     let pages = chosen(spec, total, caps, "pages")?;
-    let mut script = vec![json!({"tool": "doc_open", "args": {"path": pdf}})];
+    let mut script = vec![js_off(), json!({"tool": "doc_open", "args": {"path": pdf}})];
     for p in &pages {
         script.push(json!({"tool": "page_render", "args": {"doc": 1, "page": p, "dpi": dpi}, "out": format!("out/p{p:02}.png")}));
     }
