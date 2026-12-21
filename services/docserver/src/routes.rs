@@ -196,6 +196,7 @@ mod tests {
             xdfu: None,
             diff_bin_dir: None,
             diff_timeout_s: 120,
+            engine_max_mem_mb: 6144,
             keep_closed_s: 24 * 3600,
             keep_abandoned_s: 7 * 86_400,
             close_idle_s: 300,

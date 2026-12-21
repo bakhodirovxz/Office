@@ -7,6 +7,7 @@
 //! saying so in the audit log, and makes no snapshots (the log is never compacted). The same tool builds the room's snapshots: a
 //! `.json` output is a model snapshot (`docs_coedit::snapshot`).
 use serde_json::value::RawValue;
+use std::io::Read;
 use std::path::PathBuf;
 
 pub trait HeadlessApply: Send + Sync {
@@ -26,6 +27,8 @@ pub struct CliApply {
     pub exe: PathBuf,
     pub timeout_s: u64,
     pub tmp: PathBuf,
+    /// the OS memory cap of the engine process, MB (`engine_max_mem_mb`)
+    pub mem_mb: u64,
 }
 
 impl HeadlessApply for CliApply {
@@ -73,7 +76,8 @@ impl HeadlessApply for CliApply {
                 .arg(&o)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null());
+                .stderr(Stdio::piped());
+            suite_oslimit::limit_command(&mut cmd, self.mem_mb);
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -82,6 +86,8 @@ impl HeadlessApply for CliApply {
             let mut child = cmd
                 .spawn()
                 .map_err(|_| "the engine tool could not be started".to_string())?;
+            let job = suite_oslimit::Contained::new(&child, self.mem_mb);
+            let err = drain_stderr(child.stderr.take());
             let end = std::time::Instant::now() + std::time::Duration::from_secs(self.timeout_s);
             let st = loop {
                 match child.try_wait() {
@@ -97,6 +103,17 @@ impl HeadlessApply for CliApply {
                 }
             };
             if !st.success() {
+                let err = err.join().unwrap_or_default();
+                if mem_refused(job.as_ref(), &err) {
+                    eprintln!(
+                        "docserver: the engine tool used more than {} MB of memory and was stopped",
+                        self.mem_mb
+                    );
+                    return Err(format!(
+                        "the engine tool used more than {} MB of memory and was stopped",
+                        self.mem_mb
+                    ));
+                }
                 return Err(format!("the engine tool failed ({st})"));
             }
             std::fs::read(&o).map_err(|_| "the engine tool wrote no file".to_string())
@@ -105,6 +122,28 @@ impl HeadlessApply for CliApply {
         let _ = std::fs::remove_dir_all(&dir);
         r
     }
+}
+
+/// Reads a child's stderr to the end, keeping the first 2 KB (a full pipe would stall the tool).
+pub(crate) fn drain_stderr<R: std::io::Read + Send + 'static>(
+    r: Option<R>,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut keep = vec![];
+        if let Some(mut r) = r {
+            let _ = r.by_ref().take(2048).read_to_end(&mut keep);
+            let _ = std::io::copy(&mut r, &mut std::io::sink());
+        }
+        keep
+    })
+}
+
+/// Did a failed engine or diff tool hit the memory cap? Windows: the job's memory-limit message. Linux: a Rust tool whose allocation
+/// RLIMIT_DATA refused prints this line and aborts (the converter's test, `convert/src/exec.rs`).
+pub(crate) fn mem_refused(job: Option<&suite_oslimit::Contained>, stderr: &[u8]) -> bool {
+    let e = String::from_utf8_lossy(stderr);
+    job.is_some_and(|j| j.memory_limit_hit(None))
+        || (e.contains("memory allocation of") && e.contains("failed"))
 }
 
 /// Engine processes allowed at once: each is a whole engine holding the document in memory.

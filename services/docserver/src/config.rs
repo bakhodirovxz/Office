@@ -100,6 +100,8 @@ pub struct Config {
     /// sessions and their versions live here (WP3)
     pub data_dir: Option<PathBuf>,
     pub max_document_mb: u64,
+    /// the OS memory cap of every engine or diff tool process the server starts, MB (default 6144, the converter's largest class)
+    pub engine_max_mem_mb: u64,
     pub callback_timeout_s: u64,
     /// total time allowed for fetching a document (seconds)
     pub fetch_timeout_s: u64,
@@ -176,6 +178,7 @@ impl Default for Config {
             server_secret_file: None,
             data_dir: None,
             max_document_mb: 50,
+            engine_max_mem_mb: 6144,
             callback_timeout_s: 60,
             fetch_timeout_s: 60,
             internal_listen: None,
@@ -265,6 +268,7 @@ pub struct Docserver {
     pub server_secret: Vec<u8>,
     pub data_dir: PathBuf,
     pub max_document_mb: u64,
+    pub engine_max_mem_mb: u64,
     pub callback_timeout_s: u64,
     pub fetch_timeout_s: u64,
     pub internal: Option<Internal>,
@@ -449,6 +453,9 @@ impl Config {
         }
         if !(1..=500).contains(&self.max_document_mb) {
             return Err("docserver: max_document_mb must be 1 to 500".into());
+        }
+        if !(256..=65_536).contains(&self.engine_max_mem_mb) {
+            return Err("docserver: engine_max_mem_mb must be 256 to 65536".into());
         }
         if !(1..=600).contains(&self.callback_timeout_s) {
             return Err("docserver: callback_timeout_s must be 1 to 600".into());
@@ -846,6 +853,7 @@ impl Config {
                     exe: exe.clone(),
                     timeout_s: 120,
                     tmp: data_dir.join("tmp"),
+                    mem_mb: self.engine_max_mem_mb,
                 },
             )));
         }
@@ -853,6 +861,7 @@ impl Config {
             server_secret,
             data_dir,
             max_document_mb: self.max_document_mb,
+            engine_max_mem_mb: self.engine_max_mem_mb,
             callback_timeout_s: self.callback_timeout_s,
             fetch_timeout_s: self.fetch_timeout_s,
             internal,

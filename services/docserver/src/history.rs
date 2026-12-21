@@ -351,7 +351,13 @@ impl Drop for Scratch {
 
 /// Runs `exe A B --json`: exit 0 or 1 is a result, anything else (or a timeout, or too much output) is an error. The child is killed on
 /// the deadline.
-fn run_diff(exe: &FsPath, a: &FsPath, b: &FsPath, secs: u64) -> Result<Value, ApiError> {
+fn run_diff(
+    exe: &FsPath,
+    a: &FsPath,
+    b: &FsPath,
+    secs: u64,
+    mem_mb: u64,
+) -> Result<Value, ApiError> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(exe);
@@ -361,6 +367,7 @@ fn run_diff(exe: &FsPath, a: &FsPath, b: &FsPath, secs: u64) -> Result<Value, Ap
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    suite_oslimit::limit_command(&mut cmd, mem_mb);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -374,6 +381,7 @@ fn run_diff(exe: &FsPath, a: &FsPath, b: &FsPath, secs: u64) -> Result<Value, Ap
             "the compare tool could not be started",
         )
     })?;
+    let job = suite_oslimit::Contained::new(&child, mem_mb);
     // read both pipes to the end (a full pipe would stall the tool) but keep only the first `cap` bytes
     fn drain<R: Read + Send + 'static>(r: Option<R>, cap: u64) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
@@ -411,6 +419,16 @@ fn run_diff(exe: &FsPath, a: &FsPath, b: &FsPath, secs: u64) -> Result<Value, Ap
         err.join().unwrap_or_default(),
     );
     if !matches!(status.code(), Some(0 | 1)) {
+        if crate::coedit::headless::mem_refused(job.as_ref(), &err) {
+            eprintln!(
+                "docserver: the compare tool used more than {mem_mb} MB of memory and was stopped"
+            );
+            return Err(compare_err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "compare_failed",
+                "the compare tool ran out of memory on these versions",
+            ));
+        }
         // the tool's stderr may name server paths: it goes to the log (session id hidden), not to the browser (F8)
         let mut text = String::from_utf8_lossy(&err).trim().to_string();
         if let Some(dir) = a.parent().and_then(|p| p.parent()) {
@@ -505,7 +523,7 @@ async fn compare(
         );
         std::fs::write(&fa, ba)?;
         std::fs::write(&fb, bb)?;
-        let diff = run_diff(&exe, &fa, &fb, ds.diff_timeout_s);
+        let diff = run_diff(&exe, &fa, &fb, ds.diff_timeout_s, ds.engine_max_mem_mb);
         Ok::<_, HistErr>(diff.map(|d| json!({"ok": true, "a": a, "b": b, "app": app, "diff": d})))
     })
     .await??;
