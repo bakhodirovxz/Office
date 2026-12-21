@@ -932,6 +932,8 @@ struct PassHost<'a> {
     cycle: bool,
     cycles: Vec<Key>,
     depth: usize,
+    /// Address of a local of the outermost `compute`, to measure the stack nested calls use.
+    stack_root: usize,
     /// Iterative calculation: a circular reference reads the cell's previous value instead of
     /// giving `#CIRC!`.
     iterate: bool,
@@ -960,6 +962,7 @@ impl<'a> PassHost<'a> {
             cycle: false,
             cycles: vec![],
             depth: 0,
+            stack_root: 0,
             iterate: false,
             prev: HashMap::default(),
             stack: Vec::new(),
@@ -990,6 +993,16 @@ fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
         || sh.spill.range(range.start..=range.end).any(|(c, _)| range.contains(*c) && spilled_over(*c))
 }
 
+/// How many formula cells may wait on each other, one `compute` inside another, whatever the stack: only
+/// nesting that `Calc::dependency_order` could not unwind (wide ranges, dynamic references) gets this far.
+const MAX_COMPUTE_DEPTH: usize = 2000;
+
+/// Bytes of stack nested `compute` calls may use (the Windows main thread has 1 MB in all).
+const MAX_COMPUTE_STACK: usize = 512 * 1024;
+
+/// Largest area (cells) `Calc::dependency_order` follows.
+const ORDER_AREA_CELLS: u64 = 256;
+
 impl PassHost<'_> {
     fn compute(&mut self, k: Key) -> Value {
         match self.slots.get(k) {
@@ -1007,7 +1020,14 @@ impl PassHost<'_> {
         let Some(expr) = self.wb.sheet(k.0).and_then(|s| s.cell(k.1)).and_then(|c| c.formula.as_ref()).and_then(|f| f.expr_arc()) else {
             return self.wb.sheet(k.0).map(|s| s.value(k.1)).unwrap_or_default();
         };
-        if self.in_progress.contains(&k) || self.depth > 2000 {
+        // Nesting is bounded by the stack it uses, not only by the count: a level that reads a wide
+        // range costs several times a plain one. The address of a local measures it (wasm too).
+        let here = std::ptr::addr_of!(k) as usize;
+        if self.depth == 0 {
+            self.stack_root = here;
+        }
+        if self.in_progress.contains(&k) || self.depth > MAX_COMPUTE_DEPTH || self.stack_root.abs_diff(here) > MAX_COMPUTE_STACK {
+
             self.cycle = true;
             if self.iterate {
                 return self.circular_read(k);
@@ -1557,6 +1577,49 @@ impl Calc {
         seen.into_iter().collect()
     }
 
+    /// `dirty` with each formula after the dirty formulas it reads (a depth-first post-order, kept
+    /// on a heap stack): a chain written bottom-up (A1 reads A2 reads A3 ...) is then evaluated
+    /// one cell at a time instead of one `compute` nested in another per cell, which overflowed
+    /// the stack. Only areas of at most [`ORDER_AREA_CELLS`] cells are followed (a wide range
+    /// would cost a scan per reader); deeper nesting through those is left to on-demand
+    /// evaluation, which stops at [`MAX_COMPUTE_DEPTH`].
+    fn dependency_order(&self, wb: &Workbook, dirty: &[Key]) -> Vec<Key> {
+        let in_set: std::collections::HashSet<Key> = dirty.iter().copied().collect();
+        let mut seen: std::collections::HashSet<Key> = std::collections::HashSet::with_capacity(dirty.len());
+        let mut order = Vec::with_capacity(dirty.len());
+        let kids = |k: Key| -> Vec<Key> {
+            let mut out = Vec::new();
+            for a in self.graph.precedents_of(k) {
+                if a.range.count() > ORDER_AREA_CELLS {
+                    continue;
+                }
+                if let Some(sh) = wb.sheet(a.sheet) {
+                    out.extend(sh.cells.iter_range(a.range).filter(|(_, c)| c.formula.is_some()).map(|(c, _)| (a.sheet, c)).filter(|d| in_set.contains(d)));
+                }
+            }
+            out
+        };
+        for &root in dirty {
+            if !seen.insert(root) {
+                continue;
+            }
+            let mut stack = vec![(root, kids(root), 0usize)];
+            while let Some((k, ks, i)) = stack.last_mut() {
+                if let Some(&d) = ks.get(*i) {
+                    *i += 1;
+                    if seen.insert(d) {
+                        let dk = kids(d);
+                        stack.push((d, dk, 0));
+                    }
+                } else {
+                    order.push(*k);
+                    stack.pop();
+                }
+            }
+        }
+        order
+    }
+
     /// Evaluates the dirty set and writes results (and spills) back.
     fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
@@ -1566,6 +1629,8 @@ impl Calc {
             }
             // Row-major order is a good topological guess; on-demand evaluation fixes the rest.
             dirty.sort_by_key(|(s, c)| (*s, c.row, c.col));
+            // Iterative calculation depends on the evaluation order of a loop: keep row-major there.
+            let order = if wb.calc.iterative { dirty.clone() } else { self.dependency_order(wb, &dirty) };
             let slots = PassSlots::new(wb, &dirty);
             let now = self.now();
             let mut rng = self.rng;
@@ -1573,7 +1638,7 @@ impl Calc {
             let (results, spills, cycles) = {
                 let mut host = PassHost::new(wb, slots, &mut rng, now);
                 host.iterate = wb.calc.iterative;
-                for k in &dirty {
+                for k in &order {
                     host.compute(*k);
                 }
                 if host.iterate && !host.members.is_empty() {
@@ -1820,6 +1885,64 @@ pub(crate) mod tests {
                 assert_eq!(deps_of_range(runs, sheet, range), deps_of_range(plain, sheet, range), "dependents of {sheet}:{}", range.a1());
             }
         }
+    }
+
+    /// A chain of `n` formulas: row r (0-based) is `A{r+2}+1` (reads the row below) or, forward, `A{r}+1`.
+    fn chain(n: u32, reverse: bool) -> Workbook {
+        let mut wb = Workbook::new();
+        let sh = wb.sheet_mut(0).unwrap();
+        if reverse {
+            for r in 0..n {
+                sh.cells.set(CellRef::new(r, 0), Cell::formula(Formula::new(&format!("A{}+1", r + 2))));
+            }
+            sh.cells.set(CellRef::new(n, 0), Cell::value(Value::Number(1.0)));
+        } else {
+            sh.cells.set(CellRef::new(0, 0), Cell::value(Value::Number(1.0)));
+            for r in 1..=n {
+                sh.cells.set(CellRef::new(r, 0), Cell::formula(Formula::new(&format!("A{r}+1"))));
+            }
+        }
+        wb
+    }
+
+    /// Running totals of 10,000 rows come out right whichever way they are written, on a 1 MB stack
+    /// (the Windows main thread): the bottom-up one used to nest one `compute` per row and overflow.
+    #[test]
+    fn long_chains_compute_without_deep_recursion() {
+        const N: u32 = 10_000;
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let mut wb = chain(N, true);
+                Calc::new().recalc_all(&mut wb);
+                assert_eq!(wb.sheet(0).unwrap().value(CellRef::new(0, 0)), Value::Number(f64::from(N) + 1.0));
+                let mut wb = chain(N, false);
+                Calc::new().recalc_all(&mut wb);
+                assert_eq!(wb.sheet(0).unwrap().value(CellRef::new(N, 0)), Value::Number(f64::from(N) + 1.0));
+            })
+            .unwrap()
+            .join()
+            .expect("a long chain must not overflow the stack");
+    }
+
+    /// Nesting the ordering cannot unwind (each cell reads a wide range below it) ends in error
+    /// values at the depth limit, not in a stack overflow.
+    #[test]
+    fn deep_wide_range_chain_does_not_overflow_the_stack() {
+        const N: u32 = 3000;
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let mut wb = Workbook::new();
+                let sh = wb.sheet_mut(0).unwrap();
+                for r in 0..N {
+                    sh.cells.set(CellRef::new(r, 0), Cell::formula(Formula::new(&format!("SUM(A{}:A{})", r + 2, r + 400))));
+                }
+                Calc::new().recalc_all(&mut wb);
+            })
+            .unwrap()
+            .join()
+            .expect("recalc must not overflow the stack");
     }
 
     #[test]
