@@ -73,11 +73,13 @@
     }
 
     // ---- what the user must see (O6): dropped and notice texts, copyable; passing notes for the rest
-    var panel = null, lastItem = null;
+    var panel = null, lastItem = null, MAX_ITEMS = 20, MAX_TEXT = 4096, hidden = 0;
     function told(kind, text) {
+      // C3: a notice flood must not grow the page; keep the newest items, cut each text, say how many went
+      text = text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) : text;
       // one keystroke is one group: the drops of one merge come one by one, and are shown as one text
       if (panel && lastItem && lastItem.kind === kind && Date.now() - lastItem.at < 2000) {
-        lastItem.area.value += text; lastItem.text += text; lastItem.at = Date.now();
+        lastItem.text = (lastItem.text + text).slice(0, MAX_TEXT); lastItem.area.value = lastItem.text; lastItem.at = Date.now();
         return;
       }
       if (!panel) {
@@ -86,7 +88,7 @@
         panel.id = 'co-notice'; panel.setAttribute('role', 'region'); panel.setAttribute('aria-live', 'assertive'); panel.setAttribute('aria-labelledby', 'co-notice-h');
         var h = document.createElement('h2'); h.id = 'co-notice-h'; h.textContent = t('co.notice.title');
         var close = document.createElement('button'); close.type = 'button'; close.className = 'btn ghost'; close.textContent = t('co.notice.close');
-        close.onclick = function () { panel.remove(); panel = null; lastItem = null; };
+        close.onclick = function () { panel.remove(); panel = null; lastItem = null; hidden = 0; };
         panel.append(h, close);
         document.body.appendChild(panel);
       }
@@ -104,6 +106,13 @@
       item.className = 'co-item'; item.dataset.kind = kind;
       item.append(p, area, copy);
       panel.insertBefore(item, panel.lastChild);
+      var items = panel.querySelectorAll('.co-item');
+      if (items.length > MAX_ITEMS) { items[0].remove(); hidden++; }
+      if (hidden) {
+        var more = panel.querySelector('.co-more');
+        if (!more) { more = document.createElement('p'); more.className = 'co-more'; panel.insertBefore(more, panel.querySelector('.co-item')); }
+        more.textContent = '+' + hidden; // a number only: no new catalog string
+      }
       lastItem = { kind: kind, area: area, text: text, at: Date.now() };
     }
 
