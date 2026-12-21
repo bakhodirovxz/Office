@@ -286,6 +286,8 @@ job_brand() {
   local rc=0
   # Source scan: the working name only in brand/brand.toml (rule W), no brand-mark includes outside cfg(not(office_overlay)) (rule M).
   bstep brand-grep cargo xt brand-grep || rc=1
+  # brand.toml parses and the MSI, APK and image versions agree with it (RELEASING.md).
+  bstep brand-check cargo xt brand check || rc=1
   # Binary scan (needs the release builds): no upstream URLs, no brand-mark bytes; token counts are reported.
   if ls "$OFFICE_TARGET"/docs/release/docs.exe "$OFFICE_TARGET"/sheets/release/sheets.exe "$OFFICE_TARGET"/slides/release/slides.exe "$OFFICE_TARGET"/pdf/release/pdf.exe >/dev/null 2>&1      || ls "$OFFICE_TARGET"/dist/*-web/*.wasm >/dev/null 2>&1; then
     bstep brand-scan-bin cargo xt brand-scan-bin || rc=1
