@@ -241,6 +241,97 @@ fn function(ctx: &mut Context, f: NativeFunction) -> JsFunction {
     FunctionObjectBuilder::new(ctx.realm(), f).build()
 }
 
+/// PdfCraft patch: the longest string `repeat`, `padStart`, `padEnd` and `join` may build (UTF-16 units). boa sizes these
+/// results from the arguments alone, so `'x'.repeat(1 << 30)` in a 1 KB PDF committed gigabytes. Above `util.printf`'s
+/// inputs (up to 2M characters, its output cap being 1 MiB), as FormCalc's `MAX_STRING` is for FormCalc.
+const MAX_BUILT_STRING: usize = 1 << 22;
+/// The most repetitions `repeat` may make: boa charges each one to the loop limit (at most 1M, [`Limits::default`]),
+/// but reserves a slot per repetition before the first.
+const MAX_REPEAT: f64 = 1_048_576.0;
+
+fn too_long() -> JsError {
+    JsNativeError::range().with_message(format!("the result would be too long (at most {MAX_BUILT_STRING} characters)")).into()
+}
+
+/// Puts capped `String.prototype.repeat`, `padStart`, `padEnd` and `Array.prototype.join` in place of boa's. `this` and the
+/// arguments are converted once and boa's own function gets the primitives, so a `toString` or `valueOf` that answers
+/// differently the second time cannot get past the check.
+pub(crate) fn cap_builtins(ctx: &mut Context) -> JsResult<()> {
+    use boa_engine::property::PropertyDescriptor;
+    let string = ctx.intrinsics().constructors().string().prototype();
+    let array = ctx.intrinsics().constructors().array().prototype();
+    let set = |proto: &JsObject, name: &str, f: NativeFunction, ctx: &mut Context| -> JsResult<()> {
+        let f = FunctionObjectBuilder::new(ctx.realm(), f).name(JsString::from(name)).length(1).build();
+        let d = PropertyDescriptor::builder().value(f).writable(true).enumerable(false).configurable(true);
+        proto.define_property_or_throw(JsString::from(name), d, ctx).map(|_| ())
+    };
+    for name in ["repeat", "padStart", "padEnd"] {
+        let original = string.get(JsString::from(name), ctx)?.as_object().ok_or_else(|| error(name))?.clone();
+        let f = if name == "repeat" {
+            NativeFunction::from_copy_closure_with_captures(capped_repeat, original)
+        } else {
+            NativeFunction::from_copy_closure_with_captures(capped_pad, original)
+        };
+        set(&string, name, f, ctx)?;
+    }
+    set(&array, "join", NativeFunction::from_fn_ptr(capped_join), ctx)
+}
+
+fn capped_repeat(this: &JsValue, args: &[JsValue], original: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+    if this.is_null_or_undefined() {
+        return original.call(this, args, ctx); // its TypeError
+    }
+    let s = this.to_string(ctx)?;
+    let n = arg(args, 0).to_number(ctx)?;
+    if n.is_finite() && !s.is_empty() && (n.trunc() > MAX_REPEAT || n.trunc() * s.len() as f64 > MAX_BUILT_STRING as f64) {
+        return Err(too_long());
+    }
+    original.call(&s.into(), &[n.into()], ctx)
+}
+
+fn capped_pad(this: &JsValue, args: &[JsValue], original: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+    if this.is_null_or_undefined() {
+        return original.call(this, args, ctx);
+    }
+    let s = this.to_string(ctx)?;
+    let max = arg(args, 0).to_length(ctx)?;
+    if max <= s.len() as u64 {
+        return Ok(s.into());
+    }
+    let fill = arg(args, 1);
+    let fill = if fill.is_undefined() { fill } else { fill.to_string(ctx)?.into() };
+    if max > MAX_BUILT_STRING as u64 && !fill.as_string().is_some_and(|f| f.is_empty()) {
+        return Err(too_long());
+    }
+    original.call(&s.into(), &[JsValue::from(max as f64), fill], ctx)
+}
+
+/// boa's `join` (spec order), with the result's length counted as it grows.
+fn capped_join(this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let o = this.to_object(ctx)?;
+    let len = o.get(js_string!("length"), ctx)?.to_length(ctx)?;
+    let sep = arg(args, 0);
+    let sep = if sep.is_undefined() { js_string!(",") } else { sep.to_string(ctx)? };
+    if len > MAX_BUILT_STRING as u64 {
+        return Err(too_long());
+    }
+    let (mut parts, mut total) = (Vec::new(), 0);
+    for k in 0..len {
+        if k > 0 {
+            parts.push(sep.clone());
+            total += sep.len();
+        }
+        let e = o.get(k, ctx)?;
+        let next = if e.is_null_or_undefined() || &e == this { js_string!() } else { e.to_string(ctx)? };
+        total += next.len();
+        if total > MAX_BUILT_STRING {
+            return Err(too_long());
+        }
+        parts.push(next);
+    }
+    Ok(JsString::concat_array(&parts.iter().map(JsString::as_str).collect::<Vec<_>>()).into())
+}
+
 fn strings(v: &JsValue, ctx: &mut Context) -> JsResult<Vec<String>> {
     if let Some(o) = v.as_object()
         && o.is_array()
@@ -891,6 +982,7 @@ fn color_object(ctx: &mut Context) -> JsObject {
 }
 
 fn install(ctx: &mut Context) -> JsResult<()> {
+    cap_builtins(ctx)?;
     let globals: [(&str, usize, NativeFunction); 9] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
