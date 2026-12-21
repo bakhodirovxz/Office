@@ -351,6 +351,8 @@ pub struct Room {
     snap_lock: Mutex<()>,
     /// a snapshot is being built for this room (one at a time)
     compacting: std::sync::atomic::AtomicBool,
+    /// single-flight for the engine in this room (review A1): held across a run; holds the last file built and the head it is at
+    pub(crate) built: Mutex<Option<(u64, Vec<u8>)>>,
     tx: mpsc::Sender<Job>,
 }
 
@@ -570,6 +572,7 @@ impl Room {
             meta_written: Mutex::new(0),
             snap_lock: Mutex::new(()),
             compacting: std::sync::atomic::AtomicBool::new(false),
+            built: Mutex::new(None),
             tx,
         }
     }
@@ -626,6 +629,7 @@ impl Room {
             meta_written: Mutex::new(0),
             snap_lock: Mutex::new(()),
             compacting: std::sync::atomic::AtomicBool::new(false),
+            built: Mutex::new(None),
             tx,
         });
         if let Some(s) = snapshot {

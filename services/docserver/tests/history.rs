@@ -1098,3 +1098,16 @@ async fn an_export_link_is_served_only_under_its_tokens_name() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Review A6: the plaintext engine scratch folders a crash left under `tmp/coedit-*` are removed at start.
+#[tokio::test]
+async fn engine_scratch_folders_a_crash_left_behind_are_removed_at_start() {
+    let (ds, d) = build("enginecrash");
+    let scratch = d.join("data/tmp/coedit-0011223344556677");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("base.docx"), b"a secret sentence").unwrap();
+    drop(ds);
+    let _restarted = open_at(&d, "");
+    assert!(!scratch.exists());
+    let _ = std::fs::remove_dir_all(d);
+}

@@ -192,6 +192,18 @@ pub(crate) fn sweep_compare_leftovers(data_dir: &FsPath) {
     }
 }
 
+/// Removes the plaintext engine scratch folders (`tmp/coedit-*`) a crash left behind (review A6). Called once at start.
+pub(crate) fn sweep_engine_leftovers(data_dir: &FsPath) {
+    let Ok(d) = std::fs::read_dir(data_dir.join("tmp")) else {
+        return;
+    };
+    for e in d.flatten() {
+        if e.file_name().to_string_lossy().starts_with("coedit-") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// A permission the session lacks: 403, and one `perm.refused` audit line (the session by reference, never its token).
 pub(crate) fn need(
     ds: &Docserver,

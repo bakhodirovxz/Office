@@ -1733,3 +1733,80 @@ async fn a_reconnect_loop_sends_a_couple_of_status_1_callbacks() {
     assert!(cb.iter().all(|c| c.status == 1), "{cb:?}");
     assert!(cb.len() <= 4, "{} callbacks: {cb:?}", cb.len());
 }
+
+/// The engine tool counting its runs, each taking a moment.
+struct Slow(Arc<std::sync::atomic::AtomicUsize>);
+
+impl HeadlessApply for Slow {
+    fn apply(
+        &self,
+        ft: &str,
+        base: &[u8],
+        base_model: bool,
+        steps: &[Box<RawValue>],
+        out_model: bool,
+    ) -> Result<Vec<u8>, String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        Double.apply(ft, base, base_model, steps, out_model)
+    }
+}
+
+/// Review A1: saves flooding one room run the engine once per head, one at a time, so they cannot hold the server's slots from other
+/// rooms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_flood_in_one_room_runs_the_engine_once_per_head() {
+    let w = world("flood", "", package("v1", None)).await;
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    w.ds.coedit.set_headless(Some(Arc::new(Slow(runs.clone()))));
+    let a = w.open("a", true).await;
+    let mut wa = w.connect(&a, 0).await;
+    wa.next("welcome").await;
+    wa.steps(0, 1, json!({"n": 1})).await;
+    wa.next("ack").await;
+    let hs: Vec<_> = (0..8)
+        .map(|_| {
+            let (r, sid, tok) = (w.r.clone(), a.sid.clone(), a.tok.clone());
+            tokio::spawn(async move {
+                call(
+                    &r,
+                    "POST",
+                    &format!("/ds/session/{sid}/save?seq=1"),
+                    Some(&tok),
+                    package("x", None),
+                )
+                .await
+            })
+        })
+        .collect();
+    for h in hs {
+        let (st, v, _) = h.await.unwrap();
+        assert_eq!(st, StatusCode::OK, "{v}");
+    }
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // a new step is a new head: one more run
+    wa.steps(1, 2, json!({"n": 2})).await;
+    wa.next("ack").await;
+    let (st, v, _) = call(
+        &w.r,
+        "POST",
+        &format!("/ds/session/{}/save?seq=2", a.sid),
+        Some(&a.tok),
+        package("x", None),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// Review A3: the long-poll body is read only after the token, and capped at the step limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_steps_body_is_read_after_its_token_and_capped() {
+    let w = world("stepsbody", "", package("v1", None)).await;
+    let a = w.open("a", true).await;
+    let uri = format!("/ds/session/{}/steps", a.sid);
+    let (st, ..) = call(&w.r, "POST", &uri, None, vec![b' '; 1_500_000]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, ..) = call(&w.r, "POST", &uri, Some(&a.tok), vec![b' '; 1_500_000]).await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+}
