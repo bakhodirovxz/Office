@@ -7,14 +7,28 @@ use pdfcraft_ui_egui::{Dialog, PdfCraftApp};
 
 /// A form with a text field and a push button whose Mouse Up script fills it in.
 fn form() -> Vec<u8> {
-    let objs = [
+    pdf(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>",
         "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (greeting) /Rect [20 250 280 270] /P 3 0 R /F 4 >>",
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (hello) /Rect [20 200 120 230] /P 3 0 R /F 4 /A << /S /JavaScript /JS (getField\\('greeting'\\).value = 'Hello from JavaScript'; app.alert\\('Filled in'\\);) >> >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-    ];
+    ])
+}
+
+/// A form with one text field and no script.
+fn plain_form() -> Vec<u8> {
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (greeting) /Rect [20 250 280 270] /P 3 0 R /F 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
+fn pdf(objs: &[&str]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -139,4 +153,41 @@ fn prepare_a_form_detects_fields_on_a_paper_form() {
     let names: Vec<String> = app.session.get(id).unwrap().form.iter().map(|f| f.name.clone()).collect();
     assert_eq!(names, ["Name", "Phone"]);
     assert_eq!(app.toast.clone().unwrap().0, "Detected 2 form fields");
+}
+
+/// PdfCraft patch: the apps start with JavaScript off. A document with scripts says so on its
+/// notice bar and its button script is refused; Enable scripts runs them in that document only.
+/// A document without scripts has nothing to say about them.
+#[test]
+fn held_back_scripts_are_offered_per_document() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.session.set_javascript(false);
+        app.open_bytes("form.pdf", None, form()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    let id = h.state().active_ids().unwrap().1;
+    h.get_by_label_contains("This document contains scripts. They are off for your safety.");
+    let script = "getField('greeting').value = 'Hello from JavaScript';";
+    h.state_mut().run_button_script(id, "hello", script);
+    h.run_steps(2);
+    assert!(value(&h, "greeting").iter().all(String::is_empty), "held back");
+    h.get_by_label("Enable scripts").click();
+    h.run_steps(4);
+    assert!(h.state().session.scripts_on(id) && !h.state().session.javascript(), "this document only");
+    assert!(h.query_by_label_contains("They are off for your safety").is_none());
+    h.state_mut().run_button_script(id, "hello", script);
+    h.run_steps(2);
+    assert_eq!(value(&h, "greeting"), ["Hello from JavaScript"]);
+
+    h.state_mut().open_bytes("plain.pdf", None, plain_form()).unwrap();
+    h.run_steps(4);
+    h.get_by_label_contains("interactive form fields");
+    assert!(h.query_by_label_contains("They are off for your safety").is_none(), "no scripts, nothing to say");
+    h.state_mut().open_bytes("again.pdf", None, form()).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().session.scripts_on(h.state().active_ids().unwrap().1));
+    h.get_by_label_contains("They are off for your safety");
 }
