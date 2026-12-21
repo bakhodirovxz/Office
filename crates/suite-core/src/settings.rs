@@ -6,8 +6,9 @@
 //!   `settings.toml.corrupt` (the backup, overwritten by a later one) and the defaults apply. Nothing here panics or fails a start.
 //! - **Atomic writes.** A change goes to a temporary file in the same folder and is renamed over the old one, so a crash leaves
 //!   the old file. Only the key being set changes: other keys, unknown keys and comments stay as the user left them.
-//! - **No locking.** Two processes setting different keys at the same instant can lose one change (last rename wins). Settings
-//!   change on a click, so this is accepted; a reader never sees a half-written file.
+//! - **Locked writes.** [`set_in`] holds `settings.toml.lock` (an OS file lock) from reading the file to renaming the new one,
+//!   so two processes (an app, the shell, a plugin) setting different keys at once both keep their change. Readers take no
+//!   lock: they never see a half-written file.
 //!
 //! The file is read by whoever starts (apps read it once at start-up; do not call [`load`] per frame).
 //!
@@ -42,6 +43,8 @@ pub const FILE_NAME: &str = "settings.toml";
 pub const CORRUPT_NAME: &str = "settings.toml.corrupt";
 /// Larger files are not settings.
 const MAX_BYTES: u64 = 1 << 20;
+/// Held by [`set_in`] while it changes the file.
+const LOCK_NAME: &str = "settings.toml.lock";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ToolbarMode {
@@ -447,6 +450,7 @@ pub fn set_toolbar_mode(mode: ToolbarMode) -> io::Result<()> {
 /// else in the file as it is. A file that does not parse is set aside first and a new one is started.
 pub fn set_in(dir: &Path, key: &str, value: &str) -> Result<(), SetError> {
     validate(key, value)?;
+    let _lock = lock(dir).map_err(|e| SetError::Io(e.to_string()))?;
     let path = dir.join(FILE_NAME);
     let read = match std::fs::metadata(&path) {
         Ok(m) if m.is_file() && m.len() <= MAX_BYTES => std::fs::read_to_string(&path)
@@ -477,6 +481,25 @@ pub fn set_in(dir: &Path, key: &str, value: &str) -> Result<(), SetError> {
     }
     table.insert(leaf, Item::Value(new));
     write_atomic(&path, doc.to_string().as_bytes()).map_err(|e| SetError::Io(e.to_string()))
+}
+
+/// The lock [`set_in`] holds over read, change and write; released when the file is dropped. `None` where the platform has no
+/// file locks (wasm32).
+fn lock(dir: &Path) -> io::Result<Option<std::fs::File>> {
+    let locked = std::fs::create_dir_all(dir)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join(LOCK_NAME))
+        })
+        .and_then(|f| f.lock().map(|()| f));
+    match locked {
+        Ok(f) => Ok(Some(f)),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -655,11 +678,16 @@ pub(crate) mod tests {
             (s.toolbar, s.history.days, s.lang),
             (ToolbarMode::Full, 30, LangChoice::Fixed(Lang::Ru))
         );
-        let leftovers: Vec<_> = std::fs::read_dir(&d)
+        let mut leftovers: Vec<_> = std::fs::read_dir(&d)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(leftovers, [FILE_NAME], "no temporary file is left");
+        leftovers.sort();
+        assert_eq!(
+            leftovers,
+            [FILE_NAME, LOCK_NAME],
+            "no temporary file is left (the lock file stays)"
+        );
     }
 
     #[test]
@@ -737,5 +765,36 @@ pub(crate) mod tests {
         assert_eq!(load_in(&d).settings.toolbar, ToolbarMode::Full);
         set_in(&d, "toolbar", ToolbarMode::Simple.tag()).unwrap();
         assert_eq!(load_in(&d).settings.toolbar, ToolbarMode::Simple);
+    }
+
+    #[test]
+    fn concurrent_sets_of_different_keys_all_land() {
+        let d = tmp("concurrent");
+        let keys = [
+            ("toolbar", "simple", "full"),
+            ("theme", "light", "dark"),
+            ("xdfu", "off", "on"),
+            ("lang", "en", "ru"),
+            ("latin_alphabet", "2026", "1995"),
+            ("recent.limit", "3", "7"),
+            ("history.versions", "4", "9"),
+            ("history.days", "5", "11"),
+        ];
+        std::thread::scope(|s| {
+            for (key, a, b) in keys {
+                let d = &d;
+                s.spawn(move || {
+                    for j in 0..50 {
+                        set_in(d, key, if j % 2 == 0 { a } else { b }).unwrap();
+                    }
+                });
+            }
+        });
+        let l = load_in(&d);
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        let map = l.settings.to_map();
+        for (key, _, last) in keys {
+            assert_eq!(map[key], last, "{key}");
+        }
     }
 }
