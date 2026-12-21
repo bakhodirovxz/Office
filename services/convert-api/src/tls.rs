@@ -68,7 +68,8 @@ pub struct ConnLimits {
     /// handshake, and the wait for the head of each request including the idle wait between keep-alive requests
     pub head_timeout: std::time::Duration,
     /// a request body may take this long to start, plus one second per `body_min_rate` bytes received so far: a trickled body is cut
-    /// (P10 security review A4); 64 KiB/s lets a 100 MB upload finish in about 27 min, a slower link is cut
+    /// (P10 security review A4); 8 KiB/s (64 kbit/s, the slowest mobile data) after a 60 s start keeps slow phones working and still
+    /// cuts a slowloris drip; `max_age` bounds the whole connection
     pub body_grace: std::time::Duration,
     pub body_min_rate: u64,
 }
@@ -83,8 +84,8 @@ impl ConnLimits {
             max_age: std::time::Duration::from_secs(r.s.upload_timeout_s.max(3600) + 600),
             max_requests: 100,
             head_timeout: std::time::Duration::from_secs(10),
-            body_grace: std::time::Duration::from_secs(30),
-            body_min_rate: 64 << 10,
+            body_grace: std::time::Duration::from_secs(60),
+            body_min_rate: 8 << 10,
         }
     }
 }

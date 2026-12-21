@@ -15,10 +15,10 @@ turn, never in parallel. The wrong "harmless" comment is replaced. Test: `tests/
 ## A4 (Low): request body deadline
 
 `services/convert-api/src/tls.rs`: the listener (used by docserver and suite-serve) wraps every request body (`limit_body`). The body
-may take `body_grace` (30 s) plus one second per `body_min_rate` (64 KiB) bytes received so far, i.e. a minimum rate of 64 KiB/s after a
-30 s start; a slower body is cut (the handler sees a read error, the connection ends). A 100 MB upload on a 0.5 Mbit/s or faster link
-fits (about 27 min); a trickle of 1 B / 20 s is cut at 30 s instead of living to `max_age` (70 min). The head timeout (10 s) already
-existed. The converter's own `upload_timeout_s` is unchanged and still applies inside the route. No new dependency (no tower-http
+may take `body_grace` (60 s) plus one second per `body_min_rate` (8 KiB) bytes received so far, i.e. a minimum rate of 8 KiB/s
+(64 kbit/s, the slowest mobile data) after a 60 s start; a slower body is cut (the handler sees a read error, the connection ends). The
+first value, 64 KiB/s after 30 s, was lowered on review so slow phone links keep working; a trickle of 1 B / 20 s is cut at 60 s instead
+of living to `max_age` (70 min), which still bounds the whole connection. The head timeout (10 s) already existed. The converter's own `upload_timeout_s` is unchanged and still applies inside the route. No new dependency (no tower-http
 timeout feature: its layer is an idle timeout and does not stop a slow drip). Test: `convert-api/tests/hardening.rs`
 `a_trickled_request_body_is_cut_at_the_body_deadline`.
 
