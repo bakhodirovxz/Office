@@ -176,6 +176,50 @@ fn util_printf_accepts_limits_and_preserves_formats() {
     assert_eq!(o.value, "4096|4096|4098|4096|4096|FF|1048575|1048576|524288|a%b:+00042|   é|é界|FF");
 }
 
+#[test]
+fn string_builders_refuse_huge_results() {
+    // PdfCraft patch: 'x'.repeat(1 << 30) in a 1 KB PDF committed gigabytes; now a RangeError, in both engines.
+    for script in [
+        "'x'.repeat(1 << 30)",
+        "'ab'.repeat(2097153)",
+        "'x'.repeat(1048577)",
+        "'x'.padStart(1 << 30)",
+        "'x'.padEnd(4294967295, 'yz')",
+        "new Array(1 << 30).join('x')",
+        "new Array(4098).join('x'.repeat(1024))",
+        "var s = 'y'.repeat(1024); for (var i = 0; i < 11; i++) s += s; [s, s, 'z'].join('')",
+        "String(new Array(1 << 23))",
+    ] {
+        let o = go(script, &Event::field("Calculate", "total", ""));
+        assert!(o.error.as_deref().is_some_and(|e| e.starts_with("RangeError: the result would be too long")), "{script}: {:?}", o.error);
+        let o = xfa::run_xfa(
+            script,
+            &xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() },
+            &xfa::XfaDoc::default(),
+            &xfa_model::form(),
+            Limits::default(),
+        );
+        assert!(o.error.as_deref().is_some_and(|e| e.starts_with("RangeError: the result would be too long")), "XFA: {script}: {:?}", o.error);
+    }
+}
+
+#[test]
+fn string_builders_still_work_up_to_the_cap() {
+    let o = go(
+        "event.value = ['ab'.repeat(3), '5'.padStart(3, '0'), 'a'.padEnd(3), 'x'.padStart(1 << 30, ''), [1, null, 'c'].join('-'), \
+         [1, [2, 3]].toString(), 'abcdefgh'.repeat(1 << 19).length, new Array(1 << 20).join('').length, \
+         'x'.padEnd(1 << 22, 'ab').length, Array.prototype.join.call({ length: 2, 0: 'p', 1: 'q' }), \
+         String.prototype.repeat.call({ n: 0, toString: function () { return this.n++ ? 'y'.repeat(64) : 'xx'; } }, 1 << 18).length].join('|');",
+        &Event::field("Calculate", "total", ""),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.value, "ababab|005|a  |x|1--c|1,2,3|4194304|0|4194304|p,q|524288");
+    let o = go("var a = [1]; a.push(a); event.value = a.join('+');", &Event::field("Calculate", "total", ""));
+    assert_eq!((o.error, o.value.as_str()), (None, "1+"));
+    let o = go("String.prototype.repeat.call(null, 2)", &Event::field("Calculate", "total", ""));
+    assert!(o.error.as_deref().is_some_and(|e| e.starts_with("TypeError")), "{:?}", o.error);
+}
+
 fn assert_array_error(script: &str) {
     let o = go(script, &Event::field("Calculate", "total", ""));
     assert!(o.error.as_deref().is_some_and(|e| e.starts_with("TypeError: array length exceeds 1048576")), "{script}: {:?}", o.error);

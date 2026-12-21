@@ -547,7 +547,8 @@ impl Exporter<'_> {
                 slide.and_then(|s| page_of.get(&s)).map(|p| Target::Destination(XyzDestination::new(*p, Point::from_xy(0.0, 0.0)).into()))
             };
             let target = match &l.link.action {
-                ClickAction::Url { url } => Some(Target::Action(Action::Link(LinkAction::new(url.clone())))),
+                // Web and mail links only: a `javascript:`, `file:` or other scheme would run on a click in the reader
+                ClickAction::Url { url } if web_or_mail(url) => Some(Target::Action(Action::Link(LinkAction::new(url.clone())))),
                 ClickAction::Slide { slide } => goto(pres.slides.iter().position(|x| x.id == *slide)),
                 ClickAction::NextSlide => goto(Some(i + 1)),
                 ClickAction::PreviousSlide => goto(i.checked_sub(1)),
@@ -673,6 +674,12 @@ fn to_path(bp: &kurbo::BezPath) -> Option<krilla::geom::Path> {
         }
     }
     pb.finish()
+}
+
+/// Whether a slide's URL link may become a PDF `/URI` action: http, https and mailto only (the rule of
+/// `deckcraft_anim::show::safe_url` and wordcraft's `is_web_or_mail_link`).
+fn web_or_mail(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s)))
 }
 
 #[cfg(test)]
