@@ -4880,6 +4880,34 @@ fn xfa_scripts_stay_off_with_javascript_off() {
     assert!(!s.get(id).unwrap().xfa_scripts_off(), "the preference, not a script that ran away");
 }
 
+/// PdfCraft patch: with JavaScript off, a document's scripts are held back until the user allows
+/// them in that one document; its opening scripts then run when it is opened again.
+#[test]
+fn held_back_scripts_run_only_in_the_document_that_allows_them() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    s.set_javascript(false);
+    let id = s.open("scripted.pdf", None, bytes.clone(), None).expect("opens");
+    let other = s.open("other.pdf", None, bytes, None).expect("opens");
+    let plain = s.open("plain.pdf", None, Arc::new(half_red_page()), None).expect("opens");
+    let qty = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value.clone();
+    assert!(s.get(id).unwrap().has_scripts() && !s.get(plain).unwrap().has_scripts());
+    assert!(!s.scripts_on(id) && qty(&s, id).is_empty(), "the initialize script is held back");
+    assert!(s.run_javascript(id, "", Some("addRow")).is_err());
+
+    assert!(s.allow_scripts(id));
+    let opened = s.get(id).unwrap().bytes.clone();
+    s.reload(id, opened).expect("reopens");
+    assert!(s.scripts_on(id) && !s.scripts_on(other));
+    assert_eq!(qty(&s, id), ["2"], "the initialize script ran on reopening");
+    assert!(s.run_javascript(id, "", Some("addRow")).is_ok());
+    assert!(qty(&s, other).is_empty() && s.run_javascript(other, "", Some("addRow")).is_err(), "other documents stay held back");
+    // Scripts of the scripted AcroForm run once allowed, too.
+    let form = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    assert!(s.get(form).unwrap().has_scripts() && s.run_javascript(form, "1", None).is_err());
+    assert!(s.allow_scripts(form) && s.run_javascript(form, "1", None).is_ok());
+}
+
 #[test]
 fn hostile_xfa_scripts_cannot_hang_or_bloat_the_document() {
     // A calculate script that adds a row every time it runs, a click script that loops on

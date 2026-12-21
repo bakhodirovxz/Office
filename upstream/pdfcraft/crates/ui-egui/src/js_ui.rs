@@ -75,6 +75,26 @@ impl PdfCraftApp {
         }
     }
 
+    /// PdfCraft patch: the notice bar's Enable scripts. Tab `i`'s document runs its own scripts
+    /// until it is closed (the apps open documents with JavaScript off). A document without
+    /// unsaved changes opens again in place, so the scripts that run on opening (an XFA form's)
+    /// run now; one with unsaved changes keeps them, and its scripts run from the next change.
+    pub fn enable_scripts(&mut self, i: usize) {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return };
+        self.session.allow_scripts(id);
+        let Some(bytes) = self.session.get(id).filter(|d| !d.dirty).map(|d| d.bytes.clone()) else { return };
+        match self.session.reload(id, bytes) {
+            Ok(()) => {
+                if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
+                    view.document_replaced(&doc.info);
+                }
+                let out = self.session.take_js_output(id);
+                self.handle_js(id, out);
+            }
+            Err(e) => self.notify_error(e),
+        }
+    }
+
     /// Run a push button's JavaScript (its Mouse Up action).
     pub fn run_button_script(&mut self, id: DocId, field: &str, script: &str) {
         // A script reads the fields: include what's still being typed in one (#166).
@@ -163,7 +183,8 @@ fn buttons(ui: &mut egui::Ui, primary: &str, others: &[&str]) -> Option<String> 
 pub(crate) fn console_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
     ui.label(egui::RichText::new(tl!("JavaScript Console")).font(theme::semibold(18.0)));
     ui.add_space(6.0);
-    if !app.session.javascript() {
+    // PdfCraft patch: the active document's scripts may be on (Enable scripts) with JavaScript off.
+    if !app.active_ids().map_or(app.session.javascript(), |(_, id)| app.session.scripts_on(id)) {
         ui.label(egui::RichText::new(tl!("JavaScript is turned off (Preferences ▸ JavaScript).")).small().color(t.text_muted));
     }
     egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {

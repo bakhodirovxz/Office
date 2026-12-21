@@ -391,6 +391,9 @@ pub struct DocView {
     /// The snapshot notice bar's Close was clicked: the tab closes at the top of the next
     /// frame, where no document borrow is held (the bar itself can't close it).
     pub close_requested: bool,
+    /// PdfCraft patch: the notice bar's Enable scripts was clicked; acted on at the top of the
+    /// next frame, like `close_requested`.
+    pub scripts_requested: bool,
     /// A historical snapshot of another document (see [`Snapshot`]): `None` for real documents.
     pub snapshot: Option<Snapshot>,
     /// Two-page view: show the first page alone, as a cover (View ▸ Page display).
@@ -713,6 +716,7 @@ impl DocView {
             scripts_off_noted: false,
             disk_changed: false,
             close_requested: false,
+            scripts_requested: false,
             snapshot: None,
             cover: false,
             back: Vec::new(),
@@ -2390,6 +2394,9 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
         }
         return;
     }
+    if std::mem::take(&mut app.views[index].scripts_requested) {
+        app.enable_scripts(index);
+    }
     let Some(doc) = app.session.get(app.views[index].id) else { return };
     let info = &doc.info;
     if info.pages.is_empty() {
@@ -2411,7 +2418,9 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     // Opened without the owner password and something is restricted.
     let secured = doc.security_summary().is_some_and(|s| !(s.owner || (s.permissions.modify() && s.permissions.assemble())));
     let repaired = !doc.repair_log().is_empty();
-    match notices(view, doc, secured, repaired, crate::sign_ui::banner(&doc.signatures), ui, &t) {
+    // PdfCraft patch: the apps open documents with JavaScript off; scripts are held back until allowed.
+    let held = doc.has_scripts() && !app.session.scripts_on(view.id);
+    match notices(view, doc, secured, repaired, held, crate::sign_ui::banner(&doc.signatures), ui, &t) {
         #[cfg(not(target_arch = "wasm32"))]
         Some(Notice::Reload) => app.watch.reload_request = Some(view.id),
         #[cfg(target_arch = "wasm32")]
@@ -2429,6 +2438,7 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
         Some(Notice::Signatures) => app.right = Some(RightPanel::Signatures),
         Some(Notice::FieldHighlights(on)) => app.view_defaults.highlight_fields = on,
         Some(Notice::Console) => app.dialog = Some(crate::Dialog::JsConsole),
+        Some(Notice::EnableScripts) => view.scripts_requested = true,
         None => {}
     }
     // No dialog, close prompt or palette over the page: only then does page input count.
@@ -4419,6 +4429,8 @@ enum Notice {
     Unlock,
     /// Close this historical snapshot tab (View signed version / View revision).
     Close,
+    /// PdfCraft patch: run this document's scripts (they were held back with JavaScript off).
+    EnableScripts,
 }
 
 /// The notice bar above the pages: a file changed on disk first, then what a historical
@@ -4429,12 +4441,14 @@ fn notices(
     doc: &pdfcraft_engine::Document,
     secured: bool,
     repaired: bool,
+    held: bool,
     signed: Option<(&str, Color32, &str, String)>,
     ui: &mut egui::Ui,
     t: &Tokens,
 ) -> Option<Notice> {
     let info = &doc.info;
     let xfa = doc.xfa.as_ref();
+    let held_text = tl!("This document contains scripts. They are off for your safety.");
     // The file changed on disk while this document has unsaved changes (#431): ask before
     // replacing it, ahead of every other notice.
     if view.disk_changed {
@@ -4484,11 +4498,21 @@ fn notices(
     }
     if let Some((icon, color, template, arg)) = signed {
         let mut open = false;
-        notice_bar(ui, t, icon, color, crate::i18n::fmt(tl!(template), &[("by", &arg)]), |ui| {
+        let mut enable = false;
+        let mut text = crate::i18n::fmt(tl!(template), &[("by", &arg)]);
+        // PdfCraft patch: a signed document's held-back scripts are said on its signature bar.
+        if held {
+            text = format!("{text} {held_text}");
+        }
+        notice_bar(ui, t, icon, color, text, |ui| {
             if crate::widgets::pill_button(ui, tl!("Signature panel"), false).clicked() {
                 open = true;
             }
+            enable = held && crate::widgets::pill_button(ui, tl!("Enable scripts"), true).clicked();
         });
+        if enable {
+            return Some(Notice::EnableScripts);
+        }
         return open.then_some(Notice::Signatures);
     }
     if view.notice_dismissed {
@@ -4556,6 +4580,13 @@ fn notices(
     } else {
         None
     };
+    // PdfCraft patch: scripts held back are said after what the document is, as security is.
+    let msg = match msg {
+        Some((icon, text, fields)) if held => Some((icon, format!("{text} {held_text}"), fields)),
+        None if held => Some(("shield-check", held_text.to_string(), false)),
+        msg => msg,
+    };
+    let mut enable_scripts = false;
     let (icon, text, fields) = msg?;
     notice_bar(ui, t, icon, t.accent_text, text, |ui| {
         if icons::button(ui, "x", 22.0, false, tl!("Dismiss")).clicked() {
@@ -4571,6 +4602,9 @@ fn notices(
         if scripts_off && crate::widgets::pill_button(ui, tl!("JavaScript Console"), false).clicked() {
             open_console = true;
         }
+        if held && crate::widgets::pill_button(ui, tl!("Enable scripts"), true).clicked() {
+            enable_scripts = true;
+        }
         if secured && crate::widgets::pill_button(ui, tl!("Security settings"), false).clicked() {
             open_security = true;
         }
@@ -4581,6 +4615,9 @@ fn notices(
             open_repairs = true;
         }
     });
+    if enable_scripts {
+        return Some(Notice::EnableScripts);
+    }
     if open_repairs {
         return Some(Notice::Repairs);
     }
