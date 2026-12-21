@@ -10,10 +10,10 @@ Tests `held_back_scripts_run_only_in_the_document_that_allows_them` (engine) and
 ---
 
 diff --git a/apps/pdfcraft-web/src/main.rs b/apps/pdfcraft-web/src/main.rs
-index a35d73f7..aa4e2234 100644
+index e6b4fb2..f8e1190 100644
 --- a/apps/pdfcraft-web/src/main.rs
 +++ b/apps/pdfcraft-web/src/main.rs
-@@ -23,6 +23,8 @@ fn main() {
+@@ -24,6 +24,8 @@ fn main() {
                  options,
                  Box::new(|cc| {
                      let mut app = PdfCraftApp::new();
@@ -23,7 +23,7 @@ index a35d73f7..aa4e2234 100644
                      if let Some(json) = cc.storage.and_then(|s| s.get_string("pdfcraft").or_else(|| s.get_string("printcraft"))) {
                          app.restore(&json);
 diff --git a/apps/pdfcraft/src/main.rs b/apps/pdfcraft/src/main.rs
-index 9868a5fb..a52d7680 100644
+index 9868a5f..a52d768 100644
 --- a/apps/pdfcraft/src/main.rs
 +++ b/apps/pdfcraft/src/main.rs
 @@ -371,6 +371,8 @@ fn app_creator<'a>(
@@ -36,7 +36,7 @@ index 9868a5fb..a52d7680 100644
          app.units = pdfcraft_ui_egui::units::Unit::system();
          #[cfg(target_os = "linux")]
 diff --git a/crates/engine/src/js.rs b/crates/engine/src/js.rs
-index b797bc8d..80755e90 100644
+index b797bc8..80755e9 100644
 --- a/crates/engine/src/js.rs
 +++ b/crates/engine/src/js.rs
 @@ -175,6 +175,20 @@ impl Session {
@@ -70,10 +70,10 @@ index b797bc8d..80755e90 100644
          }
          let doc = self.get(id).ok_or(EditError::NoDocument)?;
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
-index 182a584b..0f20e84d 100644
+index 1042378..59e3d8c 100644
 --- a/crates/engine/src/lib.rs
 +++ b/crates/engine/src/lib.rs
-@@ -396,6 +396,9 @@ pub struct Document {
+@@ -398,6 +398,9 @@ pub struct Document {
      xfa_template: Option<Arc<pdfcraft_xfa::model::Template>>,
      /// A script of the XFA form ran away, so its scripts are off (see [`Document::xfa_scripts_off`]).
      xfa_scripts_off: bool,
@@ -83,7 +83,7 @@ index 182a584b..0f20e84d 100644
      /// A content-only refresh keeps `info` from before the edit; an edit may have added or
      /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
      fonts_stale: bool,
-@@ -494,6 +497,12 @@ impl Document {
+@@ -496,6 +499,12 @@ impl Document {
          self.xfa_scripts_off
      }
  
@@ -96,7 +96,7 @@ index 182a584b..0f20e84d 100644
      /// PDF Optimizer ▸ Audit space usage.
      pub fn audit_space(&self) -> Vec<optimize::SpaceUse> {
          self.editor.as_ref().map(|e| optimize::audit_space(&e.cos, self.bytes.len() as u64)).unwrap_or_default()
-@@ -3626,6 +3635,7 @@ impl Session {
+@@ -3629,6 +3638,7 @@ impl Session {
              xfa,
              xfa_template: None,
              xfa_scripts_off: false,
@@ -104,7 +104,7 @@ index 182a584b..0f20e84d 100644
              fonts_stale: false,
              xfa_warnings: Vec::new(),
              edit_notices: Vec::new(),
-@@ -3640,7 +3650,7 @@ impl Session {
+@@ -3643,7 +3653,7 @@ impl Session {
      pub fn apply(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
          let now = self.now();
          let today = self.today();
@@ -113,12 +113,13 @@ index 182a584b..0f20e84d 100644
          let doc = self.doc_mut(id)?;
          doc.edit_notices.clear();
          let name = doc.name.clone();
-@@ -4231,12 +4241,16 @@ impl Session {
+@@ -4249,13 +4259,17 @@ impl Session {
      pub fn reload(&mut self, id: DocId, bytes: Arc<Vec<u8>>) -> Result<(), OpenError> {
          let old = self.docs.iter().position(|d| d.id == id).ok_or_else(|| OpenError::Invalid("the document is not open".into()))?;
          let doc = &self.docs[old];
 -        let (name, path, generation) = (doc.name.clone(), doc.path.clone(), doc.generation);
 +        let (name, path, generation, allowed) = (doc.name.clone(), doc.path.clone(), doc.generation, doc.scripts_allowed);
+         let view_only = doc.view_only.then(|| doc.read_only_reason.clone());
          let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
 -        let new_id = self.open(name, path, bytes, password.as_deref())?;
 +        // Scripts the user allowed in this document run on reopening too.
@@ -133,7 +134,7 @@ index 182a584b..0f20e84d 100644
          // one; there is nothing new to autosave.
          doc.generation = generation + 1;
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 042f88a9..7838012d 100644
+index 15acc3f..672b1a1 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
 @@ -4880,6 +4880,34 @@ fn xfa_scripts_stay_off_with_javascript_off() {
@@ -172,7 +173,7 @@ index 042f88a9..7838012d 100644
  fn hostile_xfa_scripts_cannot_hang_or_bloat_the_document() {
      // A calculate script that adds a row every time it runs, a click script that loops on
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index eb9244a2..b1035c25 100644
+index eb9244a..b1035c2 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
 @@ -391,6 +391,9 @@ pub struct DocView {
@@ -304,7 +305,7 @@ index eb9244a2..b1035c25 100644
          return Some(Notice::Repairs);
      }
 diff --git a/crates/ui-egui/src/i18n/ar.tsv b/crates/ui-egui/src/i18n/ar.tsv
-index 8697887e..066cf142 100644
+index 8697887..066cf14 100644
 --- a/crates/ui-egui/src/i18n/ar.tsv
 +++ b/crates/ui-egui/src/i18n/ar.tsv
 @@ -2711,3 +2711,5 @@ certificate	Version	الإصدار
@@ -314,7 +315,7 @@ index 8697887e..066cf142 100644
 +	This document contains scripts. They are off for your safety.	يحتوي هذا المستند على سكربتات. أُوقفت حفاظًا على أمانك.
 +	Enable scripts	تشغيل السكربتات
 diff --git a/crates/ui-egui/src/i18n/bg.tsv b/crates/ui-egui/src/i18n/bg.tsv
-index 813a2c7a..4feee41c 100644
+index 813a2c7..4feee41 100644
 --- a/crates/ui-egui/src/i18n/bg.tsv
 +++ b/crates/ui-egui/src/i18n/bg.tsv
 @@ -2397,3 +2397,5 @@ animation effects	Off	Изключени
@@ -324,7 +325,7 @@ index 813a2c7a..4feee41c 100644
 +	This document contains scripts. They are off for your safety.	Този документ съдържа скриптове. За ваша безопасност те са изключени.
 +	Enable scripts	Включване на скриптовете
 diff --git a/crates/ui-egui/src/i18n/cs.tsv b/crates/ui-egui/src/i18n/cs.tsv
-index 99363255..475f21b0 100644
+index 9936325..475f21b 100644
 --- a/crates/ui-egui/src/i18n/cs.tsv
 +++ b/crates/ui-egui/src/i18n/cs.tsv
 @@ -2508,3 +2508,5 @@ animation effects	Off	Vypnuto
@@ -334,7 +335,7 @@ index 99363255..475f21b0 100644
 +	This document contains scripts. They are off for your safety.	Tento dokument obsahuje skripty. Z bezpečnostních důvodů jsou vypnuté.
 +	Enable scripts	Zapnout skripty
 diff --git a/crates/ui-egui/src/i18n/de.tsv b/crates/ui-egui/src/i18n/de.tsv
-index 4d9207eb..451a1ef4 100644
+index 4d9207e..451a1ef 100644
 --- a/crates/ui-egui/src/i18n/de.tsv
 +++ b/crates/ui-egui/src/i18n/de.tsv
 @@ -2435,3 +2435,5 @@ animation effects	Off	Aus
@@ -344,7 +345,7 @@ index 4d9207eb..451a1ef4 100644
 +	This document contains scripts. They are off for your safety.	Dieses Dokument enthält Skripte. Zu deiner Sicherheit sind sie ausgeschaltet.
 +	Enable scripts	Skripte einschalten
 diff --git a/crates/ui-egui/src/i18n/el.tsv b/crates/ui-egui/src/i18n/el.tsv
-index 06fe2b54..a191b5dc 100644
+index 06fe2b5..a191b5d 100644
 --- a/crates/ui-egui/src/i18n/el.tsv
 +++ b/crates/ui-egui/src/i18n/el.tsv
 @@ -2440,3 +2440,5 @@ animation effects	Off	Ανενεργά
@@ -354,7 +355,7 @@ index 06fe2b54..a191b5dc 100644
 +	This document contains scripts. They are off for your safety.	Αυτό το έγγραφο περιέχει σενάρια. Για την ασφάλειά σας είναι απενεργοποιημένα.
 +	Enable scripts	Ενεργοποίηση σεναρίων
 diff --git a/crates/ui-egui/src/i18n/es.tsv b/crates/ui-egui/src/i18n/es.tsv
-index 79c66899..862c95fb 100644
+index 79c6689..862c95f 100644
 --- a/crates/ui-egui/src/i18n/es.tsv
 +++ b/crates/ui-egui/src/i18n/es.tsv
 @@ -2574,3 +2574,5 @@ animation effects	Off	Desactivados
@@ -364,7 +365,7 @@ index 79c66899..862c95fb 100644
 +	This document contains scripts. They are off for your safety.	Este documento contiene scripts. Están desactivados por tu seguridad.
 +	Enable scripts	Activar scripts
 diff --git a/crates/ui-egui/src/i18n/fr.tsv b/crates/ui-egui/src/i18n/fr.tsv
-index 9bdcf0bc..30692e07 100644
+index 9bdcf0b..30692e0 100644
 --- a/crates/ui-egui/src/i18n/fr.tsv
 +++ b/crates/ui-egui/src/i18n/fr.tsv
 @@ -2434,3 +2434,5 @@ animation effects	Off	Désactivés
@@ -374,7 +375,7 @@ index 9bdcf0bc..30692e07 100644
 +	This document contains scripts. They are off for your safety.	Ce document contient des scripts. Ils sont désactivés pour votre sécurité.
 +	Enable scripts	Activer les scripts
 diff --git a/crates/ui-egui/src/i18n/hu.tsv b/crates/ui-egui/src/i18n/hu.tsv
-index d537677c..7ea95b3e 100644
+index d537677..7ea95b3 100644
 --- a/crates/ui-egui/src/i18n/hu.tsv
 +++ b/crates/ui-egui/src/i18n/hu.tsv
 @@ -2433,3 +2433,5 @@ animation effects	Off	Ki
@@ -384,7 +385,7 @@ index d537677c..7ea95b3e 100644
 +	This document contains scripts. They are off for your safety.	Ez a dokumentum szkripteket tartalmaz. A biztonságod érdekében ki vannak kapcsolva.
 +	Enable scripts	Szkriptek bekapcsolása
 diff --git a/crates/ui-egui/src/i18n/it.tsv b/crates/ui-egui/src/i18n/it.tsv
-index 35cba7a4..1cec5eae 100644
+index 35cba7a..1cec5ea 100644
 --- a/crates/ui-egui/src/i18n/it.tsv
 +++ b/crates/ui-egui/src/i18n/it.tsv
 @@ -2646,3 +2646,5 @@ certificate	Key usage	Utilizzo chiave
@@ -394,7 +395,7 @@ index 35cba7a4..1cec5eae 100644
 +	This document contains scripts. They are off for your safety.	Questo documento contiene script. Sono disattivati per la tua sicurezza.
 +	Enable scripts	Attiva gli script
 diff --git a/crates/ui-egui/src/i18n/ja.tsv b/crates/ui-egui/src/i18n/ja.tsv
-index e845a736..aee24a18 100644
+index e845a73..aee24a1 100644
 --- a/crates/ui-egui/src/i18n/ja.tsv
 +++ b/crates/ui-egui/src/i18n/ja.tsv
 @@ -2434,3 +2434,5 @@ animation effects	Off	オフ
@@ -404,7 +405,7 @@ index e845a736..aee24a18 100644
 +	This document contains scripts. They are off for your safety.	この文書にはスクリプトが含まれています。安全のため無効になっています。
 +	Enable scripts	スクリプトを有効にする
 diff --git a/crates/ui-egui/src/i18n/kk.tsv b/crates/ui-egui/src/i18n/kk.tsv
-index 9acb4ec1..d74f0a69 100644
+index 9acb4ec..d74f0a6 100644
 --- a/crates/ui-egui/src/i18n/kk.tsv
 +++ b/crates/ui-egui/src/i18n/kk.tsv
 @@ -2432,3 +2432,5 @@ animation effects	Off	Өшірулі
@@ -414,7 +415,7 @@ index 9acb4ec1..d74f0a69 100644
 +	This document contains scripts. They are off for your safety.	Бұл құжатта скрипттер бар. Қауіпсіздігіңіз үшін олар өшірулі.
 +	Enable scripts	Скрипттерді қосу
 diff --git a/crates/ui-egui/src/i18n/lt.tsv b/crates/ui-egui/src/i18n/lt.tsv
-index d1dfc330..509aa793 100644
+index d1dfc33..509aa79 100644
 --- a/crates/ui-egui/src/i18n/lt.tsv
 +++ b/crates/ui-egui/src/i18n/lt.tsv
 @@ -2685,3 +2685,5 @@ key	Space	Tarpas
@@ -424,7 +425,7 @@ index d1dfc330..509aa793 100644
 +	This document contains scripts. They are off for your safety.	Šiame dokumente yra scenarijų. Jūsų saugumui jie išjungti.
 +	Enable scripts	Įjungti scenarijus
 diff --git a/crates/ui-egui/src/i18n/pl.tsv b/crates/ui-egui/src/i18n/pl.tsv
-index c432a6a9..ac9f2d3b 100644
+index c432a6a..ac9f2d3 100644
 --- a/crates/ui-egui/src/i18n/pl.tsv
 +++ b/crates/ui-egui/src/i18n/pl.tsv
 @@ -2410,3 +2410,5 @@ animation effects	Off	Wyłączone
@@ -434,7 +435,7 @@ index c432a6a9..ac9f2d3b 100644
 +	This document contains scripts. They are off for your safety.	Ten dokument zawiera skrypty. Ze względów bezpieczeństwa są wyłączone.
 +	Enable scripts	Włącz skrypty
 diff --git a/crates/ui-egui/src/i18n/pt-br.tsv b/crates/ui-egui/src/i18n/pt-br.tsv
-index 89ff80f9..d0171928 100644
+index 89ff80f..d017192 100644
 --- a/crates/ui-egui/src/i18n/pt-br.tsv
 +++ b/crates/ui-egui/src/i18n/pt-br.tsv
 @@ -2448,3 +2448,5 @@ animation effects	Off	Desativados
@@ -444,7 +445,7 @@ index 89ff80f9..d0171928 100644
 +	This document contains scripts. They are off for your safety.	Este documento contém scripts. Eles estão desativados para sua segurança.
 +	Enable scripts	Ativar scripts
 diff --git a/crates/ui-egui/src/i18n/ru.tsv b/crates/ui-egui/src/i18n/ru.tsv
-index 75c16094..68157e33 100644
+index 75c1609..68157e3 100644
 --- a/crates/ui-egui/src/i18n/ru.tsv
 +++ b/crates/ui-egui/src/i18n/ru.tsv
 @@ -2347,3 +2347,5 @@ animation effects	Off	Выкл
@@ -454,7 +455,7 @@ index 75c16094..68157e33 100644
 +	This document contains scripts. They are off for your safety.	Этот документ содержит скрипты. Для вашей безопасности они выключены.
 +	Enable scripts	Включить скрипты
 diff --git a/crates/ui-egui/src/i18n/sl.tsv b/crates/ui-egui/src/i18n/sl.tsv
-index dd169bc9..c98ab2ee 100644
+index dd169bc..c98ab2e 100644
 --- a/crates/ui-egui/src/i18n/sl.tsv
 +++ b/crates/ui-egui/src/i18n/sl.tsv
 @@ -2439,3 +2439,5 @@ animation effects	Off	Izklopljeni
@@ -464,7 +465,7 @@ index dd169bc9..c98ab2ee 100644
 +	This document contains scripts. They are off for your safety.	Ta dokument vsebuje skripte. Zaradi vaše varnosti so izklopljeni.
 +	Enable scripts	Vklopi skripte
 diff --git a/crates/ui-egui/src/i18n/te.tsv b/crates/ui-egui/src/i18n/te.tsv
-index 47aee36f..05f70732 100644
+index 47aee36..05f7073 100644
 --- a/crates/ui-egui/src/i18n/te.tsv
 +++ b/crates/ui-egui/src/i18n/te.tsv
 @@ -2343,3 +2343,5 @@ animation effects	Off	ఆఫ్
@@ -474,7 +475,7 @@ index 47aee36f..05f70732 100644
 +	This document contains scripts. They are off for your safety.	ఈ పత్రంలో స్క్రిప్ట్‌లు ఉన్నాయి. మీ భద్రత కోసం అవి ఆపివేయబడ్డాయి.
 +	Enable scripts	స్క్రిప్ట్‌లను ఆన్ చేయి
 diff --git a/crates/ui-egui/src/i18n/tr.tsv b/crates/ui-egui/src/i18n/tr.tsv
-index 95ca0b60..4f0f22be 100644
+index 95ca0b6..4f0f22b 100644
 --- a/crates/ui-egui/src/i18n/tr.tsv
 +++ b/crates/ui-egui/src/i18n/tr.tsv
 @@ -2430,3 +2430,5 @@ animation effects	Off	Kapalı
@@ -484,7 +485,7 @@ index 95ca0b60..4f0f22be 100644
 +	This document contains scripts. They are off for your safety.	Bu belge komut dosyaları içeriyor. Güvenliğiniz için kapalılar.
 +	Enable scripts	Komut dosyalarını aç
 diff --git a/crates/ui-egui/src/i18n/uk.tsv b/crates/ui-egui/src/i18n/uk.tsv
-index 7993a061..09debfc7 100644
+index 7993a06..09debfc 100644
 --- a/crates/ui-egui/src/i18n/uk.tsv
 +++ b/crates/ui-egui/src/i18n/uk.tsv
 @@ -2456,3 +2456,5 @@ animation effects	Off	Вимкнено
@@ -494,7 +495,7 @@ index 7993a061..09debfc7 100644
 +	This document contains scripts. They are off for your safety.	Цей документ містить сценарії. Для вашої безпеки їх вимкнено.
 +	Enable scripts	Увімкнути сценарії
 diff --git a/crates/ui-egui/src/i18n/vi.tsv b/crates/ui-egui/src/i18n/vi.tsv
-index bae599bf..87fcab01 100644
+index bae599b..87fcab0 100644
 --- a/crates/ui-egui/src/i18n/vi.tsv
 +++ b/crates/ui-egui/src/i18n/vi.tsv
 @@ -2687,3 +2687,5 @@ key	Space	Space
@@ -504,7 +505,7 @@ index bae599bf..87fcab01 100644
 +	This document contains scripts. They are off for your safety.	Tài liệu này có script. Các script đã bị tắt để bảo vệ bạn.
 +	Enable scripts	Bật script
 diff --git a/crates/ui-egui/src/i18n/zh-hans.tsv b/crates/ui-egui/src/i18n/zh-hans.tsv
-index 1ddecc65..15ed025a 100644
+index 1ddecc6..15ed025 100644
 --- a/crates/ui-egui/src/i18n/zh-hans.tsv
 +++ b/crates/ui-egui/src/i18n/zh-hans.tsv
 @@ -2398,3 +2398,5 @@ animation effects	Off	关
@@ -514,7 +515,7 @@ index 1ddecc65..15ed025a 100644
 +	This document contains scripts. They are off for your safety.	此文档包含脚本。为了你的安全，脚本已关闭。
 +	Enable scripts	启用脚本
 diff --git a/crates/ui-egui/src/i18n/zh-hant.tsv b/crates/ui-egui/src/i18n/zh-hant.tsv
-index bb5ec364..9fc4434b 100644
+index bb5ec36..9fc4434 100644
 --- a/crates/ui-egui/src/i18n/zh-hant.tsv
 +++ b/crates/ui-egui/src/i18n/zh-hant.tsv
 @@ -2384,3 +2384,5 @@ animation effects	Off	關
@@ -524,7 +525,7 @@ index bb5ec364..9fc4434b 100644
 +	This document contains scripts. They are off for your safety.	此文件包含指令碼。為了你的安全，指令碼已關閉。
 +	Enable scripts	啟用指令碼
 diff --git a/crates/ui-egui/src/js_ui.rs b/crates/ui-egui/src/js_ui.rs
-index df461fc6..bdb60aef 100644
+index df461fc..bdb60ae 100644
 --- a/crates/ui-egui/src/js_ui.rs
 +++ b/crates/ui-egui/src/js_ui.rs
 @@ -75,6 +75,26 @@ impl PdfCraftApp {
@@ -565,10 +566,10 @@ index df461fc6..bdb60aef 100644
      }
      egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d4c194a6..d063c681 100644
+index 5902b6f..d333cf2 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
-@@ -2300,7 +2300,8 @@ impl PdfCraftApp {
+@@ -2306,7 +2306,8 @@ impl PdfCraftApp {
              "digital_ids": self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).collect::<Vec<_>>(),
              "trusted": trusted,
              "custom_stamps": stamps_ui::encode(&self.custom_stamps),
@@ -578,7 +579,7 @@ index d4c194a6..d063c681 100644
              "actions": actions_ui::encode(&self.custom_actions),
              "combine_columns": self.combine_columns.to_json(),
              "combine_view": self.combine_view.as_str(),
-@@ -2465,7 +2466,7 @@ impl PdfCraftApp {
+@@ -2471,7 +2472,7 @@ impl PdfCraftApp {
          }
          self.custom_stamps = stamps_ui::decode(&v["custom_stamps"]);
          self.custom_actions = actions_ui::decode(&v["actions"]);
@@ -588,7 +589,7 @@ index d4c194a6..d063c681 100644
          }
          if let Ok(pems) = serde_json::from_value::<Vec<String>>(v["trusted"].clone()) {
 diff --git a/crates/ui-egui/tests/javascript.rs b/crates/ui-egui/tests/javascript.rs
-index 2d525104..700ed0cd 100644
+index 2d52510..700ed0c 100644
 --- a/crates/ui-egui/tests/javascript.rs
 +++ b/crates/ui-egui/tests/javascript.rs
 @@ -7,14 +7,28 @@ use pdfcraft_ui_egui::{Dialog, PdfCraftApp};
