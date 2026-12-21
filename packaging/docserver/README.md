@@ -163,6 +163,9 @@ Your own Android or iOS app can embed the editor in a WebView with the same Docs
   Without a web base URL (no base, `file://`, an app scheme) the page has no origin; that works only with
   `DOCSERVER_ALLOW_OPAQUE_ORIGIN=1` (it removes the frame check for everyone, see dropin.md D3b). Otherwise the editor never opens and
   `onError` arrives after 30 s.
+  With the switch on, the editor wrapper also posts its events (and export links) to `'*'` and sends no `frame-ancestors`, so a page of any
+  site, including a sandboxed `null`-origin frame, can embed the wrapper and receive them. The config token stays the bearer capability
+  (an attacker needs a config signed for that document), so leave the switch off unless a WebView needs it.
 
 A phone gets the desktop UI of every editor, made to work on a narrow touch screen, with or without `"type": "mobile"` in the
 config. In Docs the user can switch to the phone layout with the status bar's Phone button and back; the choice is kept per device.
