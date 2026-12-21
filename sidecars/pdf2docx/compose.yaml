@@ -1,0 +1,33 @@
+# Production recipe for the pdf2docx sidecar (B7). The operator builds the image themselves (see Dockerfile, fetch-wheels.sh); this
+# file ships no pre-built AGPL image. The sidecar is a separate container that the converter reaches over HTTP only.
+#
+# Networks: `internal` has no route out (`internal: true`), so the sidecar has no egress. The converter is on `internal` (to reach
+# the sidecar) and on `front` (to serve its own port). There is no relay and no published port on the sidecar. Check:
+#   docker network inspect <project>_internal    # "Internal": true, only the two services attached
+#   docker inspect <project>-pdf2docx-1          # no "bridge" network, no published ports
+#
+# `run.sh` next to this file is for developers on one machine only: it puts a relay container on the default bridge.
+services:
+  pdf2docx:
+    image: ${PDF2DOCX_IMAGE:-office/pdf2docx:local}   # build it: docker build -t office/pdf2docx:local sidecars/pdf2docx
+    networks: [internal]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=512m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 2
+    pids_limit: 128
+    restart: unless-stopped
+  convert-api:
+    image: ${CONVERT_API_IMAGE:?set CONVERT_API_IMAGE to your converter image}
+    networks: [internal, front]
+    environment:
+      CONVERT_PDF2DOCX_URL: http://pdf2docx:8080
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [pdf2docx]
+networks:
+  internal:
+    internal: true
+  front: {}

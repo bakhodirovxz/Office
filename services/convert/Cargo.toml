@@ -37,11 +37,9 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 # Blocking HTTP client for the sidecars, no TLS (they sit on an internal network): MIT OR Apache-2.0. PLAN 2.1.
 ureq = { version = "3", default-features = false }
+# OS memory limit for the tool processes (B4): Windows Job Object process-memory limit, Linux RLIMIT_DATA. Ours; holds the only `unsafe`
+suite-oslimit = { path = "../suite-oslimit" }
 
 [target.'cfg(not(windows))'.dependencies]
 # The OS locale for the CLI's default `--locale` off Windows (on Windows main.rs reads the regional format from the registry): MIT OR Apache-2.0
 sys-locale = "0.3"
-
-[target.'cfg(windows)'.dependencies]
-# safe wrapper over Win32 Job Objects (kill-on-close, memory limit); keeps our crates free of `unsafe`
-win32job = "2"

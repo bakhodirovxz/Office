@@ -1,6 +1,6 @@
 //! Test-only stand-in for a domain CLI (PLAN WP2 step 5). The first argument picks the fault; the integration tests in
 //! `tests/fault.rs` run the executor against it.
-//!   sleep SECS | exit1 | panic | abort | alloc MB | empty PATH | truncated PATH | ok PATH [TEXT] | warn PATH
+//!   sleep SECS | exit1 | panic | abort | alloc MB | allocbig MB | fill PATH MB | empty PATH | truncated PATH | ok PATH [TEXT] | warn PATH
 //!   two A B (writes both) | translit PATH JSON (prints JSON on stdout) | silent (writes nothing, exit 0)
 //! and the shapes the planner really emits, so `convert_file` can run end to end without a domain CLI:
 //!   convert IN OUT | run ... (--out/--save OUT, or a file.exportPdf path) | info FILE (fails when the file holds BADINFO)
@@ -38,6 +38,24 @@ fn main() {
             }
             std::thread::sleep(std::time::Duration::from_secs(2));
             std::hint::black_box(&hold);
+        }
+        // one allocation of MB in a single step: only an OS limit stops this one before it is committed (B4)
+        "allocbig" => {
+            let mb: usize = arg(1).parse().unwrap_or(4096);
+            let hold = vec![1u8; mb << 20];
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            std::hint::black_box(&hold);
+        }
+        // write MB of zeros to PATH, then wait (B5)
+        "fill" => {
+            use std::io::Write;
+            let mut f = std::fs::File::create(arg(1)).unwrap();
+            let chunk = vec![0u8; 1 << 20];
+            for _ in 0..arg(2).parse::<usize>().unwrap_or(1) {
+                f.write_all(&chunk).unwrap();
+            }
+            f.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(30));
         }
         "empty" => std::fs::write(arg(1), b"").unwrap(),
         // a zip header and nothing else: right magic, unreadable directory

@@ -1,5 +1,5 @@
 """PDF -> DOCX sidecar HTTP layer (stdlib only). API: docs/phase3/PLAN.md section 3.3."""
-import hashlib, json, os, shutil, subprocess, sys, tempfile, threading
+import hashlib, json, os, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -20,6 +20,8 @@ def default_config():
         "timeout_s": float(e("JOB_TIMEOUT_S", "300")),
         "mem_bytes": int(e("WORKER_MEM_BYTES", str(1536 * 1024 * 1024))),
         "worker": e("WORKER", os.path.join(HERE, "worker.py")),
+        # B6: a client may be silent for at most idle_s between reads, and the whole body must arrive within body_s
+        "idle_s": float(e("READ_IDLE_S", "15")), "body_s": float(e("BODY_TIMEOUT_S", "120")),
     }
 
 
@@ -34,6 +36,7 @@ def versions():
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "pdf2docx-sidecar"
+    timeout = 15  # socket timeout for the request line and headers (and for an idle keep-alive); the body has its own, see read_body
 
     def log_message(self, fmt, *a):
         sys.stderr.write("%s\n" % (fmt % a))
@@ -58,6 +61,21 @@ class Handler(BaseHTTPRequestHandler):
     def errv(status, code, message, headers=()):
         return status, {"code": code, "message": message}, "application/json", headers
 
+    def read_body(self, n):
+        """Read n bytes, giving up when the peer is idle too long or the whole body is too slow (B6: a stalled upload held the slot)."""
+        cfg, end, parts = self.server.cfg, time.monotonic() + self.server.cfg["body_s"], []
+        while n > 0:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("body too slow")
+            self.connection.settimeout(min(cfg["idle_s"], left))
+            chunk = self.rfile.read(min(n, 64 * 1024))
+            if not chunk:
+                raise TimeoutError("connection closed before the body ended")
+            parts.append(chunk)
+            n -= len(chunk)
+        return b"".join(parts)
+
     def do_GET(self):
         if urlparse(self.path).path != "/healthz":
             return self.err(404, "not_found", "no such route")
@@ -79,7 +97,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.sem.acquire(blocking=False):
             return self.err(503, "busy", "all slots are busy", [("Retry-After", "5")], close=True)
         try:  # release the slot before replying, so a client that retries at once never sees a stale 503
-            out = self.convert(self.rfile.read(n), parse_qs(u.query))
+            try:
+                data = self.read_body(n)
+            except (TimeoutError, OSError):
+                self.close_connection = True
+                return  # the peer is gone or too slow: no reply, and the slot is freed below
+            out = self.convert(data, parse_qs(u.query))
         finally:
             self.server.sem.release()
         self.send(*out)

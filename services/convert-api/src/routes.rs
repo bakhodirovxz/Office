@@ -797,6 +797,9 @@ fn exit_of(e: &PlanError) -> (u8, String) {
 
 /// The per-file answer in the 202: detect the kind, scan the zip directory, plan. A file that fails here is rejected on its own
 /// and the rest of the batch runs. In server mode this is the one extra plaintext copy (see docs/phase3/api.md).
+/// Longest the upload check of one request may run (B3).
+const PRECHECK_TIMEOUT_S: u64 = 120;
+
 fn precheck(
     app: &App,
     job: &crate::app::Job,
@@ -805,6 +808,7 @@ fn precheck(
     // None for a PDF operation: the file must be a PDF and there is no conversion to plan
     conv: Option<(Target, &Options)>,
     budget: &mut u64,
+    deadline: std::time::Instant,
 ) -> Result<Checked, (Option<kind::Kind>, u8, String)> {
     let dir = app
         .r
@@ -865,7 +869,7 @@ fn precheck(
     }
     let sha256 = convert::scan::sha256_file(&file).map_err(io)?;
     let scan =
-        convert::scan::scan_with(&file, budget).map_err(|f| (Some(k), f.exit.code(), f.msg))?;
+        convert::scan::scan_with(&file, budget, convert::scan::Deadline(Some(deadline))).map_err(|f| (Some(k), f.exit.code(), f.msg))?;
     match conv {
         Some((target, opts)) => {
             plan::plan(k, target, opts).map_err(|e| {
@@ -1013,10 +1017,15 @@ async fn create_inner(
     })?;
     // one inflate budget for the whole request: 50 times what was uploaded, between 256 MiB and 2 GiB (WP7 review M1)
     let mut budget = (uploaded.saturating_mul(50)).clamp(256 << 20, 2 << 30);
+    // B3: the whole check has a deadline, and the CPU slot travels into the blocking task, so a dropped request (client gone,
+    // DELETE) frees the slot only when the scan has really returned, which the deadline bounds
+    let deadline = std::time::Instant::now()
+        + Duration::from_secs(PRECHECK_TIMEOUT_S.min(app.r.s.job_timeout_s.max(1)));
     let checks = {
         let (app, job, opts, is_op) = (app.clone(), job.clone(), opts.clone(), op.is_some());
         let names: Vec<(String, u64)> = uploads.iter().map(|u| (u.name.clone(), u.size)).collect();
         tokio::task::spawn_blocking(move || {
+            let _cpu = _cpu;
             names
                 .into_iter()
                 .enumerate()
@@ -1028,6 +1037,7 @@ async fn create_inner(
                         &Upload { name, size },
                         (!is_op).then_some((target, &opts)),
                         &mut budget,
+                        deadline,
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1035,7 +1045,6 @@ async fn create_inner(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
     };
-    drop(_cpu);
     if let Some((n, c)) = checks.iter().enumerate().find_map(|(n, c)| {
         c.as_ref()
             .ok()
