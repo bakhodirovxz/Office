@@ -159,7 +159,13 @@ final class Plugins {
         return it;
     }
 
-    void setEnabled(String id, boolean on) { prefs.edit().putBoolean("on." + id, on).apply(); }
+    /** An id the page names must be one that is listed: a flag for an id that is not installed would switch a later install on without consent. */
+    void setEnabled(String id, boolean on) throws IOException {
+        boolean known = false;
+        for (Item it : list()) if (it.id.equals(id)) known = true;
+        if (!known) throw new IOException("no such plugin");
+        prefs.edit().putBoolean("on." + id, on).apply();
+    }
 
     /** The page host's descriptors (docs/plugins.md 9a) of the enabled ones. `grant` is always empty: Android grants no network. */
     JSONArray descriptors() throws Exception {
@@ -195,7 +201,7 @@ final class Plugins {
         }
         if (toml == null || wasm == null) throw new IOException("the package needs plugin.toml and plugin.wasm");
         Item it = parse(toml, wasm);
-        if (sig != null) Signatures.checkSignature(sig, Signatures.signedMessage(toml, wasm, tsv));   // a bad signature is refused before anything is written
+        String signer = sig == null ? null : Signatures.checkSignature(sig, Signatures.signedMessage(toml, wasm, tsv));   // a bad signature is refused before anything is written
         for (Item o : list()) if (o.bundled && o.id.equals(it.id)) throw new IOException("a bundled plugin has the id " + it.id);
         File dir = new File(root(), it.id), tmp = new File(root(), it.id + ".tmp");
         deleteAll(tmp);
@@ -214,7 +220,7 @@ final class Plugins {
         }
         deleteAll(dir);
         if (!tmp.renameTo(dir)) throw new IOException("cannot keep the plugin");
-        if (changed) setEnabled(it.id, false);
+        if (changed) prefs.edit().putBoolean("on." + it.id, false).apply();
         return it.id;
     }
 

@@ -87,8 +87,9 @@ fn setup_docserver(path: &str) -> Result<Option<Mounted>, String> {
 }
 
 /// The optional `[plugins]` section of the web host (PLAN phase 7, section 8): `dir` (the operator's folder of packages),
-/// `enabled = [ids]`, `[plugins.grants] <id> = [origins]` and optionally `[plugins.sha256] <id> = "<hex of plugin.wasm>"`, `[plugins.settings.<id>]` (the plugin's values; they replace its manifest defaults) (a package
-/// whose wasm differs is left out). The operator is the only one who enables or grants here; a package that changed since its record
+/// `enabled = [ids]`, `[plugins.grants] <id> = [origins]`, `[plugins.sha256] <id> = "<hex of plugin.wasm>"` (required for every enabled
+/// id: a package with no pin, or whose wasm differs, is left out) and `[plugins.settings.<id>]` (the plugin's values; they replace
+/// its manifest defaults). The operator is the only one who enables or grants here; a package that changed since its record
 /// is refused, one without a record is accepted (the folder is the operator's). The state is static, so it is worked out once here.
 fn setup_plugins(path: &str) -> Result<Option<PluginSource>, String> {
     let Some(t) = Settings::load(path.as_ref())?.plugins else {
@@ -178,14 +179,17 @@ fn setup_plugins(path: &str) -> Result<Option<PluginSource>, String> {
                 e.package.manifest.id
             );
         }
+        // P7: the SHA-256 pin is required here (the operator's config is the only consent in this mode)
         let ok = pins
             .get(&e.package.manifest.id)
-            .is_none_or(|h| *h == e.package.sha256);
+            .is_some_and(|h| *h == e.package.sha256);
         if !ok {
-            eprintln!(
-                "plugins: {} left out: its wasm differs from the pinned sha256",
-                e.package.manifest.id
-            );
+            let why = if pins.contains_key(&e.package.manifest.id) {
+                "its wasm differs from the pinned sha256"
+            } else {
+                "no sha256 pin"
+            };
+            eprintln!("plugins: {} left out: {why}", e.package.manifest.id);
         }
         ok
     });
@@ -219,9 +223,16 @@ mod tests {
         std::fs::write(p.join("plugin.wasm"), b"\0asm-alpha").unwrap();
         let dir = d.join("plugins").to_string_lossy().replace('\\', "/");
         let c = d.join("c.toml");
+        // the pin is required (L15), so a config gets the right one unless the test brings its own
+        let pin = if extra.contains("sha256") || extra == "nopin" {
+            String::new()
+        } else {
+            format!("[plugins.sha256]\nalpha = \"{}\"\n", sha(b"\0asm-alpha"))
+        };
+        let extra = if extra == "nopin" { "" } else { extra };
         std::fs::write(
             &c,
-            format!("[plugins]\ndir = \"{dir}\"\nenabled = [\"alpha\"]\n{extra}"),
+            format!("[plugins]\ndir = \"{dir}\"\nenabled = [\"alpha\"]\n{extra}{pin}"),
         )
         .unwrap();
         (d, c.to_string_lossy().into_owned())
@@ -269,6 +280,13 @@ mod tests {
         for d in [d, d2, d3] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    #[test]
+    fn an_enabled_plugin_without_a_pin_is_left_out() {
+        let (d, c) = config("nopin", "nopin");
+        assert!(setup_plugins(&c).unwrap().unwrap().fixed.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(d);
     }
 
     /// O4 in local web mode: `trusted_keys` is read; an unsigned package is used (with a warning on stderr), a bad signature never.
