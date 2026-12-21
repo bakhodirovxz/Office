@@ -182,14 +182,30 @@ impl Apply {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        Self::decode_with(bytes, None)
+    }
+
+    /// Decode an answer to a read of `map`. The counts are checked against the map before anything is allocated, so a small
+    /// blob cannot ask for a large vector (`validate` checks the same counts again, later).
+    pub fn decode_for(bytes: &[u8], map: &TextMap) -> Result<Self, WireError> {
+        Self::decode_with(bytes, Some(map))
+    }
+
+    fn decode_with(bytes: &[u8], map: Option<&TextMap>) -> Result<Self, WireError> {
         if bytes.len() > MAX_MESSAGE {
             return Err(WireError::TooLarge);
         }
         let mut r = Rd::new(bytes);
         let np = r.count(4)?;
+        if map.is_some_and(|m| np != m.paragraphs.len()) {
+            return Err(E("paragraph count differs from the read"));
+        }
         let mut paragraphs = Vec::with_capacity(np);
-        for _ in 0..np {
+        for i in 0..np {
             let ns = r.count(1)?;
+            if map.is_some_and(|m| ns != m.paragraphs[i].segments.len()) {
+                return Err(E("segment count differs from the read"));
+            }
             let mut segs = Vec::with_capacity(ns);
             for _ in 0..ns {
                 segs.push(match r.u8()? {

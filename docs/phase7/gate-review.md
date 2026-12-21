@@ -72,6 +72,8 @@ Also closed with M2: Sheets denied key `protection` (`home.formatCells {style: {
 
 ### Low (listed, not fixed)
 
+Update 2026-12-21: L5, L6, L8, L9, L10, L11, L12, L15 and L16 were fixed in Phase 10 WP10 (`docs/phase7/p10-lows-fixes.md`).
+
 | # | Finding | Where | Note |
 |---|---|---|---|
 | L1 | After a native `textmap.apply`, the user's next edit joins the plugin's undo step (`join_next` set, `apply_map` is not a `Session::run`) | `docs-plugins/src/exec.rs` `mutating()` / `Action::TextmapApply` | correctness; one Undo reverts both |

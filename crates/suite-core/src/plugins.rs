@@ -469,18 +469,34 @@ pub fn load_policy(machine_dir: Option<&Path>) -> Policy {
     let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
         return off;
     };
-    let flag = |k: &str| {
-        doc.get("plugins")
-            .and_then(|p| p.get(k))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true)
+    // fail closed on anything this version does not understand: a typo (`"false"`, `[plugin]`) must not read as "allowed"
+    let known = ["user_install", "user_grants", "user_unsigned", "trusted_keys"];
+    let table = match doc.get("plugins") {
+        None => None,
+        Some(i) => match i.as_table() {
+            Some(t) => Some(t),
+            None => return off,
+        },
     };
-    Policy {
-        user_install: flag("user_install"),
-        user_grants: flag("user_grants"),
-        user_unsigned: flag("user_unsigned"),
-        keys: strings(doc.get("plugins").and_then(|p| p.get("trusted_keys"))),
+    if doc.iter().any(|(k, _)| k != "plugins") || table.is_some_and(|t| t.iter().any(|(k, _)| !known.contains(&k))) {
+        return off;
     }
+    let flag = |k: &str| match table.and_then(|t| t.get(k)) {
+        None => Some(true),
+        Some(v) => v.as_bool(),
+    };
+    let keys = match table.and_then(|t| t.get("trusted_keys")) {
+        None => Some(vec![]),
+        Some(v) => v
+            .as_array()
+            .and_then(|a| a.iter().map(|k| k.as_str().map(str::to_string)).collect()),
+    };
+    let (Some(user_install), Some(user_grants), Some(user_unsigned), Some(keys)) =
+        (flag("user_install"), flag("user_grants"), flag("user_unsigned"), keys)
+    else {
+        return off;
+    };
+    Policy { user_install, user_grants, user_unsigned, keys }
 }
 
 /// O4 for one package: `Ok(true)` verified (signed by a trusted key), `Ok(false)` usable but not verified, `Err` refused. A machine
@@ -888,9 +904,11 @@ impl Store {
             .map(|e| e.path())
             .filter(|p| p.is_dir())
             .collect();
-        let changed = old
-            .iter()
-            .any(|d| read_package(d).map_or(true, |p| p.manifest_sha256 != pkg.manifest_sha256));
+        // no old copy means nothing consented to this id here: grants or `enabled` left behind by an earlier install must go too
+        let changed = old.is_empty()
+            || old.iter().any(|d| {
+                read_package(d).map_or(true, |p| p.manifest_sha256 != pkg.manifest_sha256 || p.signer != pkg.signer)
+            });
         let tmp = self.user.join(format!(".install-{}", std::process::id()));
         let target = self.user.join(id).join(ver);
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1326,6 +1344,86 @@ user_install = false
     }
 
     #[test]
+    fn a_first_install_clears_consent_left_for_an_id_that_is_not_installed() {
+        let (s, d) = store("plg-leftover");
+        std::fs::create_dir_all(d.join("settings")).unwrap();
+        std::fs::write(
+            d.join("settings/settings.toml"),
+            "[plugins]
+enabled = [\"demo.plugin\"]
+[plugins.grants]
+\"demo.plugin\" = [\"https://api.example.org\"]
+",
+        )
+        .unwrap();
+        assert_eq!(load_state(&d.join("settings")).enabled, ["demo.plugin"]);
+        let z = d.join("p.zip");
+        pkg(&z, WASM, None);
+        s.install_zip(&z).unwrap();
+        let st = load_state(&d.join("settings"));
+        assert!(st.enabled.is_empty(), "{st:?}");
+        assert!(st.grants.get("demo.plugin").is_none_or(|g| g.is_empty()), "{st:?}");
+    }
+
+    #[test]
+    fn a_new_signer_with_the_same_manifest_resets_consent() {
+        let (s, d) = store("plg-signer");
+        let z = d.join("p.zip");
+        pkg(&z, WASM, Some(("test-a", WASM)));
+        s.install_zip(&z).unwrap();
+        s.set_enabled("demo.plugin", true).unwrap();
+        s.install_zip(&z).unwrap();
+        assert_eq!(s.enabled().len(), 1, "the same package keeps the consent");
+        // the same manifest, other wasm, no signature
+        pkg(&z, b" asm    ", None);
+        s.install_zip(&z).unwrap();
+        assert!(s.enabled().is_empty());
+        // ... and signed by another key
+        s.set_enabled("demo.plugin", true).unwrap();
+        pkg(&z, WASM, Some(("test-b", WASM)));
+        s.install_zip(&z).unwrap();
+        assert!(s.enabled().is_empty());
+    }
+
+    #[test]
+    fn a_policy_that_is_not_understood_is_closed() {
+        let (_s, d) = store("plg-policy-strict");
+        let m = d.join("machine");
+        for bad in [
+            "[plugins]
+user_install = \"false\"
+",
+            "[plugin]
+user_install = false
+",
+            "[plugins]
+user_instal = false
+",
+            "[plugins]
+trusted_keys = \"abc\"
+",
+            "[plugins]
+trusted_keys = [1]
+",
+            "plugins = 1
+",
+            "[plugins]
+user_grants = 0
+",
+        ] {
+            policy(&d, bad);
+            assert_eq!(load_policy(Some(&m)), Policy::closed(), "{bad:?}");
+        }
+        policy(&d, "[plugins]
+user_install = false
+");
+        let p = load_policy(Some(&m));
+        assert!(!p.user_install && p.user_grants && p.user_unsigned);
+        policy(&d, "");
+        assert_eq!(load_policy(Some(&m)), Policy::default());
+    }
+
+    #[test]
     fn a_signed_package_is_verified_and_a_bad_signature_is_refused() {
         let (s, d) = store("plg-sig");
         let z = d.join("p.zip");
@@ -1533,6 +1631,7 @@ user_install = false
         // a package signed by IT's key installs and runs
         pkg(&z, WASM, Some(("test-a", WASM)));
         s.install_zip(&z).unwrap();
+        s.set_enabled("demo.plugin", true).unwrap(); // the first install cleared the leftover `enabled` (L10)
         assert_eq!(s.enabled().len(), 1);
         assert!(s.list()[0].verified);
         // IT's own machine folder may hold unsigned packages

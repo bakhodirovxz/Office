@@ -1204,6 +1204,28 @@ fn run_refuses_struct_params_given_as_a_list() {
 }
 
 #[test]
+fn a_plugin_may_not_clear_a_content_control_edit_lock() {
+    assert!(allow::check_run("developer.properties", &json!({"lockEdit": false})).is_err());
+    assert!(allow::check_run("developer.properties", &json!({"lockDelete": true})).is_ok());
+}
+
+#[test]
+fn apply_decode_for_refuses_counts_before_allocating() {
+    let mut m = TextMap::default();
+    m.paragraphs.push(Paragraph { index: 0, segments: vec![Segment { flags: 1, lang: 0, text: "a".into() }] });
+    // 1 paragraph claiming 8 million segments in a ~8 MiB blob: refused by the map's count, not by the cursor
+    let mut b = 1u32.to_le_bytes().to_vec();
+    b.extend(8_000_000u32.to_le_bytes());
+    b.extend(std::iter::repeat_n(0u8, 8_000_000));
+    assert!(Apply::decode_for(&b, &m).is_err());
+    // two paragraphs against a one-paragraph map
+    let two = Apply { paragraphs: vec![vec![None], vec![None]] }.encode().unwrap();
+    assert!(Apply::decode_for(&two, &m).is_err());
+    let ok = Apply { paragraphs: vec![vec![None]] }.encode().unwrap();
+    assert!(Apply::decode_for(&ok, &m).is_ok());
+}
+
+#[test]
 fn allowlist_data_is_consistent() {
     for (id, why) in allow::EXCEPTIONS {
         assert!(
