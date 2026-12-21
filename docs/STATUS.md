@@ -2291,3 +2291,5 @@ installer stays the path for replacing a running ONLYOFFICE container.
 
 ### Phase 10 security area B: hostile-file allocation and recursion caps in the engines (branch `p4-sec-u`, 2026-12-21)
 Carried patches for U1, U2, U4, U5, U6, U7 and U8 of `docs/phase10/security/area-b-convert-supply.md`, one patch per finding, each with a regression unit test on a tiny synthetic input (the multi-GB reviewer PoCs were not run). Table, caps and test names: `docs/phase4/p10-sec-u-fixes.md`. Numbers 0940-0941 sit before the trailing rustfmt patch 0950. Not done: U3 (fixed elsewhere), U9-U14 (Low, none a one-liner next to these). The converter's OS memory limit (B4) is separate work.
+
+- 2026-12-21 Phase 10 WP10 batch 5 (branch `p5-wp10-b5`): A8 README quick start runs read-only, cap-drop ALL, no-new-privileges and reads the JWT secret from a mounted file; SC7 `noexec,nosuid` on the /tmp tmpfs in install.sh and compose.yml. Quick start flags checked with a real `docker run` of the 0.7.0 image (starts, listens).
