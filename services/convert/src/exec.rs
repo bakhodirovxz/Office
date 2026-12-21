@@ -667,7 +667,7 @@ pub fn run_tool(
         thread::sleep(Duration::from_millis(10));
     };
     // B4: a tool whose allocation the OS refused usually aborts; say why it died
-    let mem_refused = status.is_some_and(|s| !s.success())
+    let job_mem_hit = status.is_some_and(|s| !s.success())
         && _job.as_ref().is_some_and(|j| j.memory_limit_hit(status.and_then(|s| s.code())));
     drop(_job);
     if status.is_none() {
@@ -697,6 +697,9 @@ pub fn run_tool(
     if let Some(v) = verdict {
         return Err(v);
     }
+    // on Linux the job object has no memory event: a Rust tool whose allocation RLIMIT_DATA refused prints this line and aborts
+    let mem_refused = job_mem_hit
+        || (status.is_some_and(|s| !s.success()) && stderr.contains("memory allocation of") && stderr.contains("failed"));
     if mem_refused {
         return fail(
             Exit::Memory,
@@ -735,9 +738,15 @@ pub fn run_tool(
             });
         }
         None => {
+            #[cfg(unix)]
+            let sig = std::os::unix::process::ExitStatusExt::signal(&st)
+                .map(|n| format!(" {n}"))
+                .unwrap_or_default();
+            #[cfg(not(unix))]
+            let sig = String::new();
             return fail(
                 Exit::Crash,
-                format!("{name} was killed by a signal: {}", last_line(&stderr)),
+                format!("{name} crashed (signal{sig}): {}", last_line(&stderr)),
             );
         }
     }
