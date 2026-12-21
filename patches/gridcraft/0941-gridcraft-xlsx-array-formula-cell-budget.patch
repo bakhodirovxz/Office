@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 21 Dec 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: xlsx: cap the cells covered by array formulas at 1,000,000 a sheet
+
+A legacy array formula fills its whole `ref`; a 1.4 KB xlsx named 16M cells per formula (40 formulas: over 8 GB). The reader now keeps a per-sheet budget of 1,000,000 cells over all array formulas; past it a formula keeps its anchor cell only. Test `array_formula_ranges_share_a_budget`.
+---
+
+diff --git a/crates/xlsx/src/sheet_read.rs b/crates/xlsx/src/sheet_read.rs
+index 52b8945d..8b480752 100644
+--- a/crates/xlsx/src/sheet_read.rs
++++ b/crates/xlsx/src/sheet_read.rs
+@@ -26,6 +26,9 @@ struct Shared {
+     text: String,
+ }
+ 
++/// Cells all array formulas of one sheet may cover together.
++const MAX_ARRAY_CELLS: u64 = 1_000_000;
++
+ #[derive(Default)]
+ struct RowState {
+     next_row: u32,
+@@ -36,6 +39,8 @@ struct RowState {
+     /// the anchor) are not stored, so the formula can fill them again.
+     dynamic: Vec<RangeRef>,
+     dropped: u64,
++    /// Cells covered by the array formulas read so far (a legacy array formula fills its whole `ref`).
++    array_cells: u64,
+     rows: u64,
+     /// Short texts of inline-string cells read so far.
+     texts: TextPool,
+@@ -538,6 +543,7 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
+             }
+             let mut fm = Formula::new(text);
+             let range = f.attr("ref").and_then(RangeRef::parse).unwrap_or(RangeRef::cell(pos));
++            let range = within_array_budget(st, range, pos);
+             if !range.is_single() {
+                 st.dynamic.push(range);
+             }
+@@ -560,6 +566,12 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
+     }
+ }
+ 
++/// A 1.4 KB file may name 16M cells per formula: past the sheet's budget the formula keeps its anchor cell only.
++fn within_array_budget(st: &mut RowState, range: RangeRef, pos: CellRef) -> RangeRef {
++    st.array_cells = st.array_cells.saturating_add(range.count());
++    if st.array_cells > MAX_ARRAY_CELLS { RangeRef::cell(pos) } else { range }
++}
++
+ /// An ordinary (not shared, not array) formula: the same as `Formula::new(text)`, sharing the
+ /// tree of the formula above it or to its left when it is that formula moved to `pos`, as in a
+ /// filled-down column or a filled-right row. Files written without shared formulas (by most
+@@ -1069,6 +1081,17 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet) {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn array_formula_ranges_share_a_budget() {
++        let mut st = RowState::default();
++        let big = RangeRef::parse("A1:D4000").unwrap();
++        let huge = RangeRef::parse("A1:XFD1048576").unwrap();
++        assert_eq!(within_array_budget(&mut st, big, CellRef::new(0, 0)), big);
++        let at = CellRef::new(5, 5);
++        assert_eq!(within_array_budget(&mut st, huge, at), RangeRef::cell(at));
++        assert_eq!(within_array_budget(&mut st, big, at), RangeRef::cell(at), "the budget stays spent");
++    }
++
+     #[test]
+     fn iso_dates() {
+         assert_eq!(parse_iso_datetime("1900-01-01", DateSystem::D1900), Some(1.0));

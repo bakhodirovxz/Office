@@ -26,6 +26,9 @@ struct Shared {
     text: String,
 }
 
+/// Cells all array formulas of one sheet may cover together.
+const MAX_ARRAY_CELLS: u64 = 1_000_000;
+
 #[derive(Default)]
 struct RowState {
     next_row: u32,
@@ -36,6 +39,8 @@ struct RowState {
     /// the anchor) are not stored, so the formula can fill them again.
     dynamic: Vec<RangeRef>,
     dropped: u64,
+    /// Cells covered by the array formulas read so far (a legacy array formula fills its whole `ref`).
+    array_cells: u64,
     rows: u64,
     /// Short texts of inline-string cells read so far.
     texts: TextPool,
@@ -537,6 +542,7 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
             }
             let mut fm = Formula::new(text);
             let range = f.attr("ref").and_then(RangeRef::parse).unwrap_or(RangeRef::cell(pos));
+            let range = within_array_budget(st, range, pos);
             if !range.is_single() {
                 st.dynamic.push(range);
             }
@@ -557,6 +563,12 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
             }
         }
     }
+}
+
+/// A 1.4 KB file may name 16M cells per formula: past the sheet's budget the formula keeps its anchor cell only.
+fn within_array_budget(st: &mut RowState, range: RangeRef, pos: CellRef) -> RangeRef {
+    st.array_cells = st.array_cells.saturating_add(range.count());
+    if st.array_cells > MAX_ARRAY_CELLS { RangeRef::cell(pos) } else { range }
 }
 
 /// An ordinary (not shared, not array) formula: the same as `Formula::new(text)`, sharing the
@@ -1105,6 +1117,17 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn array_formula_ranges_share_a_budget() {
+        let mut st = RowState::default();
+        let big = RangeRef::parse("A1:D4000").unwrap();
+        let huge = RangeRef::parse("A1:XFD1048576").unwrap();
+        assert_eq!(within_array_budget(&mut st, big, CellRef::new(0, 0)), big);
+        let at = CellRef::new(5, 5);
+        assert_eq!(within_array_budget(&mut st, huge, at), RangeRef::cell(at));
+        assert_eq!(within_array_budget(&mut st, big, at), RangeRef::cell(at), "the budget stays spent");
+    }
 
     #[test]
     fn iso_dates() {
