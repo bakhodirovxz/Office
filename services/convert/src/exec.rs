@@ -104,24 +104,29 @@ pub fn limits(c: Class) -> Limits {
     }
 }
 
-/// Put a freshly spawned tool into a Job Object with kill-on-close. `win32job` wraps the Win32 calls safely, so our crates keep
-/// `unsafe_code = "forbid"`. The crate offers no per-process commit limit (only working-set limits, which page instead of
-/// kill), so the memory cap stays with the watchdog. `shortcut: if the OS refuses (a parent job without nesting), the
-/// watchdog alone applies and the tool can outlive us; the step still runs.`
-#[cfg(windows)]
-fn contain(child: &std::process::Child) -> Option<win32job::Job> {
-    use std::os::windows::io::AsRawHandle;
-    let job = win32job::Job::create().ok()?;
-    let mut info = job.query_extended_limit_info().ok()?;
-    info.limit_kill_on_job_close();
-    job.set_extended_limit_info(&info).ok()?;
-    job.assign_process(child.as_raw_handle() as isize).ok()?;
-    Some(job)
-}
-
-#[cfg(not(windows))]
-fn contain(_child: &std::process::Child) -> Option<()> {
-    None
+/// Bytes under `dir` (files only, no symlink following). Used to watch what a tool writes (B5); stops early past `stop_at`.
+fn dir_bytes(dir: &Path, stop_at: u64) -> u64 {
+    let (mut total, mut todo) = (0u64, vec![dir.to_path_buf()]);
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            // not `DirEntry::metadata`: on Windows that size is stale while the tool still holds the file open
+            let Ok(m) = std::fs::metadata(e.path()) else {
+                continue;
+            };
+            if m.is_dir() {
+                todo.push(e.path());
+            } else {
+                total += m.len();
+            }
+        }
+        if total > stop_at {
+            break;
+        }
+    }
+    total
 }
 
 /// `sheets-cli run` is the pdf export (and translit); `pdf-cli run` is the native pdf to docx script.
@@ -258,6 +263,8 @@ pub struct Config {
     pub timeout_s: Option<u64>,
     pub max_mem_mb: Option<u64>,
     pub max_input_mb: u64,
+    /// B5: the most a tool may write into its job directory (and to a stdout file); more stops it with exit 9
+    pub max_output_mb: u64,
     /// `--verify`: re-open every output with its own CLI (`info`) before it leaves the job directory
     pub verify: bool,
     /// the pdf2docx sidecar (`CONVERT_PDF2DOCX_URL`), e.g. `http://127.0.0.1:18080`
@@ -351,6 +358,7 @@ impl Config {
             timeout_s: None,
             max_mem_mb: None,
             max_input_mb: 512,
+            max_output_mb: 2048,
             verify: false,
             pdf2docx_url: std::env::var("CONVERT_PDF2DOCX_URL")
                 .ok()
@@ -515,6 +523,7 @@ pub fn run_tool(
         let _ = std::fs::create_dir_all(abs(d));
     }
     let mut cmd = Command::new(&exe);
+    suite_oslimit::limit_command(&mut cmd, mem_cap);
     cmd.args(argv)
         .current_dir(job_dir)
         .env_clear()
@@ -567,12 +576,17 @@ pub fn run_tool(
     let out_t = child.stdout.take().map(|s| drain(s, 8 * 1024 * 1024));
     let err_t = child.stderr.take().map(|s| drain(s, 1024 * 1024));
 
-    // Windows: the tool runs in a Job Object that kills it when we die or drop the job.
-    let _job = contain(&child);
+    // Windows: the tool runs in a Job Object that kills it when we die or drop the job, and that refuses commit past the cap
+    // (B4: the sampler below only sees a spike 100 ms late). Linux got RLIMIT_DATA in `pre_exec` (`limit_command`).
+    let _job = suite_oslimit::Contained::new(&child, mem_cap);
     let pid = Pid::from_u32(child.id());
     let mut sys = System::new();
     let mut peak: u64 = 0;
     let mut last_sample: Option<Instant> = None;
+    let mut last_out: Option<Instant> = None;
+    let out_cap = cfg.max_output_mb << 20;
+    // the staged inputs are already in the job directory: only growth counts as output
+    let base_bytes = dir_bytes(job_dir, u64::MAX);
     let mut verdict: Option<Failure> = None;
     let status = loop {
         match child.try_wait() {
@@ -631,8 +645,30 @@ pub fn run_tool(
                 }
             }
         }
+        // B5: what the tool has written so far (its job directory, or the file its stdout goes to)
+        if last_out.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            last_out = Some(Instant::now());
+            let written = dir_bytes(job_dir, out_cap + base_bytes).saturating_sub(base_bytes)
+                + stdout_to
+                    .and_then(|p| p.metadata().ok())
+                    .filter(|_| !stdout_to.is_some_and(|p| p.starts_with(job_dir)))
+                    .map_or(0, |m| m.len());
+            if written > out_cap {
+                verdict = Some(Failure {
+                    exit: Exit::Rejected,
+                    msg: format!(
+                        "{name} wrote more than {} MB of output and was stopped",
+                        cfg.max_output_mb
+                    ),
+                });
+                break None;
+            }
+        }
         thread::sleep(Duration::from_millis(10));
     };
+    // B4: a tool whose allocation the OS refused usually aborts; say why it died
+    let mem_refused = status.is_some_and(|s| !s.success())
+        && _job.as_ref().is_some_and(|j| j.memory_limit_hit(status.and_then(|s| s.code())));
     drop(_job);
     if status.is_none() {
         let _ = child.kill();
@@ -660,6 +696,12 @@ pub fn run_tool(
     steps.push(report);
     if let Some(v) = verdict {
         return Err(v);
+    }
+    if mem_refused {
+        return fail(
+            Exit::Memory,
+            format!("{name} used more than {mem_cap} MB of memory and was stopped"),
+        );
     }
     let st = status.expect("status is set when no verdict");
     match st.code() {

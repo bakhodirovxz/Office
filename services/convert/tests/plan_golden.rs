@@ -365,3 +365,22 @@ fn page_spec_parsing() {
         assert!(PageSpec::parse(bad).is_err(), "{bad}");
     }
 }
+
+/// U3: every `pdf-cli run` script the planner writes starts with `js_enabled false`.
+#[test]
+fn generated_pdf_scripts_switch_javascript_off_first() {
+    let steps = plan(Kind::Pdf, Target::Docx, &Options::default()).unwrap();
+    let scripts: Vec<&String> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Tool(t) => Some(t.write_files.iter().map(|(_, b)| b)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(!scripts.is_empty());
+    for s in scripts {
+        let v: serde_json::Value = serde_json::from_str(s).unwrap();
+        assert_eq!(v[0], js_off(), "{s}");
+    }
+}

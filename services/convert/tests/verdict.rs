@@ -125,15 +125,15 @@ fn the_inflate_budget_is_charged_across_files() {
     };
     let (a, b) = (mk("a.docx"), mk("b.docx"));
     let mut budget = 7_000_000u64; // one file costs 5 MB
-    assert!(scan::scan_with(&a, &mut budget).is_ok());
+    assert!(scan::scan_with(&a, &mut budget, scan::Deadline(None)).is_ok());
     assert_eq!(budget, 2_000_000);
-    let e = scan::scan_with(&b, &mut budget).unwrap_err();
+    let e = scan::scan_with(&b, &mut budget, scan::Deadline(None)).unwrap_err();
     assert!(e.msg.contains("budget"), "{}", e.msg);
     assert_eq!(
         budget, 0,
         "once overdrawn, every later file of the request is refused too"
     );
-    assert!(scan::scan_with(&a, &mut budget).is_err());
+    assert!(scan::scan_with(&a, &mut budget, scan::Deadline(None)).is_err());
 }
 
 #[test]
