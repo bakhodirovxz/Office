@@ -149,11 +149,12 @@ a. **C1/C2 are not proven on Windows as SYSTEM.** The fix is a SYSTEM custom act
    re-create race, deny-SYSTEM, open handle, robocopy tree, bad package, bad `policy.toml`, `/qn` log, Plugins-page row), and
    whether Windows writes the install error to the Application event log. A WDAC policy needs the DLL signed like the exes. Until then
    the High is "fixed, unverified".
+   **Owner decision 2026-12-21: the owner (IT) provides a clean Windows 10 VM**; the agent prepares the MSI and the checklist run.
 
 b. **OS memory limits on Linux were tested with fake tools only.** The Windows Job Object path was run. The Linux path
    (`RLIMIT_DATA` in `pre_exec`, the Rust "memory allocation of ... failed" stderr rule) is written and unit-tested with a fake tool that
-   asks for 2 GB, not with real hostile files in the converter or docserver images. On Linux a refused allocation shows as an abort
-   (exit 6) unless the sampler saw it first. A non-Rust tool that is refused memory differently shows as a plain failure. Area B's PoCs all ran
+   asks for 2 GB, not with real hostile files in the converter or docserver images. On Linux a Rust tool whose allocation is refused aborts and is
+   reported as exit 5 (memory) by the stderr rule (`exec.rs`, 89d3f6cb; the converter's fault tests pass on Linux in Docker). A non-Rust tool that is refused memory differently shows as a plain failure. Area B's PoCs all ran
    on Windows; overcommit and the 8 MB main stack on Linux were reasoned, not measured.
 
 c. **PDF document scripts (U3 residual).** The CLI and the converter run with scripts off, and the four string builders
@@ -161,6 +162,8 @@ c. **PDF document scripts (U3 residual).** The CLI and the converter run with sc
    doubling in a loop, `ArrayBuffer` and typed arrays. A hostile PDF can still exhaust memory in the PDF viewer tab or the desktop
    app of the user who opens it. The converter is contained by B4 (memory limit). Whether XFA scripts run on open in the web PDF
    viewer was taken from the area B review and not re-run.
+   **Owner decision 2026-12-21: document scripts off by default when a PDF is opened in the viewers (web and desktop), with a
+   bar that offers to enable them for that document** (new strings in the four catalogs). To do in WP10; until it lands this residual is open.
 
 d. **A1: fair-share between rooms is partial.** One room holds at most one engine run at a time and reuses the file at the same
    head, so one flooding room cannot hold both slots. Two rooms that both produce real new heads can still hold both slots; no
