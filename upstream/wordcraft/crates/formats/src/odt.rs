@@ -2565,9 +2565,8 @@ mod tests {
     fn text_s_runs_are_capped_in_total() {
         let n = MAX_TEXT_S_TOTAL / 1000 * 2; // twice the budget
         let body = format!("<text:p>{}</text:p>", r#"<text:s text:c="1000"/>"#.repeat(n));
-        let content = format!(
-            r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
-        );
+        let content =
+            format!(r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
         let f = parse(&package(&content, None)).unwrap();
         let text = format!("{f:?}");
         assert!(text.matches(' ').count() < MAX_TEXT_S_TOTAL + 100_000, "the spaces were not capped");
