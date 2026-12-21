@@ -292,6 +292,13 @@ runs, P10-O13 review if chosen) and waits for it; SIZING's 6-day buffer stands.
 | **P10-O13** | **User guide languages and review** | uz-Latn only / uz-Latn + uz-Cyrl / all four | **uz-Latn written, uz-Cyrl transliterated by our engine, both agent-reviewed** (the 2026-10-18 delegation; the owner reports problems found in use); ru and en after v1. |
 | **P10-O14** | **Plain http in the docs** | keep the quick start on plain http / lead with https | **No change**: the quick start stays plain http, as ONLYOFFICE, with its warning (`packaging/docserver/README.md:37-47`); the production section and the operator guide's install path lead with https. The gate runs both. |
 
+### 6.5 Owner answer (2026-12-21)
+
+**Owner "go" on 2026-12-21**, given in answer to the Uzbek summary that offered "hammasi tavsiya bo'yicha, Go" as the short reply:
+recorded as **Go on the plan and every recommendation P10-O1..O14**. Still open: when the owner can provide the clean server and the
+second machine (P10-O9), and the APK and plugin keys (P10-O4, P10-O5; the owner makes them offline). Every publish, image push and
+release still needs its own OK.
+
 ## 7. Carry-overs and where they go
 
 | Item | Where | Why |
