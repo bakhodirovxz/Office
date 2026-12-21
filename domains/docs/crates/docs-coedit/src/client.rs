@@ -108,11 +108,19 @@ pub struct Client {
     undo: Vec<Vec<Own>>,
     redo: Vec<Vec<Own>>,
     /// The next local group extends the last undo unit (typing coalesced into one undo step).
+    /// The newest `KEEP_LAST` only (C3): a notice flood must not grow the client without limit.
     pub dropped: Vec<Dropped>,
     pub notices: Vec<String>,
     /// Rebased steps that did not apply (F26: classified; none may carry text).
     pub failed: Vec<Failed>,
     pub stats: Stats,
+}
+
+const KEEP_LAST: usize = 64;
+fn keep_last<T>(v: &mut Vec<T>) {
+    if v.len() > KEEP_LAST {
+        v.drain(..v.len() - KEEP_LAST);
+    }
 }
 
 impl Client {
@@ -274,6 +282,7 @@ impl Client {
             events.push(Event::Dropped(text.clone()));
         }
         self.dropped.push(Dropped { step: gone.steps.first().cloned().unwrap_or(Step::Notice { text: String::new() }), text });
+        keep_last(&mut self.dropped);
         let later: Vec<Pending> = self.pending.drain(k..).collect();
         let (tags, steps): (Vec<u64>, Vec<Step>) = later.iter().flat_map(|p| p.steps.iter().map(move |s| (p.cseq, s.clone()))).unzip();
         // `later` is defined after the reverted group; `inv` too; `before` = after + inv
@@ -283,6 +292,7 @@ impl Client {
             events.push(Event::Dropped(x.text.clone()));
         }
         self.dropped.extend(r.dropped);
+        keep_last(&mut self.dropped);
         self.failed.extend(r.failed);
         for p in later {
             let steps: Vec<Step> = r.kept.iter().filter(|(t, _)| *t == p.cseq).map(|(_, s)| s.clone()).collect();
@@ -356,6 +366,7 @@ impl Client {
                     for st in &steps {
                         if let Step::Notice { text } = st {
                             self.notices.push(text.clone());
+                            keep_last(&mut self.notices);
                             events.push(Event::Notice(text.clone()));
                         }
                     }
@@ -427,6 +438,7 @@ impl Client {
             events.push(Event::Dropped(x.text.clone()));
         }
         self.dropped.extend(r.dropped);
+        keep_last(&mut self.dropped);
         self.failed.extend(r.failed);
         // regroup by tag; a group whose steps all went is dropped (it stays out of the undo history too)
         let mut next: Vec<Pending> = Vec::with_capacity(self.pending.len());
@@ -534,4 +546,20 @@ fn is_probe(s: &Step) -> bool {
 /// Notices carry no position: they are left out of the steps an inverse is mapped through.
 fn later_steps_since(later: &[Step]) -> Vec<Step> {
     later.iter().filter(|s| !matches!(s, Step::Notice { .. })).cloned().collect()
+}
+
+#[cfg(test)]
+mod keep_last_tests {
+    use super::*;
+
+    #[test]
+    fn a_flood_stays_at_the_cap_and_keeps_the_newest() {
+        let mut v: Vec<u32> = Vec::new();
+        for i in 0..10_000 {
+            v.push(i);
+            keep_last(&mut v);
+        }
+        assert_eq!(v.len(), KEEP_LAST);
+        assert_eq!(v[KEEP_LAST - 1], 9_999);
+    }
 }
