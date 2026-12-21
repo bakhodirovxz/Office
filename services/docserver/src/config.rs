@@ -816,6 +816,7 @@ impl Config {
             })
             .transpose()?;
         crate::history::sweep_compare_leftovers(&data_dir);
+        crate::history::sweep_engine_leftovers(&data_dir);
         let watch = std::sync::Arc::new(crate::audit::Watch::new(
             Some(log),
             self.rate_create_per_min,

@@ -331,6 +331,8 @@ async fn save(
         // candidate for its final file (M1)
         let (body, held) = match &room {
             Some((r, s)) => {
+                // the cap and the disk floor before the engine runs (review A1), not after
+                ds.room(&rec, body.len(), true)?;
                 let (b, h) = ds.coedit_save_bytes(r, body.to_vec(), *s)?;
                 (b, Some(h))
             }
