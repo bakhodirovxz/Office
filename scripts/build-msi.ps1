@@ -120,12 +120,45 @@ L "    <StandardDirectory Id=`"ProgramMenuFolder`"><Directory Id=`"AppMenuDir`" 
 # folder is created here and its DACL is locked: SYSTEM and Administrators full, Users read and execute, no inheritance. The hosts
 # ignore the folder when it is not (suite-winsec `folder_is_admin_only`). SIDs, not names, so it works on every Windows language.
 L "    <StandardDirectory Id=`"CommonAppDataFolder`"><Directory Id=`"D_machine`" Name=`"$(X $name)`"><Directory Id=`"D_machine_plugins`" Name=`"plugins`" /></Directory></StandardDirectory>"
-$icacls = '&quot;[System64Folder]icacls.exe&quot; &quot;[CommonAppDataFolder]' + (X $name) + '&quot; '
-L "    <CustomAction Id=`"LockMachineOwner`" Directory=`"System64Folder`" ExeCommand=`"$icacls/setowner *S-1-5-32-544 /T /C`" Execute=`"deferred`" Impersonate=`"no`" Return=`"check`" />"
-L "    <CustomAction Id=`"LockMachineDacl`" Directory=`"System64Folder`" ExeCommand=`"$icacls/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /T /C`" Execute=`"deferred`" Impersonate=`"no`" Return=`"check`" />"
+# A user can pre-create the folder (a junction, a planted package or policy.toml, a writable subfolder), and icacls as SYSTEM would
+# follow a junction. So: (1) Quarantine moves any existing folder aside (renamed, never followed or deleted) unless the whole tree is
+# admin-owned, has no non-admin writer and no reparse point; a failed rename fails the install. (2) The MSI creates the two folders.
+# (3) The lock touches those two folders only, no /T, /L so a link is never followed. (4) Verify repeats the check after the lock and
+# fails the install if anything got in meanwhile. Mirrors suite-winsec `folder_is_admin_only` (docs/phase7/c1-c2-fix.md).
+$ps = @'
+$ErrorActionPreference='Stop'; $p='[CommonAppDataFolder]@@NAME@@'; $adm='S-1-5-18','S-1-5-32-544'; $T=(New-Object Security.Principal.SecurityIdentifier 'S-1-5-18').GetType()
+function Bad($i){ if($i.Attributes -band 1024){return $true}
+ $a=Get-Acl -LiteralPath $i.FullName
+ if($adm -notcontains $a.GetOwner($T).Value){return $true}
+ foreach($r in $a.Access){ if($r.AccessControlType -eq 'Allow' -and -not ($r.PropagationFlags -band 2)){
+  $s=$r.IdentityReference.Translate($T).Value
+  if(($r.FileSystemRights.value__ -band 0x500D0156) -and $adm -notcontains $s -and -not $s.StartsWith('S-1-5-80-')){return $true} } }
+ return $false }
+function Walk($d){ foreach($c in Get-ChildItem -LiteralPath $d -Force){ if(Bad $c){return $true}; if($c.PSIsContainer -and (Walk $c.FullName)){return $true} }; return $false }
+$bad=$false
+if(Test-Path -LiteralPath $p){ $i=Get-Item -LiteralPath $p -Force; $bad=(Bad $i) -or (($i.PSIsContainer) -and (Walk $p)) }
+if($bad){ if('@@MODE@@' -eq 'verify'){ throw 'machine folder is not admin-only' }
+ Rename-Item -LiteralPath $p -NewName ($i.Name + '.untrusted-' + (Get-Date -Format yyyyMMddHHmmss)) }
+'@
+$psExe = '&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '
+foreach ($mode in 'quarantine', 'verify') {
+  $cmd = ($ps -replace '@@NAME@@', $name -replace '@@MODE@@', $mode) -replace "`r?`n", '; '
+  L "    <CustomAction Id=`"Machine_$mode`" Directory=`"System64Folder`" ExeCommand=`"$psExe&quot;$(X $cmd)&quot;`" Execute=`"deferred`" Impersonate=`"no`" Return=`"check`" />"
+}
+$n = 0
+foreach ($sub in '', '\plugins') {
+  $n++
+  $icacls = '&quot;[System64Folder]icacls.exe&quot; &quot;[CommonAppDataFolder]' + (X $name) + $sub + '&quot; '
+  L "    <CustomAction Id=`"LockMachineOwner$n`" Directory=`"System64Folder`" ExeCommand=`"$icacls/setowner *S-1-5-32-544 /L`" Execute=`"deferred`" Impersonate=`"no`" Return=`"check`" />"
+  L "    <CustomAction Id=`"LockMachineDacl$n`" Directory=`"System64Folder`" ExeCommand=`"$icacls/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX /L`" Execute=`"deferred`" Impersonate=`"no`" Return=`"check`" />"
+}
 L '    <InstallExecuteSequence>'
-L '      <Custom Action="LockMachineOwner" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />'
-L '      <Custom Action="LockMachineDacl" After="LockMachineOwner" Condition="NOT REMOVE~=&quot;ALL&quot;" />'
+L '      <Custom Action="Machine_quarantine" Before="CreateFolders" Condition="NOT REMOVE~=&quot;ALL&quot;" />'
+L '      <Custom Action="LockMachineOwner1" After="CreateFolders" Condition="NOT REMOVE~=&quot;ALL&quot;" />'
+L '      <Custom Action="LockMachineDacl1" After="LockMachineOwner1" Condition="NOT REMOVE~=&quot;ALL&quot;" />'
+L '      <Custom Action="LockMachineOwner2" After="LockMachineDacl1" Condition="NOT REMOVE~=&quot;ALL&quot;" />'
+L '      <Custom Action="LockMachineDacl2" After="LockMachineOwner2" Condition="NOT REMOVE~=&quot;ALL&quot;" />'
+L '      <Custom Action="Machine_verify" After="LockMachineDacl2" Condition="NOT REMOVE~=&quot;ALL&quot;" />'
 L '    </InstallExecuteSequence>'
 L '    <Feature Id="Main" Title="Main" Level="1" AllowAbsent="no">'
 L '      <ComponentGroupRef Id="Core" /><ComponentGroupRef Id="Payload" /><ComponentGroupRef Id="OpenWith" /><ComponentGroupRef Id="MachineData" />'

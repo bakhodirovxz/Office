@@ -192,6 +192,20 @@ pub fn read_package(dir: &Path) -> Result<Package, String> {
     package_from(dir, &toml, &wasm, strings.as_deref(), sig.as_deref())
 }
 
+/// A symlink or, on Windows, any reparse point (junction, mount point). `scan` never follows one: a user can plant it.
+fn is_link(p: &Path) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(p) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    m.file_type().is_symlink()
+}
+
 /// The packages under `root`: every folder `root/X` or `root/X/Y` that holds a `plugin.toml`, with the reason when one is refused.
 /// Folders whose name starts with `.` (an install in progress) are skipped.
 pub fn scan(root: &Path) -> Vec<(PathBuf, Result<Package, String>)> {
@@ -200,7 +214,11 @@ pub fn scan(root: &Path) -> Vec<(PathBuf, Result<Package, String>)> {
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| !e.file_name().to_string_lossy().starts_with('.') && e.path().is_dir())
+            .filter(|e| {
+                !e.file_name().to_string_lossy().starts_with('.')
+                    && !is_link(&e.path())
+                    && e.path().is_dir()
+            })
             .map(|e| e.path())
             .collect();
         v.sort();
@@ -512,13 +530,20 @@ fn trust(dir: PathBuf) -> (Option<PathBuf>, bool) {
     let plugins = dir.join("plugins");
     #[cfg(windows)]
     {
-        let bad = [&dir, &plugins]
+        // the two top folders, `policy.toml` and every package below `plugins` (folders and files): admin-owned, no other writer, no
+        // reparse point anywhere. One bad entry closes the whole machine folder (fail closed; the MSI makes a clean one).
+        let bad = [&dir, &plugins, &dir.join(POLICY)]
             .into_iter()
             .filter(|d| d.symlink_metadata().is_ok())
             .find_map(|d| {
-                crate::winsec::folder_is_admin_only(d)
-                    .err()
-                    .map(|e| (d.clone(), e))
+                let tree = d == &plugins;
+                (if tree {
+                    crate::winsec::tree_is_admin_only(d)
+                } else {
+                    crate::winsec::folder_is_admin_only(d)
+                })
+                .err()
+                .map(|e| (d.clone(), e))
             });
         if let Some((d, e)) = bad {
             static SAID: std::sync::Once = std::sync::Once::new();
@@ -1372,6 +1397,30 @@ user_install = false
         };
         assert_eq!(s.policy(), Policy::closed());
         assert!(s.roots().is_empty(), "no machine folder, user installs off");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scan_does_not_follow_a_junction() {
+        let d = std::env::temp_dir().join(format!("core-scanlink-{}", std::process::id()));
+        let (real, root) = (d.join("real"), d.join("root"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(real.join("plugin.toml"), "x").unwrap();
+        let link = root.join("x");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        let found = scan(&root).len();
+        let _ = std::fs::remove_dir(&link);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(made, "mklink /J failed");
+        assert_eq!(found, 0, "a junction is not a package folder");
     }
 
     #[test]

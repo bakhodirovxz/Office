@@ -58,6 +58,23 @@ pub fn folder_is_admin_only(path: &Path) -> Result<(), String> {
     verdict(&owner, dacl.as_deref())
 }
 
+/// [`folder_is_admin_only`] for `path` and everything below it (files too), never following a reparse point: one found anywhere is
+/// refused, like any entry that is not admin-owned or that someone else may write. `Err` names the entry and the reason.
+pub fn tree_is_admin_only(path: &Path) -> Result<(), String> {
+    walk(path, &folder_is_admin_only)
+}
+
+fn walk(path: &Path, ok: &dyn Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    ok(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if path.is_dir() {
+        // `ok` refused every reparse point above, so `is_dir` and `read_dir` act on a real folder
+        for e in std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))? {
+            walk(&e.map_err(|e| e.to_string())?.path(), ok)?;
+        }
+    }
+    Ok(())
+}
+
 /// The decision, on plain data: the owner must be SYSTEM or Administrators, and nobody else (a service SID aside) may hold a write
 /// right. A NULL DACL (everybody) is unsafe.
 fn verdict(owner: &str, dacl: Option<&[Ace]>) -> Result<(), String> {
@@ -170,6 +187,36 @@ mod tests {
         let e = folder_is_admin_only(&d).unwrap_err();
         std::fs::remove_dir_all(&d).unwrap();
         assert!(e.contains("owned by") || e.contains("may write"), "{e}");
+    }
+
+    #[test]
+    fn the_tree_walk_refuses_a_junction_below_the_root() {
+        let d = std::env::temp_dir().join(format!("core-walk-{}", std::process::id()));
+        let (real, link) = (d.join("real"), d.join("a").join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&real)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        // the real check would stop at the user-owned root; this one looks only at reparse points
+        let no_links = |p: &Path| {
+            use std::os::windows::fs::MetadataExt;
+            let m = std::fs::symlink_metadata(p).map_err(|e| e.to_string())?;
+            if m.file_attributes() & REPARSE_POINT != 0 {
+                return Err("it is a link or junction".to_string());
+            }
+            Ok(())
+        };
+        let r = walk(&d, &no_links);
+        let _ = std::fs::remove_dir(&link); // removes the junction, not its target
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(made, "mklink /J failed");
+        assert!(r.unwrap_err().contains("link or junction"));
     }
 
     #[test]
