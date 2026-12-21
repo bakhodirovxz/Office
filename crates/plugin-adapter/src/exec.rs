@@ -184,7 +184,8 @@ impl<M: 'static> Run<M> {
                 let bytes = answer_blobs
                     .get(*blob as usize)
                     .ok_or("blob index out of range")?;
-                let ap = Apply::decode_for(bytes, &map).map_err(|e| format!("plugin answer refused: {e}"))?;
+                let ap = Apply::decode_for(bytes, &map)
+                    .map_err(|e| format!("plugin answer refused: {e}"))?;
                 ap.validate(&map)
                     .map_err(|e| format!("plugin answer refused: {e}"))?;
                 let n = ed.apply_map(&map, &at, &ap)?;

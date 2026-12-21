@@ -1027,7 +1027,6 @@ impl PassHost<'_> {
             self.stack_root = here;
         }
         if self.in_progress.contains(&k) || self.depth > MAX_COMPUTE_DEPTH || self.stack_root.abs_diff(here) > MAX_COMPUTE_STACK {
-
             self.cycle = true;
             if self.iterate {
                 return self.circular_read(k);
@@ -1594,7 +1593,9 @@ impl Calc {
                     continue;
                 }
                 if let Some(sh) = wb.sheet(a.sheet) {
-                    out.extend(sh.cells.iter_range(a.range).filter(|(_, c)| c.formula.is_some()).map(|(c, _)| (a.sheet, c)).filter(|d| in_set.contains(d)));
+                    out.extend(
+                        sh.cells.iter_range(a.range).filter(|(_, c)| c.formula.is_some()).map(|(c, _)| (a.sheet, c)).filter(|d| in_set.contains(d)),
+                    );
                 }
             }
             out
