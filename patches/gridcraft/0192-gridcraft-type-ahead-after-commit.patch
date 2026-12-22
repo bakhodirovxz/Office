@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Tue, 22 Dec 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: text typed after Enter in one frame goes to the next cell
+
+The cell editor acts on its own keys (Enter, Tab, Escape, F4, arrows) once per frame while its TextEdit reads all the text
+of that frame. When a slow frame delivered `one, Enter, two, Enter` together, the cell got `onetwo` and the rest of the
+column moved up a row. The editor now leaves one such key per frame, with no text around it; later keyboard events wait
+for the next frame. Alt+Enter, Tab completion and Escape in a burst now also apply where they were typed.
+---
+
+diff --git a/crates/ui-egui/src/formula_bar.rs b/crates/ui-egui/src/formula_bar.rs
+index 305fff6..5592d70 100644
+--- a/crates/ui-egui/src/formula_bar.rs
++++ b/crates/ui-egui/src/formula_bar.rs
+@@ -154,6 +154,36 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) {
+     });
+ }
+ 
++/// A slow frame can deliver `text, Enter, more text` at once. The editor acts on its own keys (Enter, Tab, Escape, ...) once per
++/// frame and its TextEdit reads all the text, so text typed after Enter landed in the cell Enter had committed. Leave one
++/// such key per frame, with no text before or after it: later keyboard events wait in `keys_ahead` for the next frame.
++/// Returns whether Shift was down for that key.
++fn hold_keys_after_editor_key(app: &mut SheetApp, ctx: &egui::Context, ed: &crate::editor::EditState) -> Option<bool> {
++    use egui::Event;
++    let arrows = (ed.enter_mode && !ed.from_formula_bar) || !ed.autocomplete.is_empty();
++    let typed = |e: &Event| matches!(e, Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::Key { pressed: true, .. });
++    let (held, shift) = ctx.input_mut(|i| {
++        let (n, shift) = i.events.iter().enumerate().find_map(|(n, e)| match e {
++            Event::Key { key: Key::Enter | Key::Tab | Key::Escape | Key::F4, pressed: true, modifiers, .. } => Some((n, modifiers.shift)),
++            Event::Key { key: Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight, pressed: true, modifiers, .. } if arrows => {
++                Some((n, modifiers.shift))
++            }
++            _ => None,
++        })?;
++        // Text before the key goes to the TextEdit first; the key itself is then the next frame's first event.
++        let from = if i.events[..n].iter().any(typed) { n } else { n + 1 };
++        let keyboard = |e: &Event| typed(e) || matches!(e, Event::Key { .. } | Event::Copy | Event::Cut);
++        let (held, now): (Vec<_>, Vec<_>) = i.events.drain(from..).partition(keyboard);
++        i.events.extend(now);
++        Some((held, shift))
++    })?;
++    if held.iter().any(|e| typed(e) || matches!(e, Event::Copy | Event::Cut)) {
++        ctx.request_repaint();
++    }
++    app.keys_ahead.extend(held);
++    Some(shift)
++}
++
+ /// The text editor used in the cell and in the formula bar (they share `app.editor`).
+ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: FontId, multiline: bool, width: f32) {
+     let Some(mut ed) = app.editor.take() else { return };
+@@ -164,8 +194,9 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+     let mut action: Option<(i64, i64, bool, bool)> = None;
+     let mut cancel = false;
+     if has_focus && mine {
++        let key_shift = hold_keys_after_editor_key(app, ui.ctx(), &ed);
+         let (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, shift) = ui.input_mut(|i| {
+-            let m = i.modifiers;
++            let shift = key_shift.unwrap_or(i.modifiers.shift);
+             let alt_enter =
+                 i.consume_key(egui::Modifiers::ALT, Key::Enter) || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, Key::Enter);
+             let ctrl_shift_enter = i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Enter);
+@@ -177,7 +208,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+             if ed.completion.is_some() && i.consume_key(egui::Modifiers::NONE, Key::Backspace) {
+                 ed.completion = None;
+             }
+-            (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, m.shift)
++            (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, shift)
+         });
+         if alt_enter {
+             let b = ed.text.char_indices().nth(ed.caret).map(|(i, _)| i).unwrap_or(ed.text.len());
+@@ -215,7 +246,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font:
+                 i.key_pressed(Key::ArrowDown),
+                 i.key_pressed(Key::ArrowLeft),
+                 i.key_pressed(Key::ArrowRight),
+-                i.modifiers.shift,
++                key_shift.unwrap_or(i.modifiers.shift),
+             )
+         });
+         let (up, down, left, right, ashift) = arrows;
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index a662a56..dd468fb 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -258,6 +258,8 @@ pub struct SheetApp {
+     pub chrome: Chrome,
+     pub views: HashMap<(u64, usize), SheetView>,
+     pub editor: Option<editor::EditState>,
++    /// Keyboard events held back by [`formula_bar::hold_keys_after_editor_key`]; the next pass handles them first.
++    keys_ahead: Vec<egui::Event>,
+     pub text_box_editor: Option<text_box::EditState>,
+     pub dialog: Option<dialogs::Dialog>,
+     /// The File tab's Backstage view, when open (UI-only; replaces the ribbon, grid and tabs).
+@@ -317,6 +319,7 @@ impl SheetApp {
+             chrome: Chrome::default(),
+             views: HashMap::new(),
+             editor: None,
++            keys_ahead: Vec::new(),
+             text_box_editor: None,
+             dialog: None,
+             backstage: None,
+@@ -1176,6 +1179,10 @@ impl SheetApp {
+             return;
+         }
+         let t0 = now_ms();
++        if !self.keys_ahead.is_empty() {
++            let ahead = std::mem::take(&mut self.keys_ahead);
++            ctx.input_mut(|i| i.events.splice(0..0, ahead).for_each(drop));
++        }
+         text_box::before_ui(self, &ctx);
+         // The language the widgets translate with this frame (see `i18n::current`).
+         i18n::set_current(&ctx, self.ui.language);
+diff --git a/crates/ui-egui/tests/type_ahead.rs b/crates/ui-egui/tests/type_ahead.rs
+index e7e58c2..7a3b93e 100644
+--- a/crates/ui-egui/tests/type_ahead.rs
++++ b/crates/ui-egui/tests/type_ahead.rs
+@@ -76,3 +76,61 @@ fn burst_spread_over_frames_keeps_order() {
+     h.run_steps(3);
+     assert_eq!(a1(&h), Value::Text("abcdefghijklmnopqrst".into()));
+ }
++
++fn text(h: &mut Harness, s: &str) {
++    for c in s.chars() {
++        h.input_mut().events.push(Event::Text(c.to_string()));
++    }
++}
++
++fn col_a(h: &Harness, rows: u32) -> Vec<Value> {
++    let s = h.state().session.active().and_then(|d| d.wb.active()).unwrap();
++    (0..rows).map(|r| s.value(CellRef::new(r, 0))).collect()
++}
++
++#[test]
++fn text_after_enter_in_one_frame_goes_to_the_next_cell() {
++    let mut h = harness();
++    for v in ["one", "two", "three"] {
++        text(&mut h, v);
++        h.input_mut().events.extend(key(Key::Enter));
++    }
++    h.run_steps(8);
++    assert_eq!(col_a(&h, 3), ["one", "two", "three"].map(|v| Value::Text(v.into())));
++}
++
++#[test]
++fn text_after_enter_while_an_editor_is_open_goes_to_the_next_cell() {
++    let mut h = harness();
++    text(&mut h, "one");
++    h.run_steps(3);
++    text(&mut h, "x");
++    h.input_mut().events.extend(key(Key::Enter));
++    text(&mut h, "two");
++    h.run_steps(4);
++    h.input_mut().events.extend(key(Key::Enter));
++    h.run_steps(3);
++    assert_eq!(col_a(&h, 2), ["onex", "two"].map(|v| Value::Text(v.into())));
++}
++
++#[test]
++fn escape_in_a_burst_cancels_only_what_came_before_it() {
++    let mut h = harness();
++    text(&mut h, "no");
++    h.input_mut().events.extend(key(Key::Escape));
++    text(&mut h, "yes");
++    h.input_mut().events.extend(key(Key::Enter));
++    h.run_steps(8);
++    assert_eq!(a1(&h), Value::Text("yes".into()));
++}
++
++#[test]
++fn alt_enter_in_a_burst_breaks_the_line_where_it_was_typed() {
++    let mut h = harness();
++    text(&mut h, "ab");
++    h.input_mut().events.push(Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT });
++    text(&mut h, "cd");
++    h.input_mut().events.extend(key(Key::Enter));
++    h.run_steps(8);
++    assert_eq!(a1(&h), Value::Text("ab\ncd".into()));
++}
