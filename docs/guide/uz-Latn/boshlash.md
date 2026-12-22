@@ -6,7 +6,7 @@
 
 *Brauzerda.* IT xodimlari bergan manzilni oching. Yangi brauzer kerak (WebAssembly qoʻllab-quvvatlanishi shart). Har bir dastur faqat kerak boʻlganda yuklanadi, shuning uchun birinchi ochishda bir necha soniya kutish mumkin.
 
-*Android telefonda.* Android ilovasi hozircha sinov holatida va faqat IT xodimlari uchun: u fayl orqali oʻrnatiladi (sideload yoki MDM). Ilova internetga ruxsat soʻramaydi. Faylni ochish va saqlash uchun Android ning oʻz fayl tanlash oynasi ishlatiladi. Ilova hozircha faqat emulyatorda sinalgan, haqiqiy telefonda hali sinalmagan. Rasmli koʻrsatma yoʻq: qadamlar brauzerdagi bilan bir xil.
+*Android telefonda.* Android ilovasi hozircha sinov holatida va faqat IT xodimlari uchun: u fayl orqali oʻrnatiladi (sideload yoki MDM). Ilova internetga ruxsat soʻramaydi. Faylni ochish va saqlash uchun Android ning oʻz fayl tanlash oynasi ishlatiladi. Ilova asosan emulyatorda sinalgan, haqiqiy telefonlarda hali toʻliq sinovdan oʻtmagan. Rasmli koʻrsatma yoʻq: qadamlar brauzerdagi bilan bir xil.
 
 ## Bosh ekran
 
