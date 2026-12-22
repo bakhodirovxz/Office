@@ -240,7 +240,10 @@ async fn editor_routes_get_their_own_csp() {
         &[("accept-encoding", "gzip")],
     )
     .await;
-    assert_eq!((hv(&hd, "content-encoding"), &body[..]), ("gzip", &b"fake-gzip"[..]));
+    assert_eq!(
+        (hv(&hd, "content-encoding"), &body[..]),
+        ("gzip", &b"fake-gzip"[..])
+    );
     let (_, hd, _) = get(
         &h,
         "/docs/docs-web-0123456789abcdef_bg.wasm",

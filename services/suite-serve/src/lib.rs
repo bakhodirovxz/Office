@@ -191,7 +191,10 @@ fn editor(route: &str, dir: &Path, ds: Option<&Docserver>) -> Option<Router<Arc<
     });
     Some(
         Router::new()
-            .nest_service(&format!("/{route}"), ServeDir::new(dir).precompressed_br().precompressed_gzip())
+            .nest_service(
+                &format!("/{route}"),
+                ServeDir::new(dir).precompressed_br().precompressed_gzip(),
+            )
             .layer(middleware::from_fn_with_state(ed, editor_headers))
             .layer(middleware::from_fn(vary_encoding)),
     )
