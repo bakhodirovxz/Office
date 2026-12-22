@@ -32,7 +32,7 @@ U1's converter rating.
 |---|---|
 | No open Critical or High | **Met in code.** B1, U1 and C1 are fixed and merged. C1's fix is not yet proven as SYSTEM on a clean Windows VM (section 3a); until the VM checklist passes, treat C1 as "fixed, unverified". |
 | Every Medium fixed | **Met, with one stated residual.** All 12 are fixed. U3 is fixed for the converter and the CLI and for the four string builders; other script allocation paths are not capped (section 3c). A1 is fixed to one engine run per room; fair-share between rooms is partial (section 3d). The owner decides whether those two residuals are within the rule. |
-| Lows fixed when small, else documented with a reason | **Met.** 23 fixed, 24 documented (reason and destination per row in section 2). The destination docs (operator guide, release notes, `RELEASING.md`, CI checklist) are WP7/WP11 work: the lines are specified in `wp10-lows-triage.md` §3 but are not yet written unless the row says so. |
+| Lows fixed when small, else documented with a reason | **Met.** 23 fixed, 24 documented (reason and destination per row in section 2). The destination docs (operator guide, release notes, `RELEASING.md`, CI checklist) were written on 2026-12-22 (WP7: `docs/ops/`; WP11: `docs/release/1.0.0.md`, `RELEASING.md`, `docs/plugins.md`, the checklist in `.github/workflows/ci.yml`); each row was checked against its text. |
 
 ## 2. Every finding
 
@@ -181,7 +181,6 @@ e. **Not run, from the sources:**
    - Fuzzing, and a line-by-line review of the font parsers and JPEG/JPEG2000 decoders: not done.
    - SC4's yank status of serde 1.0.229 needs an online check; per-domain `cargo deny` was run at wasmtime bump time (5 of 5) but not re-reviewed per finding.
    - The Office add-in is not in this repo and was not reviewed.
-   - The destination docs for the 24 documented Lows (operator guide, release notes, `RELEASING.md`, CI checklist) are not written yet.
 
 ## 4. Read and not read, per area
 
