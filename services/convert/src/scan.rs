@@ -832,7 +832,10 @@ mod tests {
         assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
         // nesting: text in an inner header counts for it and for the enclosing one, text in a `{\*` destination for neither
         assert_eq!(
-            rtf_headers_with_text(b"{\\header a{\\footer b}}{\\header{\\*\\x z}}{\\header{\\*\\x{\\footer q}}}", &Deadline(None)),
+            rtf_headers_with_text(
+                b"{\\header a{\\footer b}}{\\header{\\*\\x z}}{\\header{\\*\\x{\\footer q}}}",
+                &Deadline(None)
+            ),
             Some(3)
         );
         // B3: a deadline in the past stops the scan
@@ -857,7 +860,11 @@ mod tests {
         w.finish().unwrap();
         let s = scan(&f).unwrap();
         // 64 parts are kept and empty; the 16 past the cap count as having content
-        assert!((16..=17).contains(&s.count("headers_footers")), "{}", s.count("headers_footers"));
+        assert!(
+            (16..=17).contains(&s.count("headers_footers")),
+            "{}",
+            s.count("headers_footers")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
