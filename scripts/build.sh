@@ -36,6 +36,7 @@ case "$what" in web|web-coedit) [ -n "$msvc" ] && { echo "--msvc: no web target"
 [ "$what" = web-coedit ] && [ "$d" != docs ] && { echo "web-coedit: docs only (PLAN phase 9 O2)"; exit 2; }
 export CARGO_BUILD_JOBS=4
 [ "${OFFICE_FONTS:-parity}" = all ] || { [ "$d" = slides ] || unset CRAFT_FONTS_DIR; }
+[ "$d" = slides ] && export CRAFT_FONTS_REQUIRED=1   # a worktree without upstream/craft-fonts must fail, not ship Slides without fonts (scripts/fetch-fonts.sh)
 mf="domains/$d/Cargo.toml"
 
 
