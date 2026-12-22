@@ -100,6 +100,19 @@ test('1 open: shown and announced by name; an edit makes it dirty', async ({ pag
   expect(await count(page, 'pdfcraft:failed')).toBe(0);
 });
 
+// Text put in without a key press (emoji panel, on-screen keyboard) moves focus from the canvas to eframe's hidden input; the focusin line
+// in index.html.in (the same in all four editors) keeps an Enter that follows at once.
+test('1b Enter right after inserted text is not dropped', async ({ page }) => {
+  await open(page);
+  await canvas(page).click({ position: { x: 550, y: 400 } });
+  await page.keyboard.press('Control+k');
+  await page.waitForTimeout(500);
+  await canvas(page).evaluate((c: HTMLElement) => c.focus());
+  await page.keyboard.insertText('Rotate pages clockwise');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => lastDirty(page)).toBe(true);
+});
+
 test('2 save acknowledgement: unanswered and ok:false keep the dirty mark, ok:true clears it', async ({ page }) => {
   await open(page);
   await edit(page);

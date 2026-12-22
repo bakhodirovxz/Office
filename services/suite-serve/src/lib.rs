@@ -605,10 +605,11 @@ mod tests {
             w("server", b's', false),
             w("prov", b'p', false),
         );
+        let data = d.join("data").to_string_lossy().replace('\\', "/");
         let ds = |server: &str, prov: &str| {
             let t: toml::Table = format!(
                 "server_secret_file = \"{server}\"
-data_dir = \"x\"
+data_dir = \"{data}\"
 [[providers]]
 name = \"one\"
 issuer = \"i\"
