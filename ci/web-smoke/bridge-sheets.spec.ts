@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import * as path from 'node:path';
+import { zipEntry } from './docx-xml';
 
 // The Sheets (gridcraft) host bridge, docs/phase5/r6.md (patches gridcraft/0160, 0161-0163): open/opened, read-only open, the save
 // acknowledgement and canPrint over the ?host=parent postMessage protocol, against the built sheets-web dist, from a tiny
@@ -104,6 +105,27 @@ test('2 save acknowledgement: unanswered and ok:false keep the dirty mark, ok:tr
   await waitFor(page, 'gridcraft:save', 2);
   await send(page, { type: 'gridcraft:saved', ok: true });
   await expect.poll(() => lastDirty(page)).toBe(false);
+});
+
+// eframe drops keys while it thinks it has no focus, and text inserted without a key press (emoji panel, on-screen keyboard)
+// moves the focus to its hidden input: Enter was lost and both values landed in one cell.
+test('2b Enter right after inserted text ends the cell', async ({ page }) => {
+  await open(page);
+  await canvas(page).click({ position: { x: 420, y: 420 } });
+  for (let i = 0; i < 15; i++) { // about one in five hit the gap before a frame
+    await page.keyboard.type('N');
+    await page.keyboard.insertText('ʻ');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type(`v${i}`);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300); // the canvas has the focus again
+  }
+  await page.evaluate(() => addEventListener('message', (e) => { if (e.data?.type === 'gridcraft:save') (window as any).__saved = Array.from(new Uint8Array(e.data.bytes)); }));
+  await send(page, { type: 'gridcraft:requestSave' });
+  await waitFor(page, 'gridcraft:save');
+  const xml = zipEntry(Buffer.from(await page.evaluate(() => (window as any).__saved as number[])), 'xl/sharedStrings.xml');
+  const texts = [...xml.matchAll(/<t[^>]*>([^<]*)<\/t>/g)].map((m) => m[1]);
+  expect(texts.filter((s) => /Nʻ|v\d/.test(s)).sort()).toEqual(['Nʻ', ...Array.from({ length: 15 }, (_, i) => `v${i}`)].sort());
 });
 
 test('3 readOnly: an edit is taken back, never dirty, and no save is sent (requestSave, Ctrl+S)', async ({ page }) => {
