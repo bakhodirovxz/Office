@@ -1,0 +1,142 @@
+# WP7 evidence: the operator guide, procedure by procedure
+
+Date 2026-12-22, branch `p10-ops` (worktree `E:/office-wt/p10-ops`), Windows 10 host, Docker 29 (Docker Desktop), local only.
+The guide is `docs/ops/`. What follows is what was actually run. Anything not listed here was **not run**.
+
+## Images used
+
+| Image | Built | Has the F7 format marker |
+|---|---|---|
+| `hoshiya-docserver:p9cli` (old) | 2026-12-19 | no |
+| `hoshiya-docserver:0.7.0` (new) | 2026-12-21 | no |
+| `hoshiya-converter:0.7.0` | 2026-12-21 | n/a |
+| `office/pdf2docx:dev` (stands in for `pdf2docx:local`) | 2026-10-21 | n/a |
+
+Both document server images are older than the code on `p10-ops`. The marker (below) needs a rebuilt image; building one is a
+full Rust build in a container plus the dists, which was too heavy while a long CI run used this machine, so **the marker was not
+tested in an image**. All image runs below therefore run servers without the marker, which is the "existing data without a marker" case.
+
+## Test harness (not part of the repo, in `E:/office-target/p10ops-run`)
+
+- Containers, network, volume, ports with the prefix `p10ops-` (`p10ops-net`, `p10ops-tools` internal, `p10ops-data`, host ports
+  18081 and 18082). All removed at the end; no other container or image was touched.
+- The "application" is `ci/web-smoke/generic-host/host.mjs` run in a `node:22-alpine` container (`p10ops-app`), with
+  `docs-python-docx-blank.docx` from `ci/web-smoke/fixtures/`. It signs the editor config and takes the save callbacks.
+- A small node driver (a throwaway file in the run folder) opens a session the way a page does (`POST /ds/session`), then calls
+  `GET /ds/session/{sid}/document`, `POST .../save` and `POST .../close` with the session token. It sends `Host: localhost:18081`
+  because the server answers 421 `bad_host` to any other host name (that refusal was seen and is in the troubleshooting table).
+  There was **no browser** and **no co-editing room** in these runs.
+- The commands in the guide use the names `docserver`, `docserver-data`, `appnet`, `app`; the runs used `p10ops-ds`,
+  `p10ops-data`, `p10ops-net`, `p10ops-app` and `-p 18081:8787`, `DOCSERVER_PUBLIC_URL=http://localhost:18081`. Nothing else differed.
+  Secrets were made with the guide's `openssl rand` lines (throwaway, never printed). The guide's `chown -R 10002 secrets && chmod 0400`
+  line was **not run**: the bind mount is a Windows folder, where Linux permissions do not apply.
+
+## Procedures
+
+### 1. Install, plain-http quick start (image `p9cli`)
+
+The guide's `docker run` (read-only root, `--cap-drop ALL`, `no-new-privileges`, tmpfs `/tmp`, volume on `/data`, `./secrets:ro`,
+`JWT_SECRET_FILE`, public URL, fetch allow, frame origin, internal port/url/allow). Result after 15 s:
+
+- `docker inspect --format '{{.State.Health.Status}}'` printed `healthy`.
+- `curl http://localhost:18081/healthz` returned HTTP 200 with the body `{"ok":true}` (and the security headers).
+- The log showed the four start-up lines the guide lists: `warning: internal_listen 0.0.0.0:8780 listens on every interface`, `warning: provider "docsapi": require_exp = false ...`, `tls = "none": plain http`, then `hoshiya-serve listening on http://0.0.0.0:8787`.
+- Session A and B opened (HTTP 200), `document` returned 2306 bytes (the fixture), `save` answered `{"callback":"ok","dirty":false,"version":2}`
+  and the host received status 6; `close` of A answered `{"callback":"ok","status":2}` and the host received status 2 with the
+  same sha256. Session B was left open. `/data` then held `docserver/` (`audit.jsonl`, `history/`, `queue/`, `sessions/`) and
+  `store/`; no `secrets/` (they were mounted).
+
+Not run: the https production variant (certificate), the proxy path, `docker load` and `sha256sum -c SHA256SUMS`.
+
+### 2. Backup (config, then data)
+
+```
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' p10ops-ds | grep -E '^(JWT_|DOCSERVER_)' > backup/docserver.env
+tar czf backup/config.tgz ...            # run in the form: cp -a secrets backup/secrets; tar czf backup/config.tgz -C backup docserver.env secrets  (532 bytes)
+docker stop p10ops-ds
+docker run --rm -v p10ops-data:/data:ro -v "<run dir>/backup:/b" alpine tar czf /b/data.tgz -C /data .     (4656 bytes)
+docker start p10ops-ds                   # healthy again after 12 s
+```
+
+The guide gives the simpler form `tar czf backup/config.tgz secrets backup/docserver.env`; that form was run afterwards on the same
+files (it lists `secrets/audit-key`, `secrets/ds_jwt`, `secrets/server-secret`, `backup/docserver.env`; 540 bytes). The `docker`
+`inspect` line and the data tar were run exactly as written.
+
+### 3. Upgrade `p9cli` to `0.7.0`, data kept
+
+`docker stop`, `docker rm`, then the same `docker run` with `hoshiya-docserver:0.7.0` on the same volume and secrets. Healthy after
+15 s, `/healthz` `{"ok":true}`, log showed the same four lines and no refusal. The session B opened **before** the upgrade then
+answered `document` 200 (2306 bytes, same sha256 prefix `2430a8215d26c814`) and `save` answered `{"callback":"ok",...,"version":3}`. The
+closed session A answered 404 (`no such session`) before and after, as designed. This is the evidence for "an open session
+survives a restart". Not run: a browser editor reconnecting, and a co-edit room across the restart (the guide cites the Phase 9
+measurement instead and says so).
+
+### 4. Rollback, `0.7.0` to `p9cli`
+
+Same steps in reverse on the same volume: healthy in 15 s; session B `document` 200 and `save` version 4.
+
+### 5. Audit check
+
+`docker cp p10ops-ds:/data/docserver/audit.jsonl ...` and, with the converter image,
+`docker run --rm -v <dir>:/w:ro --entrypoint /app/convert hoshiya-converter:0.7.0 xdfu-verify /w/audit-copy.jsonl --key /w/secrets/audit-key`
+printed `the chain is intact (HMAC checked), 14 lines`; with a random key it printed `the audit log is broken at line 1: the hash does
+not match its content (the line was changed, or the key is not the one that wrote the log)`. (`convert` is not on the PATH of the
+converter image, hence `/app/convert` in the guide.) The 14 lines were `session.create` x2, `document.fetch` x2, `save` x4, `callback` x5, `close` x1.
+
+### 6. Restore
+
+- Disaster: `docker rm -f p10ops-ds; docker volume rm p10ops-data; rm -rf secrets`; `tar xzf backup/config.tgz` brought back
+  `secrets/audit-key`, `ds_jwt`, `server-secret`.
+- Config only: start `0.7.0` on a new empty volume: healthy; the old session B answered 404; a **new** session opened and read its
+  document (200, 2306 bytes). The host application needed no change (same shared secret).
+- With data: remove the container and volume, `docker volume create`, `docker run --rm -v p10ops-data:/data -v <dir>/backup:/b:ro alpine tar xzf /b/data.tgz -C /data`,
+  start: healthy; session B `document` 200 again. Audit check of the restored log: `the chain is intact (HMAC checked), 10 lines`
+  (the data copy was taken before the upgrade, so 10 lines, not 14).
+
+### 7. Refusals quoted in the troubleshooting table (each seen once, on `0.7.0`)
+
+- No `audit-key` with an existing keyed log: the container exited with code 2 and `server: docserver: the audit log /data/docserver/audit.jsonl is damaged: line 1: the log is keyed (HMAC-SHA256); give the key file`, after the entrypoint warning `no /run/secrets/audit-key: the audit log's chain is not keyed`.
+- Missing shared secret file: `entrypoint: JWT_SECRET_FILE: cannot read /run/secrets/ds_jwt`.
+- Missing setting: `entrypoint: DOCSERVER_FETCH_ALLOW is required (packaging/docserver/README.md, docs/phase5/dropin.md D6)`.
+- Wrong `Host`: HTTP 421 `{"error":{"code":"bad_host","message":"this host name is not served here"}}`.
+
+### 8. Converter and the pdf2docx helper
+
+`hoshiya-converter:0.7.0` with the guide's `convert.toml` (secret of 32 bytes made with `head -c 32 /dev/urandom | od ...`), tmpfs
+`/tmp:size=2g,uid=10003`, port 18082, and `office/pdf2docx:dev` on an internal network (`--memory 2g --pids-limit 128`, read-only root)
+joined to the converter with `docker network connect`; env `CONVERT_PDF2DOCX_URL=http://p10ops-pdf2docx:8080`, `CONVERT_PDF_FALLBACK=1`.
+Healthy in 15 s. `/healthz` without a token: `{"ok":true}`. With an HS256 token (`sub`, `scope = "convert"`, `exp`):
+`{"ok":true,"queue":{"active":0,"max":100},"sidecars":{"pdf2docx":true},"tools":{"docs-cli":true,"pdf-cli":true,"sheets-cli":true,"slides-cli":true}}`;
+`GET /api/v1/formats` answered the format lists. **No conversion was run**, and `pdf2docx:local` was not built (`fetch-wheels.sh` needs
+index access); the existing local helper image was used.
+
+### 9. F7: the data format marker (native only)
+
+No marker existed (a search of `services/docserver/src` found no format or schema version; only the at-rest `DSAR1` file magic and the
+`encrypt` check file). Added in `services/docserver/src/config.rs`: `check_data_format` runs at start (before the sweeps), reads
+`<data_dir>/format`; a missing file is written as `1` (existing data with no marker is format 1); a number above 1 stops the start with
+`docserver: data_dir is format N, written by a newer server (this one reads format 1): upgrade the server, or restore a backup made with this version`;
+an unreadable value stops it with `docserver: <path>: not a format number`.
+
+Test `config::tests::data_format_marker_is_written_and_a_newer_one_refuses` (existing data without a marker gets `1`; a second start
+keeps it; `2` is refused; `x` is refused). Command, with `CARGO_TARGET_DIR=E:/office-target/p10-ops CARGO_BUILD_JOBS=2
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`:
+
+```
+cargo test -p docserver --lib data_format      -> 1 passed (first build 8 min 34 s)
+cargo test -p docserver --lib                  -> 50 passed, 0 failed, 1 ignored
+cargo fmt -p docserver                         -> no change beyond the new lines
+```
+
+Not run: an image with the marker, an upgrade from a marker-less image to a marker image, the integration tests of `services/docserver/tests/`
+and `cargo clippy`.
+
+## Not verified
+
+- A TLS or proxy install, `wss://` through a proxy, the nginx snippet (syntax-checked only by earlier phases).
+- `install.sh` (dry-run, install, rollback): needs an ONLYOFFICE container and backend; rehearsed in Phase 5, not rerun.
+- Co-edit rooms across an upgrade, an editor in a browser during a restart, `docker stop` grace behaviour with a busy room.
+- Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).
+- `docker load` of a release tarball and `sha256sum -c SHA256SUMS`; the MSI sections (taken from the Phase 7 and Phase 10 documents).
+- Linux enforcement of `DOCSERVER_ENGINE_MAX_MEM_MB` against real hostile files (the security review says the same).
+- Whether a pre-marker image ignores the `format` file (it only lists the folders it uses; not run, since no marker image exists).

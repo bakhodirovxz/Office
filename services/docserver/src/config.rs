@@ -825,6 +825,7 @@ impl Config {
                     .map(std::sync::Arc::new)
             })
             .transpose()?;
+        check_data_format(&data_dir)?;
         crate::history::sweep_compare_leftovers(&data_dir);
         crate::history::sweep_engine_leftovers(&data_dir);
         let watch = std::sync::Arc::new(crate::audit::Watch::new(
@@ -1022,6 +1023,37 @@ fn load_plugins(
     Ok(out)
 }
 
+/// The on-disk format of `data_dir` that this build reads and writes. Raise it only with a change that older builds cannot read.
+const DATA_FORMAT: u32 = 1;
+const DATA_FORMAT_FILE: &str = "format";
+
+/// Start-up check of the data folder's format marker (`<data_dir>/format`, one integer). A folder without it is format 1 (every
+/// release before the marker wrote that format) and gets the file; a newer number stops the server instead of misreading the data.
+fn check_data_format(data_dir: &std::path::Path) -> Result<(), String> {
+    let f = data_dir.join(DATA_FORMAT_FILE);
+    match std::fs::read_to_string(&f) {
+        Ok(t) => match t.trim().parse::<u32>() {
+            Ok(n) if n > DATA_FORMAT => Err(format!(
+                "docserver: data_dir is format {n}, written by a newer server (this one reads format {DATA_FORMAT}): upgrade the server, or restore a backup made with this version"
+            )),
+            Ok(_) => Ok(()),
+            Err(_) => Err(format!("docserver: {}: not a format number", f.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(data_dir).map_err(|e| format!("docserver: data_dir: {e}"))?;
+            std::fs::write(
+                &f,
+                format!(
+                    "{DATA_FORMAT}
+"
+                ),
+            )
+            .map_err(|e| format!("docserver: {}: {e}", f.display()))
+        }
+        Err(e) => Err(format!("docserver: {}: {e}", f.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1134,6 +1166,24 @@ frame_origins = ["https://app.test"]
         );
         let ds = d.toml(&|_| {}).unwrap();
         assert!(ds.watch.auth_rl.hit("x").is_ok() && d.0.join("data").is_dir());
+    }
+
+    #[test]
+    fn data_format_marker_is_written_and_a_newer_one_refuses() {
+        let d = Dir::new("format");
+        let marker = d.0.join("data").join(DATA_FORMAT_FILE);
+        std::fs::create_dir_all(d.0.join("data/sessions")).unwrap(); // existing data without a marker = format 1
+        d.toml(&|_| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "1");
+        d.toml(&|_| {}).unwrap(); // a second start keeps it
+        std::fs::write(
+            &marker, "2
+",
+        )
+        .unwrap();
+        refused(&d, &|_| {}, "written by a newer server");
+        std::fs::write(&marker, "x").unwrap();
+        refused(&d, &|_| {}, "not a format number");
     }
 
     #[test]

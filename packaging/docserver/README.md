@@ -8,6 +8,10 @@ decides who may open what and signs the config).
 This page is for a **new install**. Replacing an ONLYOFFICE container that already runs is the installer path
 (`install.sh`, [docs/phase5/dropin.md](../../docs/phase5/dropin.md)).
 
+**Running it:** the operator guide, [docs/ops/](../../docs/ops/README.md), covers requirements and sizing, install (plain http, https,
+the installer, the converter, the pdf2docx helper), upgrade and rollback, backup and restore, monitoring and troubleshooting. This page
+is the reference for the settings, co-editing, connecting your application and mobile apps.
+
 ## Quick start (plain http, as ONLYOFFICE)
 
 Like ONLYOFFICE Document Server, the server runs on plain http when its public URL is `http://` and no certificate is given:
@@ -133,7 +137,10 @@ ONLYOFFICE's names first (same meaning), then ours (`DOCSERVER_*`). The containe
 | `DOCSERVER_SECRETS_DIR` | `/run/secrets` | Where `server-secret` and `audit-key` (and optionally `converter-secret`) are read from. Without them `server-secret` is generated once into `/data/secrets` (a warning), the audit log is not keyed, and the converter's secret is new on every start (nothing outside uses it). |
 
 The container is built to run with a read-only root: the `/data` volume (sessions, version history, audit log) and a `/tmp`
-tmpfs are the only writable places. Back up `/data`.
+tmpfs are the only writable places. `/data` holds working copies for a few days, not your documents (your application keeps those), so
+the backup is the secrets and the run configuration, not the volume; what to save and how to restore:
+[docs/ops/upgrade-backup.md](../../docs/ops/upgrade-backup.md#backup). The volume carries a format marker, `/data/docserver/format`:
+a server refuses to start on a volume marked with a newer format than it knows.
 
 ## Co-editing
 
@@ -342,8 +349,9 @@ Full tables: [docs/phase5/onlyoffice-compat.md](../../docs/phase5/onlyoffice-com
 
 - Allow lists: ONLYOFFICE downloads from any address you hand it; this server downloads from `DOCSERVER_FETCH_ALLOW` only, and your
   app downloads saved files only through the internal listener, from `DOCSERVER_INTERNAL_ALLOW`.
-- Callback status 1 (a user connected) is sent once on the first change, not on every connection; status 2 is sent when the
-  document is closed (or the idle close), status 6 on `requestSave` or forcesave.
+- Outside a co-editing room, callback status 1 (a user connected) is sent once on the first change, not on every connection; in a
+  room it follows the [Co-editing](#co-editing) table. Status 2 is sent when the document is closed (or the idle close), status 6 on
+  `requestSave` or forcesave.
 - Only HS256 tokens, only the four file types, no `doc`, `odt`, `rtf` or `txt`. Co-editing (one room per `document.key`) and the
   comment-only and review-only modes are Docs only; Sheets and Slides open one private copy per user. Fields not listed in the compat
   tables are ignored.
@@ -351,14 +359,15 @@ Full tables: [docs/phase5/onlyoffice-compat.md](../../docs/phase5/onlyoffice-com
 
 ## Upgrading
 
-Pull or load the new image, remove the container and run it again with the same settings and the same `/data` volume.
-Sessions open at that moment end with the old container (not tested here: close them first). Keep the same
-`DOCSERVER_SECRETS_DIR` (or volume) so that the internal keys stay stable.
+Stop and remove the container, then run the new image with the same settings, the same `/data` volume and the same secrets. A session
+that was open stays usable after the restart (its token is keyed with `server-secret`, so keep it). Rollback, what happens to open
+co-edit rooms, and the format check are in [docs/ops/upgrade-backup.md](../../docs/ops/upgrade-backup.md#upgrade).
 
 ## Logs and health
 
 `docker logs docserver`: one line per start, refusal and audit event; tokens, URLs with tokens and document contents are never
-logged. The image's `HEALTHCHECK` asks `/healthz` on the public port. The audit log is in `/data/docserver`.
+logged. The image's `HEALTHCHECK` asks `/healthz` on the public port. The audit log is in `/data/docserver`. Which lines to alert on,
+and troubleshooting (proxy `Upgrade`, clock skew and `exp`, the fetch allow list): [docs/ops/monitoring.md](../../docs/ops/monitoring.md).
 
 ## Proof
 
