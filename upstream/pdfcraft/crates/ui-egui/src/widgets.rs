@@ -48,6 +48,12 @@ pub fn show_modal<R>(ctx: &egui::Context, id: &str, content: impl FnOnce(&mut eg
         }
         let shown = scroll.show(ui, content);
         ui.ctx().data_mut(|d| d.insert_temp(fit, shown.content_size.y));
+        // The body changed height: lay this frame out again, centred at the new height, so the buttons are where the next click lands.
+        let wanted = shown.content_size.y.min(room);
+        if (wanted - height).abs() > 0.5 {
+            ui.expand_to_include_y(ui.min_rect().top() + wanted);
+            ui.ctx().request_discard("dialog content height changed");
+        }
         let inner = shown.inner;
         // The frame's stroke sits outside this content rect; the stored card is the fill.
         let card = ui.min_rect().expand2(egui::vec2(f32::from(DIALOG_PAD_X), f32::from(DIALOG_PAD_Y)));
