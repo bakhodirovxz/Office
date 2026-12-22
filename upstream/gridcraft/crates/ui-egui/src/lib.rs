@@ -258,6 +258,8 @@ pub struct SheetApp {
     pub chrome: Chrome,
     pub views: HashMap<(u64, usize), SheetView>,
     pub editor: Option<editor::EditState>,
+    /// Keyboard events held back by [`formula_bar::hold_keys_after_editor_key`]; the next pass handles them first.
+    keys_ahead: Vec<egui::Event>,
     pub text_box_editor: Option<text_box::EditState>,
     pub dialog: Option<dialogs::Dialog>,
     /// The File tab's Backstage view, when open (UI-only; replaces the ribbon, grid and tabs).
@@ -321,6 +323,7 @@ impl SheetApp {
             chrome: Chrome::default(),
             views: HashMap::new(),
             editor: None,
+            keys_ahead: Vec::new(),
             text_box_editor: None,
             dialog: None,
             backstage: None,
@@ -1214,6 +1217,10 @@ impl SheetApp {
         }
         let t0 = now_ms();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("edits-barred"), self.session.read_only));
+        if !self.keys_ahead.is_empty() {
+            let ahead = std::mem::take(&mut self.keys_ahead);
+            ctx.input_mut(|i| i.events.splice(0..0, ahead).for_each(drop));
+        }
         text_box::before_ui(self, &ctx);
         // The language the widgets translate with this frame (see `i18n::current`).
         i18n::set_current(&ctx, self.ui.language);
