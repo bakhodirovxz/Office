@@ -80,7 +80,7 @@ index 305fff6..5592d70 100644
          });
          let (up, down, left, right, ashift) = arrows;
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index a662a56..dd468fb 100644
+index 08ef909..b51572b 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -258,6 +258,8 @@ pub struct SheetApp {
@@ -92,7 +92,7 @@ index a662a56..dd468fb 100644
      pub text_box_editor: Option<text_box::EditState>,
      pub dialog: Option<dialogs::Dialog>,
      /// The File tab's Backstage view, when open (UI-only; replaces the ribbon, grid and tabs).
-@@ -317,6 +319,7 @@ impl SheetApp {
+@@ -319,6 +321,7 @@ impl SheetApp {
              chrome: Chrome::default(),
              views: HashMap::new(),
              editor: None,
@@ -100,10 +100,10 @@ index a662a56..dd468fb 100644
              text_box_editor: None,
              dialog: None,
              backstage: None,
-@@ -1176,6 +1179,10 @@ impl SheetApp {
-             return;
+@@ -1202,6 +1205,10 @@ impl SheetApp {
          }
          let t0 = now_ms();
+         ctx.data_mut(|d| d.insert_temp(egui::Id::new("edits-barred"), self.session.read_only));
 +        if !self.keys_ahead.is_empty() {
 +            let ahead = std::mem::take(&mut self.keys_ahead);
 +            ctx.input_mut(|i| i.events.splice(0..0, ahead).for_each(drop));
