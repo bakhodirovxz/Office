@@ -1041,13 +1041,16 @@ fn check_data_format(data_dir: &std::path::Path) -> Result<(), String> {
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir_all(data_dir).map_err(|e| format!("docserver: data_dir: {e}"))?;
+            // rename, so that a crash never leaves an empty marker that would refuse the next start
+            let tmp = data_dir.join("format.tmp");
             std::fs::write(
-                &f,
+                &tmp,
                 format!(
                     "{DATA_FORMAT}
 "
                 ),
             )
+            .and_then(|()| std::fs::rename(&tmp, &f))
             .map_err(|e| format!("docserver: {}: {e}", f.display()))
         }
         Err(e) => Err(format!("docserver: {}: {e}", f.display())),
