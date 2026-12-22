@@ -508,11 +508,7 @@ async fn compare_honours_the_disk_floor_and_the_slot_cap() {
         .unwrap();
     // every slot taken: the wait is `diff_timeout_s` (5 s), then 503
     let held: Vec<_> = (0..docserver::sessions::MAX_COMPARES)
-        .map(|_| {
-            docserver::sessions::COMPARE_SLOTS
-                .acquire(Duration::from_secs(1))
-                .unwrap()
-        })
+        .map(|_| ds.compare_slots.acquire(Duration::from_secs(1)).unwrap())
         .collect();
     let (s, j) = compare_of(&r, &sid, &tok, 2, 1).await;
     assert_eq!(
