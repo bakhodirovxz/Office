@@ -60,8 +60,8 @@ converter and the Office add-in) as the "Latin to Cyrillic" and "Cyrillic to Lat
 
 - Going to Cyrillic, it reads both the 1995 Latin alphabet and the 2026 one (`ö ğ ş ç`, including decomposed forms).
 - Going to Latin, it can write the 2026 letters. With nothing selected, "Cyrillic to Latin" converts the whole file and also rewrites
-  1995 Latin in the 2026 letters. The reform was signed on 2026-10-21 and applies six months after official publication, so the
-  default output alphabet is one switch in the crate and is still 1995.
+  1995 Latin in the 2026 letters. The reform was signed on 2026-10-21 and applies six months after official publication;
+  the default output alphabet is one switch in the crate and is already 2026.
 - A paragraph or cell that looks English keeps its Latin letters.
 - A reviewed exceptions dictionary ([crates/uz-translit/data/](crates/uz-translit/data/)) handles words that rules alone get wrong.
   The written rules cover the tutuq (ʼ), `ye`/`е`, `yo`/`ё`, `ts`/`ц`, `ь`/`ъ` and abbreviations such as AQSH and MChJ.
@@ -155,7 +155,7 @@ settings; the apps read it at start).
 The installer registers the apps under "Open with" and does not change your default file associations. IT staff can find an optional
 default-associations file in [packaging/windows/README.md](packaging/windows/README.md).
 
-There are no screenshots in the repository yet.
+Screenshots are in the user guide ([docs/guide/uz-Latn/](docs/guide/uz-Latn/README.md), in Uzbek).
 
 ## Project status and roadmap
 

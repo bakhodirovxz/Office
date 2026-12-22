@@ -1,0 +1,28 @@
+# Words the transliterator gets wrong, or that must stay Latin in the uz-Cyrl pages. One pair per line: Latin<TAB>Cyrillic, whole words, case-sensitive.
+# The product and app names come from brand/brand.toml and are not listed here.
+English	English
+Oʻzbekcha	Oʻzbekcha
+Android	Android
+sideload	sideload
+MDM	MDM
+IT	IT
+Open with	Open with
+WebAssembly	WebAssembly
+SmartScreen	SmartScreen
+Windows	Windows
+Microsoft	Microsoft
+Office	Office
+Word	Word
+Excel	Excel
+PowerPoint	PowerPoint
+Markdown	Markdown
+LaTeX	LaTeX
+OCR	OCR
+OpenDocument	OpenDocument
+RTF	RTF
+PDF	PDF
+Docker	Docker
+uz-Cyrl	uz-Cyrl
+uz-Latn	uz-Latn
+Enter	Enter
+Shift+Enter	Shift+Enter
