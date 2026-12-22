@@ -6,7 +6,8 @@ no internet connection, and has Uzbek built in: a Latin <-> Cyrillic translitera
 (ö ğ ş ç), and a user interface in Uzbek Latin, Uzbek Cyrillic, Russian and English. An add-in brings the same transliteration to
 Microsoft Word, Excel and PowerPoint.
 
-Open source under MIT OR Apache-2.0. **Status: preview / pre-release. Expect rough edges** (see [Project status](#project-status-and-roadmap)).
+Open source under MIT OR Apache-2.0. **Status: preview / pre-release. Expect rough edges** (see [Project status](#project-status-and-roadmap)). Version 1.0.0 is being prepared and is
+not released; the draft notes are [docs/release/1.0.0.md](docs/release/1.0.0.md).
 
 **[Code signing policy](CODE-SIGNING-POLICY.md)**: releases are not code-signed yet; verify downloads against `SHA256SUMS`.
 
@@ -71,7 +72,7 @@ converter and the Office add-in) as the "Latin to Cyrillic" and "Cyrillic to Lat
 
 ### Microsoft Office add-in
 
-A separate small installer (about 330 KB) that adds its own ribbon tab to **Word, Excel and PowerPoint 2010 or newer** with the same
+A separate small installer (about 0.7 MB) that adds its own ribbon tab to **Word, Excel and PowerPoint 2010 or newer** with the same
 transliteration. It installs per user, without administrator rights, and does not need the suite. See [Download](#download-and-install).
 
 ### Converter: command line and HTTP API
@@ -98,11 +99,18 @@ that already integrate the ONLYOFFICE Document Server API**: such a system can s
 [docs/phase5/dropin.md](docs/phase5/dropin.md). A scripted rehearsal of that switch (two scenarios) passed 67 of 67 checks on
 2026-11-21. No ONLYOFFICE code is used: the API was built clean-room from its public documentation.
 
+**Real-time co-editing** is available in Docs through the document server: people who open the same document edit it together, with
+remote carets, comments and review modes. It works only through the document server (local mode and the Android app are
+single-user), only for Docs (Sheets and Slides are single-user), and not on documents with their own protection. Its limits are in the
+[draft 1.0.0 notes](docs/release/1.0.0.md) and in [packaging/docserver/](packaging/docserver/).
+
 ### Mobile
 
-Mobile is **web-based** for version 1: the editors run in a phone browser with a phone layout and touch handles. An Android app
-exists as a thin WebView host with the editors inside (local mode, no internet permission). It has been tested on an Android
-**emulator** only, not on a real phone, and it is not published yet. iOS is not available (no Mac for development). See
+Mobile is **web-based** for version 1: the editors run in a phone browser (and in an integrator's WebView) with the desktop interface,
+made to work on a narrow touch screen with selection handles and long press; one visible button switches to a phone layout and back,
+and the choice is remembered per device. An Android app exists as a thin WebView host with the editors inside (local mode, no internet
+permission; for IT staff, by sideload or MDM). It has been tested on an Android **emulator** only, not on a real phone, and it is not
+published yet. iOS is not available (no Mac for development). See
 [docs/phase6/android-app.md](docs/phase6/android-app.md).
 
 ### Plugins
@@ -124,12 +132,13 @@ Authoring and administration guide: [docs/plugins.md](docs/plugins.md).
 | What | Version | Download | Size |
 |---|---|---|---|
 | Desktop suite (Windows 10/11, x64) | 0.7.0 | [hoshiya-0.7.0-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/v0.7.0/hoshiya-0.7.0-x64.msi) | 231 MB |
-| Office add-in (Word, Excel, PowerPoint 2010+) | 0.2.1 | [hoshiya-office-addin-0.2.1-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.1/hoshiya-office-addin-0.2.1-x64.msi) | 328 KB |
+| Office add-in (Word, Excel, PowerPoint 2010+) | 0.2.2 | [hoshiya-office-addin-0.2.2-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-x64.msi) | 724 KB |
 | Windows keyboard for the 2026 Uzbek Latin alphabet (sh → ş, ch → ç, o' → ö, g' → ğ as you type) | 0.4.0 | [hoshiya-keyboard-0.4.0-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.0/hoshiya-keyboard-0.4.0-x64.msi) | 332 KB |
 
 Release notes and checksums: [suite 0.7.0](https://github.com/bakhodirovxz/Office/releases/tag/v0.7.0),
-[add-in 0.2.1](https://github.com/bakhodirovxz/Office/releases/tag/addin-v0.2.1),
-[keyboard 0.4.0](https://github.com/bakhodirovxz/Office/releases/tag/keyboard-v0.4.0) (each has a `SHA256SUMS` file).
+[add-in 0.2.2](https://github.com/bakhodirovxz/Office/releases/tag/addin-v0.2.2),
+[keyboard 0.4.0](https://github.com/bakhodirovxz/Office/releases/tag/keyboard-v0.4.0) (each has a `SHA256SUMS` file). The suite release is still 0.7.0: version 1.0.0, the Docker images of the
+document server and the converter, and the Android app are not published yet.
 
 - The installers are not signed yet, so Windows SmartScreen warns: "More info" > "Run anyway". Check the download against `SHA256SUMS`.
   See the [code signing policy](CODE-SIGNING-POLICY.md).
@@ -158,13 +167,16 @@ Hoshiya is built in phases, each ending with a review gate. Current state, from 
 | 1 | The four editors in one workspace, brand, four UI languages, size budgets | done |
 | 2 | Uzbek transliteration (rules, exceptions, 2026 alphabet) | done |
 | 3 | Converter, CLI and HTTP API | done |
-| 4 | Unified shell: web and Windows desktop, installer | in progress (gate open) |
-| 5 | Document server and drop-in integration | in progress, in parallel |
-| 6 | Mobile (web-based, Android app) | in progress, in parallel |
-| 7 | Plugins (Docs, Sheets, Slides) | in progress, in parallel |
+| 4 | Unified shell: web and Windows desktop, installer | done (gate passed 2026-11-23) |
+| 5 | Document server and drop-in integration | done (gate passed 2026-11-27) |
+| 6 | Mobile (web-based, Android app) | done on an emulator (gate passed 2026-12-09); the real-phone test is still open |
+| 7 | Plugins (Docs, Sheets, Slides) | done (gate passed 2026-12-12) |
+| 8 | Fidelity with Microsoft Office files | continuous, alongside the other phases |
+| 9 | Real-time co-editing (Docs, through the document server) | done (gate passed 2026-12-18) |
+| 10 | Release and operations: images, installer, operator guide, security review, release notes | in progress; 1.0.0 is a draft, not released |
 
-Not available yet: macOS, Linux and iOS builds; real-time co-editing; signed installers; a published Android app; a plugin
-administration page. Priorities are fidelity with Microsoft Office files first, then mobile, then co-editing. Fidelity is checked
+Not available yet: macOS, Linux and iOS desktop apps; co-editing in Sheets and Slides; signed installers; a published Android app;
+PDF plugins; a plugin administration page (administrators control plugins by configuration file). Priorities are fidelity with Microsoft Office files first, then mobile, then co-editing. Fidelity is checked
 against reference renders and reported in the phase notes; no overall percentage is claimed here.
 
 ## How it is built
@@ -199,7 +211,7 @@ ArtCraft team (Rust, drawn with egui, MIT OR Apache-2.0). We add thin layers aro
 | `spikes/` | throwaway experiments |
 
 Background reading: [docs/BRIEF.md](docs/BRIEF.md) (mission and constraints), [docs/ARCHITECTURE-DECISION.md](docs/ARCHITECTURE-DECISION.md)
-and the phase plans `docs/phase1/PLAN.md` to `docs/phase7/PLAN.md`.
+and the phase plans `docs/phase1/PLAN.md` to `docs/phase10/PLAN.md`.
 
 ## Building from source
 

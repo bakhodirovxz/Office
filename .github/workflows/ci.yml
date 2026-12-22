@@ -10,6 +10,17 @@
 #   3. Decide the runner. GH caches are capped at 10 GB per repo, so release builds of four apps will not all stay
 #      cached: size the runners or use a self-hosted runner.
 # The windows-latest runners give the MSVC build that shipping needs (ADR 2.5); this PC builds windows-gnu.
+#   4. Pin the tools (security review SC3). `.github/actions/setup/action.yml` installs the toolchain as `stable` and `tool:` entries
+#      with no version: pin each as `tool@ver` from `scripts/tools.lock` and pin the Rust toolchain. The actionlint step below
+#      fetches its installer with `curl | bash`: replace it with a pinned release archive checked against a SHA-256.
+#   5. Deny settings (SC4, SC6). `yanked = "warn"` in `deny.toml` and `ci/deny/*.toml` does not fail on a yanked crate
+#      (whether serde 1.0.229 in `Cargo.lock` is yanked needs an online check): decide whether to make it `deny` once the lock files allow.
+#      `db-path` in those files is a Windows path (`E:/...`): give a Linux runner its own. `wildcards = "warn"` in the four domain
+#      configs is deliberate (the generated domain manifests lack `publish = false`), so it stays; the domain locks follow upstream, so
+#      `deny` there waits for an upstream sync.
+#   6. Ignore expiry (SC5). cargo-deny has no expiry field on `ignore` entries. Give every ignore a dated comment and add a date check
+#      to `scripts/ci.sh deny` that fails when a dated ignore is past due. There is no ignore of an advisory for the two TLS crates
+#      any more; the check keeps it that way.
 name: ci
 
 on:
