@@ -8,6 +8,9 @@
     /* The web shell passes ?lang=; the editor reads its language from navigator.language(s), so answer with the shell's. */
     (() => { const l = new URLSearchParams(location.search).get('lang'); if (!l) return;
       try { Object.defineProperty(navigator, 'language', { get: () => l, configurable: true }); Object.defineProperty(navigator, 'languages', { get: () => [l], configurable: true }); } catch (_) { /* keep the browser's */ } })();
+    /* eframe 0.36.2 has no focus listener on its hidden text input. When the browser itself moves focus there (text put in without a key press: emoji panel,
+       on-screen keyboard), eframe thinks it lost focus until the next frame and drops Enter, Tab and arrows typed meanwhile. A focus event makes it look again. */
+    document.addEventListener('focusin', () => document.dispatchEvent(new Event('focus')));
   </script>
   <script>
     /* Soft keyboard hidden by the user stays hidden (PLAN phase 6 section 6, WP7). Cause, proven on the emulator (docs/phase6/keyboard.md): Chrome re-raises the keyboard
