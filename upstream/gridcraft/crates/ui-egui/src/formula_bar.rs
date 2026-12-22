@@ -154,6 +154,36 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) {
     });
 }
 
+/// A slow frame can deliver `text, Enter, more text` at once. The editor acts on its own keys (Enter, Tab, Escape, ...) once per
+/// frame and its TextEdit reads all the text, so text typed after Enter landed in the cell Enter had committed. Leave one
+/// such key per frame, with no text before or after it: later keyboard events wait in `keys_ahead` for the next frame.
+/// Returns whether Shift was down for that key.
+fn hold_keys_after_editor_key(app: &mut SheetApp, ctx: &egui::Context, ed: &crate::editor::EditState) -> Option<bool> {
+    use egui::Event;
+    let arrows = (ed.enter_mode && !ed.from_formula_bar) || !ed.autocomplete.is_empty();
+    let typed = |e: &Event| matches!(e, Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::Key { pressed: true, .. });
+    let (held, shift) = ctx.input_mut(|i| {
+        let (n, shift) = i.events.iter().enumerate().find_map(|(n, e)| match e {
+            Event::Key { key: Key::Enter | Key::Tab | Key::Escape | Key::F4, pressed: true, modifiers, .. } => Some((n, modifiers.shift)),
+            Event::Key { key: Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight, pressed: true, modifiers, .. } if arrows => {
+                Some((n, modifiers.shift))
+            }
+            _ => None,
+        })?;
+        // Text before the key goes to the TextEdit first; the key itself is then the next frame's first event.
+        let from = if i.events[..n].iter().any(typed) { n } else { n + 1 };
+        let keyboard = |e: &Event| typed(e) || matches!(e, Event::Key { .. } | Event::Copy | Event::Cut);
+        let (held, now): (Vec<_>, Vec<_>) = i.events.drain(from..).partition(keyboard);
+        i.events.extend(now);
+        Some((held, shift))
+    })?;
+    if held.iter().any(|e| typed(e) || matches!(e, Event::Copy | Event::Cut)) {
+        ctx.request_repaint();
+    }
+    app.keys_ahead.extend(held);
+    Some(shift)
+}
+
 /// The text editor used in the cell and in the formula bar (they share `app.editor`).
 pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: FontId, multiline: bool, width: f32) {
     let Some(mut ed) = app.editor.take() else { return };
@@ -164,8 +194,9 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     let mut action: Option<(i64, i64, bool, bool)> = None;
     let mut cancel = false;
     if has_focus && mine {
+        let key_shift = hold_keys_after_editor_key(app, ui.ctx(), &ed);
         let (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, shift) = ui.input_mut(|i| {
-            let m = i.modifiers;
+            let shift = key_shift.unwrap_or(i.modifiers.shift);
             let alt_enter =
                 i.consume_key(egui::Modifiers::ALT, Key::Enter) || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, Key::Enter);
             let ctrl_shift_enter = i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Enter);
@@ -177,7 +208,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
             if ed.completion.is_some() && i.consume_key(egui::Modifiers::NONE, Key::Backspace) {
                 ed.completion = None;
             }
-            (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, m.shift)
+            (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, shift)
         });
         if alt_enter {
             let b = ed.text.char_indices().nth(ed.caret).map(|(i, _)| i).unwrap_or(ed.text.len());
@@ -215,7 +246,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
                 i.key_pressed(Key::ArrowDown),
                 i.key_pressed(Key::ArrowLeft),
                 i.key_pressed(Key::ArrowRight),
-                i.modifiers.shift,
+                key_shift.unwrap_or(i.modifiers.shift),
             )
         });
         let (up, down, left, right, ashift) = arrows;
