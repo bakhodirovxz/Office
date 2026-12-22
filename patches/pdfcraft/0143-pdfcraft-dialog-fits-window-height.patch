@@ -11,14 +11,17 @@ taller than the window and centred, its title and search field above the top edg
 - widgets.rs `show_modal`: a modal that was not shown last frame opens with a sizing pass (egui measures the content tightly), and the
   body sits in a vertical scroll area as high as the content (last frame) and at most the window less 64 points (the card padding and a
   16-point margin), scrolled to the top when it opens. Desktop sizes are those of a fresh open (Find text and redact still 560x506).
+- 2026-12-22: the height came from the frame before, so a dialog whose body grew was drawn one frame at the old height and a click on
+  its buttons missed. `show_modal` now takes the new height at once and has the frame laid out again (`request_discard`).
 - tests/office_phone_width.rs: three tests (360x640 and 360x770 after a taller dialog, a window growing from 360 to 770 as the keyboard
   hides, the desktop size).
 ---
+
 diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
-index 8ef30059..4378e707 100644
+index 8ef3005..766fe2e 100644
 --- a/crates/ui-egui/src/widgets.rs
 +++ b/crates/ui-egui/src/widgets.rs
-@@ -31,9 +31,24 @@ pub fn modal(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug) ->
+@@ -31,9 +31,30 @@ pub fn modal(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug) ->
  /// Show [`modal`], outline its controls, and remember the card rect for layout checks.
  pub fn show_modal<R>(ctx: &egui::Context, id: &str, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
      let stored = egui::Id::new(id);
@@ -41,12 +44,18 @@ index 8ef30059..4378e707 100644
 +        }
 +        let shown = scroll.show(ui, content);
 +        ui.ctx().data_mut(|d| d.insert_temp(fit, shown.content_size.y));
++        // The body changed height: lay this frame out again, centred at the new height, so the buttons are where the next click lands.
++        let wanted = shown.content_size.y.min(room);
++        if (wanted - height).abs() > 0.5 {
++            ui.expand_to_include_y(ui.min_rect().top() + wanted);
++            ui.ctx().request_discard("dialog content height changed");
++        }
 +        let inner = shown.inner;
          // The frame's stroke sits outside this content rect; the stored card is the fill.
          let card = ui.min_rect().expand2(egui::vec2(f32::from(DIALOG_PAD_X), f32::from(DIALOG_PAD_Y)));
          ui.ctx().data_mut(|d| d.insert_temp(stored.with("card"), card));
 diff --git a/crates/ui-egui/tests/office_phone_width.rs b/crates/ui-egui/tests/office_phone_width.rs
-index 4cc00270..f043979e 100644
+index 4cc0027..f043979 100644
 --- a/crates/ui-egui/tests/office_phone_width.rs
 +++ b/crates/ui-egui/tests/office_phone_width.rs
 @@ -220,3 +220,90 @@ fn find_and_redact_fits_a_phone() {
