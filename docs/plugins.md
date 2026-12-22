@@ -665,6 +665,26 @@ made it; neither proves it is safe. A key in a configuration is trusted for ever
 pinned and covered by the project's advisory checks, and an out-of-process host is the hardening if third-party plugins at scale
 are wanted. Plugin strings are not reviewed by the project.
 
+**Known limits in 1.0.** Found in the Phase 10 security review (`docs/phase10/security-review.md`) and left open on purpose; none is a way
+out of the sandbox.
+
+- *Slots are refilled in order* (L2). A command that finishes frees its slot and the next one takes it within the same frame. A
+  command runs with the rights of its own plugin only, so the one-frame window gives a plugin nothing it did not have.
+- *Limits that the page host enforces and the editor bridge does not repeat* (L4). The round count, the count of rounds that end
+  in a switch-off, and the check that the plugin is still enabled when an answer arrives are enforced by `web/plugins/host.js`; the
+  bridge (`docs-plugins/src/bridge.rs`) enforces the 60 s total cap and the per-answer checks of section 8. A host that replaces
+  `host.js` must enforce the same limits itself (Appendix A). Fetch timeouts do not count towards a switch-off.
+- *Compiling a module is not bounded* (L7). The host limits running time and memory, but wasmtime has no compile budget, so a
+  crafted module can make the load slow. Packages are pinned by SHA-256 or installed by the user, and the compile runs on its own
+  thread at load. A real bound needs a separate host process (above).
+- *The editor page lists every provider's grants* (L14). On a document server the policy of the editor page is fixed before the
+  session, and so before the provider is known, so its `connect-src` is the union of the origins granted by all providers. The
+  page host still lets each plugin reach only the origins of its own grant; only the browser's second line of defence is wider
+  than one provider's list. A page per provider would need the provider in the URL, which is an API change.
+- *Two behaviours are release-note items, not security ones.* The first edit after a plugin's text change can join the plugin's undo
+  step (L1), and typing into an editable range while a plugin runs can be lost because the lock is the editor's read-only
+  protection (L3). Both are in the release notes (`docs/release/`).
+
 **Reporting.** Report a suspected sandbox escape, allowlist hole or permission bypass privately by e-mail to
 bohodirovasadbek1@gmail.com, not in a public issue.
 
@@ -730,6 +750,8 @@ result says to use `next.reads`).
 
 ## Changes
 
+- 2026-12-22 (Phase 10): section 13 lists the known limits left open on purpose (L2, L4, L7, L14); a policy file this version does not
+  understand closes all three switches (section 9.2); `<product>-serve` leaves out an enabled plugin that has no `sha256` pin (section 9.3).
 - 2026-11-06: publisher signatures (decision P7-O4: pin + optional signature; section 9.1), `trusted_keys` and `user_unsigned`,
   `cargo xt plugin keygen|pubkey|sign`; uninstall on the desktop (`plugins_uninstall`) and Android, documented for the servers.
 - 2026-11-06 (Phase 7 WP13): Sheets and Slides host plugins (section 6a): per-app allowlists (`plugin_api::allow::list`), the text

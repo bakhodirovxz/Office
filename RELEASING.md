@@ -51,10 +51,32 @@ application id or the signing keys. Anything of that kind is a MINOR release (a 
    images (tag = version, label = version).
 3. Run the checks: `scripts/ci.sh full` green, `cargo xt brand check`, the web `sizes` budgets, the gate checks the plan names for
    this release; for an rc, the full gate check.
-4. Write `SHA256SUMS` over every release file (MSI, APK, image tarballs, notices) and record the image digests.
+4. Write `SHA256SUMS` over every release file (MSI, APK, image tarballs, notices) and record the image digests. The sums file and the
+   digests are how a user checks a download: `packaging/docserver/install.sh` downloads nothing and loads the tarball it is given
+   (`docker load`) without a digest check, so the notes must tell the operator to run `sha256sum -c SHA256SUMS` first, or to pull
+   by `name@sha256:...` (SC1). Publish the digest of every image in the release notes.
+   **Scan every image** (SC2): run an image scanner (trivy or grype) on the docserver and converter images, record the result and the
+   base-image digest in the notes, and fail the release on a fixable High or Critical. Nothing here scans yet (it needs the tool and
+   network access), so until a scanner is wired in the notes say "not scanned". Rebuild on a base-image digest bump or a security
+   advisory, and at least once a quarter while a version is supported; a rebuild is a PATCH release (section 3).
 5. Sanitize for publication with the publish script (`E:/office-publish/publish.sh`; it removes HRM-specific details). Never push
    by any other route.
 6. Owner OK for this exact release (files, notes, digests).
 7. Publish: tag `vX.Y.Z`, GitHub Release with the files and `SHA256SUMS`, images to the registry the owner chose (P10-O2) pushed by
    digest. Release notes carry the known limitations.
 8. Record the release in `docs/STATUS.md`.
+
+## 5. Signing status of a release
+
+Decisions P10-O3, P10-O4 and P10-O5 (owner, 2026-12-21; `docs/phase10/PLAN.md` 6.4; policy in `CODE-SIGNING-POLICY.md`):
+
+- **Public MSI: unsigned, with `SHA256SUMS`.** Say so in every release's notes. Re-apply to the SignPath Foundation with the 1.0.0
+  release. An organisation that deploys the MSI internally signs it with its own certificate (`docs/phase4/signing.md`); that is its
+  signature, not the project's.
+- **APK: signed with the owner's release key**, made offline and never stored on the build machine or in the repository; the owner
+  runs or attends the signing step (`packaging/android/build.sh --release`). No AAB. The APK goes to IT staff by sideload or MDM.
+- **First-party plugins: signed with the owner's offline Ed25519 key**, whose public half goes into `brand.toml [plugins]
+  publisher_keys` before the build. Until it is made the field is empty and a server needs an administrator's key for our plugins.
+- Everything a release carries is covered by `SHA256SUMS`, signed or not. The licence files in the MSI, the images and the APK come
+  from one generator (`scripts/gen-notices.sh`, checked by `scripts/ci.sh notices`).
+
