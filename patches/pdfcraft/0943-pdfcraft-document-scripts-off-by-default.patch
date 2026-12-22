@@ -9,8 +9,210 @@ Apps: both entry points turn the preference off before restoring settings; the p
 Tests `held_back_scripts_run_only_in_the_document_that_allows_them` (engine) and `held_back_scripts_are_offered_per_document` (egui_kittest).
 ---
 
+diff --git a/ATTRIBUTION.toml b/ATTRIBUTION.toml
+index bb56120..de1923d 100644
+--- a/ATTRIBUTION.toml
++++ b/ATTRIBUTION.toml
+@@ -7,7 +7,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Greek UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "6eee0b34db6529f26235bfc07fa1fdb9030b8e7b0b10ede271ca9242cb491919"
++sha256 = "765cf543b53221627b1b4905c7525dafa8878ea671f4b711e1b32e2debf56b36"
+ 
+ # ATTRIBUTION.toml: one entry per asset (AGENTS.md §1). The source of truth for provenance and licences.
+ # ATTRIBUTION.md is generated from this file: `cargo xtask assets --write`. Checked by `cargo xtask assets` (part of `xtask ci`).
+@@ -30,7 +30,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Simplified Chinese UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "9870c0fb9f7198155be16adee7f45d36cb9a254af90b545a3ce5b04cbbbf24d4"
++sha256 = "93850e3ed39822ba2dcfd33ee939f42487cc7f2f40c28e610dedd8988781e01f"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/zh-hant.tsv"
+@@ -41,7 +41,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Traditional Chinese UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "fc31e40877ce115cfb7033c57dd6acabcae3725b249364387e3fe23e04d94e5e"
++sha256 = "beb7d7145d7a218327ec1107960fd9baef7e8819dfe734837da8c8233719ffce"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/cs.tsv"
+@@ -52,7 +52,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Czech UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "5de19834f293efaea68cb6b7f51a71d320391f53345f56cfebcd73dab828b665"
++sha256 = "53025c614374f774e0773913439cfdf83f1f126336812f1f1f86a1219072f7ff"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/pt-br.tsv"
+@@ -63,7 +63,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Brazilian Portuguese UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "cef0d22341d0722f029c6543fc846fce164331b7ad8f693a6754b7567b9d9e95"
++sha256 = "3f9bfa8e963e26cf17a0bd98577c2b51cfb594b4870009ba1ba26da1a3b11c0f"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/es.tsv"
+@@ -74,7 +74,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Spanish UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "c0ca7761cbabd8096bc9af54cdf6b88b3ae0cd8210003db8b3356e2706e44fc8"
++sha256 = "9665e6477be87b7fd7d494c84cce104ac4d41e4197df4ae559a27c228d5a8dff"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/fr.tsv"
+@@ -85,7 +85,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "French UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "a8afd51c3296f44b0446d6b06492b1348444b3e3c448a326ad213d18ce7af714"
++sha256 = "28cdabe1ad150e4a5f25207213122d484f96f5ae5c48cc874194964fd84d7aa6"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/de.tsv"
+@@ -96,7 +96,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "German UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "7676a2dfaa7d66e2e9ef608d2d9de7f863557dcecbef6d94bafa981097405e6d"
++sha256 = "2e26aac995260f608f25e07d8797a30c54c14dee64bb9c61ad8ecc186c31cfec"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/te.tsv"
+@@ -107,7 +107,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Telugu UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "9a22996c0308ea5b20ec5e328504cd83cbb560147763faaf0e6987f974844c29"
++sha256 = "18214a08a217fac695fb9faa3ffae2c9d5ec2b84cc8f133d6af8ce5cc541505f"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/it.tsv"
+@@ -118,7 +118,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Italian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "eacc972d65a2d951e94e1a8cf944638e8328f73f6c05759de6059a425f159cd7"
++sha256 = "db7a70520b8bdc225a803c0516512e46726055beb3442b0a1c86522f6f89e771"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/pl.tsv"
+@@ -129,7 +129,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Polish UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "dfa4aa540cc7d61fa22a27a949e6eec0f78dcc5b883d0e4e004d695e460b95aa"
++sha256 = "5aed332aab76b6623247277d0ff638e626ede5cacdc63125bb30d0343e21039d"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/ru.tsv"
+@@ -140,7 +140,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Russian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "685252d7725e151dd3a5426141f8dedef425af4e270f77b723e70d18c090c495"
++sha256 = "241ab02aa0a9e89618005d62210e277d5815ed7fb340470d256e15843198f1cf"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/hu.tsv"
+@@ -151,7 +151,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Hungarian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "9675edd36c5ae54d9893fd10c4325aab664941bf714c08fbfeef9134fa42056c"
++sha256 = "3075983f0cfc72da1b17947bc4da39fda516ccad4b97b5fd52d471d0ef5afde8"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/bg.tsv"
+@@ -162,7 +162,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Bulgarian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "ce18fc96f8516aa917e4a8bcfd290edec13a9800b3d1ee102e4b2a71b8467d2b"
++sha256 = "680754e76faa1ce4c132061a0e8bd3c9f6b00c4b9c9d5d635382392ee305827d"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/kk.tsv"
+@@ -173,7 +173,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Kazakh UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "286a1e2e051748eb4bcee3906918dc78d0704f8a37bde22dc50d3376d5e75017"
++sha256 = "cee2334a654e5896ece78c0ab6dacf5ac784147bc921e4e937097804b4a9a482"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/ja.tsv"
+@@ -184,7 +184,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Japanese UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "77593b7497c67f4a79cc31fa43fdd6eae11601dd87c079a8e666b25cdd9117ba"
++sha256 = "98dcf1a68d8b418480cb86061a87b92fef23d641fc9f5fb2949dae618bff095e"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/uk.tsv"
+@@ -195,7 +195,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Ukrainian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "d7d93a03f22ab380696f69b20b12104bf30e78c4440b683df63594af716894e2"
++sha256 = "e8769e27c89b7bea2074acaff0d0718780fd235d7e1b0b1cb7463d6bb89b2578"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/ar.tsv"
+@@ -206,7 +206,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Arabic UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "889a0d0a9ea53ca0a818c2ba672c053c232d2cca140f8d63127353e6f36505fe"
++sha256 = "5fd164f52ab010b8c297fc06e33f0613b3a094983a56c9c4650fb23783d4705a"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/tr.tsv"
+@@ -217,7 +217,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Turkish UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "bae8b21651ae2a69c71c91b69ba79727254dbfb078c1be312a13383332934927"
++sha256 = "8d24137d8c40c8c6793c39b08dfad72cb00cbd6fbf03301bb950d303a1cbf1e0"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/lt.tsv"
+@@ -228,7 +228,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Lithuanian UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "7fa70f68a9fa24d0b1cac05fe3aaabaeaca9750c57416124bd317a4eda806d5a"
++sha256 = "6b5638464e839c6994d881927563c74a19aaf45a87692bace92645a6744579e6"
+ 
+ 
+ [[asset]]
+@@ -3352,7 +3352,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Vietnamese UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "95b5fc6d10f7bc8371688772741870448de716fa2dd9af62fdfe4e009d269b45"
++sha256 = "4f86a707e2830044e1e2fbe1fe937e79096178056a5c27be7076a289bd71a72e"
+ 
+ [[asset]]
+ path = "crates/ui-egui/src/i18n/sl.tsv"
+@@ -3363,7 +3363,7 @@ licence = "MIT OR Apache-2.0"
+ licence_file = "LICENSE-MIT"
+ kind = "translation"
+ usage = "Slovene UI strings, compiled in by crates/ui-egui/src/i18n/mod.rs"
+-sha256 = "3ac2b113045b7e399dd6d9ddb7773e5b0874c8b43c2ba4cca5854598a2a7ba92"
++sha256 = "b5f43ed5ad5de9cc6f733de20c93578f1f190160ada1624be1faf259ed59076b"
+ 
+ [[asset]]
+ 
 diff --git a/apps/pdfcraft-web/src/main.rs b/apps/pdfcraft-web/src/main.rs
-index a35d73f7..aa4e2234 100644
+index a35d73f..aa4e223 100644
 --- a/apps/pdfcraft-web/src/main.rs
 +++ b/apps/pdfcraft-web/src/main.rs
 @@ -23,6 +23,8 @@ fn main() {
@@ -23,7 +225,7 @@ index a35d73f7..aa4e2234 100644
                      if let Some(json) = cc.storage.and_then(|s| s.get_string("pdfcraft").or_else(|| s.get_string("printcraft"))) {
                          app.restore(&json);
 diff --git a/apps/pdfcraft/src/main.rs b/apps/pdfcraft/src/main.rs
-index 9868a5fb..a52d7680 100644
+index 9868a5f..a52d768 100644
 --- a/apps/pdfcraft/src/main.rs
 +++ b/apps/pdfcraft/src/main.rs
 @@ -371,6 +371,8 @@ fn app_creator<'a>(
@@ -36,7 +238,7 @@ index 9868a5fb..a52d7680 100644
          app.units = pdfcraft_ui_egui::units::Unit::system();
          #[cfg(target_os = "linux")]
 diff --git a/crates/engine/src/js.rs b/crates/engine/src/js.rs
-index b797bc8d..80755e90 100644
+index b797bc8..80755e9 100644
 --- a/crates/engine/src/js.rs
 +++ b/crates/engine/src/js.rs
 @@ -175,6 +175,20 @@ impl Session {
@@ -70,7 +272,7 @@ index b797bc8d..80755e90 100644
          }
          let doc = self.get(id).ok_or(EditError::NoDocument)?;
 diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
-index 182a584b..0f20e84d 100644
+index 182a584..0f20e84 100644
 --- a/crates/engine/src/lib.rs
 +++ b/crates/engine/src/lib.rs
 @@ -396,6 +396,9 @@ pub struct Document {
@@ -133,7 +335,7 @@ index 182a584b..0f20e84d 100644
          // one; there is nothing new to autosave.
          doc.generation = generation + 1;
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 042f88a9..7838012d 100644
+index 042f88a..7838012 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
 @@ -4880,6 +4880,34 @@ fn xfa_scripts_stay_off_with_javascript_off() {
@@ -172,7 +374,7 @@ index 042f88a9..7838012d 100644
  fn hostile_xfa_scripts_cannot_hang_or_bloat_the_document() {
      // A calculate script that adds a row every time it runs, a click script that loops on
 diff --git a/crates/ui-egui/src/canvas.rs b/crates/ui-egui/src/canvas.rs
-index eb9244a2..b1035c25 100644
+index eb9244a..b1035c2 100644
 --- a/crates/ui-egui/src/canvas.rs
 +++ b/crates/ui-egui/src/canvas.rs
 @@ -391,6 +391,9 @@ pub struct DocView {
@@ -304,7 +506,7 @@ index eb9244a2..b1035c25 100644
          return Some(Notice::Repairs);
      }
 diff --git a/crates/ui-egui/src/i18n/ar.tsv b/crates/ui-egui/src/i18n/ar.tsv
-index 8697887e..066cf142 100644
+index 8697887..066cf14 100644
 --- a/crates/ui-egui/src/i18n/ar.tsv
 +++ b/crates/ui-egui/src/i18n/ar.tsv
 @@ -2711,3 +2711,5 @@ certificate	Version	الإصدار
@@ -314,7 +516,7 @@ index 8697887e..066cf142 100644
 +	This document contains scripts. They are off for your safety.	يحتوي هذا المستند على سكربتات. أُوقفت حفاظًا على أمانك.
 +	Enable scripts	تشغيل السكربتات
 diff --git a/crates/ui-egui/src/i18n/bg.tsv b/crates/ui-egui/src/i18n/bg.tsv
-index 813a2c7a..4feee41c 100644
+index 813a2c7..4feee41 100644
 --- a/crates/ui-egui/src/i18n/bg.tsv
 +++ b/crates/ui-egui/src/i18n/bg.tsv
 @@ -2397,3 +2397,5 @@ animation effects	Off	Изключени
@@ -324,7 +526,7 @@ index 813a2c7a..4feee41c 100644
 +	This document contains scripts. They are off for your safety.	Този документ съдържа скриптове. За ваша безопасност те са изключени.
 +	Enable scripts	Включване на скриптовете
 diff --git a/crates/ui-egui/src/i18n/cs.tsv b/crates/ui-egui/src/i18n/cs.tsv
-index 99363255..475f21b0 100644
+index 9936325..475f21b 100644
 --- a/crates/ui-egui/src/i18n/cs.tsv
 +++ b/crates/ui-egui/src/i18n/cs.tsv
 @@ -2508,3 +2508,5 @@ animation effects	Off	Vypnuto
@@ -334,7 +536,7 @@ index 99363255..475f21b0 100644
 +	This document contains scripts. They are off for your safety.	Tento dokument obsahuje skripty. Z bezpečnostních důvodů jsou vypnuté.
 +	Enable scripts	Zapnout skripty
 diff --git a/crates/ui-egui/src/i18n/de.tsv b/crates/ui-egui/src/i18n/de.tsv
-index 4d9207eb..451a1ef4 100644
+index 4d9207e..451a1ef 100644
 --- a/crates/ui-egui/src/i18n/de.tsv
 +++ b/crates/ui-egui/src/i18n/de.tsv
 @@ -2435,3 +2435,5 @@ animation effects	Off	Aus
@@ -344,7 +546,7 @@ index 4d9207eb..451a1ef4 100644
 +	This document contains scripts. They are off for your safety.	Dieses Dokument enthält Skripte. Zu deiner Sicherheit sind sie ausgeschaltet.
 +	Enable scripts	Skripte einschalten
 diff --git a/crates/ui-egui/src/i18n/el.tsv b/crates/ui-egui/src/i18n/el.tsv
-index 06fe2b54..a191b5dc 100644
+index 06fe2b5..a191b5d 100644
 --- a/crates/ui-egui/src/i18n/el.tsv
 +++ b/crates/ui-egui/src/i18n/el.tsv
 @@ -2440,3 +2440,5 @@ animation effects	Off	Ανενεργά
@@ -354,7 +556,7 @@ index 06fe2b54..a191b5dc 100644
 +	This document contains scripts. They are off for your safety.	Αυτό το έγγραφο περιέχει σενάρια. Για την ασφάλειά σας είναι απενεργοποιημένα.
 +	Enable scripts	Ενεργοποίηση σεναρίων
 diff --git a/crates/ui-egui/src/i18n/es.tsv b/crates/ui-egui/src/i18n/es.tsv
-index 79c66899..862c95fb 100644
+index 79c6689..862c95f 100644
 --- a/crates/ui-egui/src/i18n/es.tsv
 +++ b/crates/ui-egui/src/i18n/es.tsv
 @@ -2574,3 +2574,5 @@ animation effects	Off	Desactivados
@@ -364,7 +566,7 @@ index 79c66899..862c95fb 100644
 +	This document contains scripts. They are off for your safety.	Este documento contiene scripts. Están desactivados por tu seguridad.
 +	Enable scripts	Activar scripts
 diff --git a/crates/ui-egui/src/i18n/fr.tsv b/crates/ui-egui/src/i18n/fr.tsv
-index 9bdcf0bc..30692e07 100644
+index 9bdcf0b..30692e0 100644
 --- a/crates/ui-egui/src/i18n/fr.tsv
 +++ b/crates/ui-egui/src/i18n/fr.tsv
 @@ -2434,3 +2434,5 @@ animation effects	Off	Désactivés
@@ -374,7 +576,7 @@ index 9bdcf0bc..30692e07 100644
 +	This document contains scripts. They are off for your safety.	Ce document contient des scripts. Ils sont désactivés pour votre sécurité.
 +	Enable scripts	Activer les scripts
 diff --git a/crates/ui-egui/src/i18n/hu.tsv b/crates/ui-egui/src/i18n/hu.tsv
-index d537677c..7ea95b3e 100644
+index d537677..7ea95b3 100644
 --- a/crates/ui-egui/src/i18n/hu.tsv
 +++ b/crates/ui-egui/src/i18n/hu.tsv
 @@ -2433,3 +2433,5 @@ animation effects	Off	Ki
@@ -384,7 +586,7 @@ index d537677c..7ea95b3e 100644
 +	This document contains scripts. They are off for your safety.	Ez a dokumentum szkripteket tartalmaz. A biztonságod érdekében ki vannak kapcsolva.
 +	Enable scripts	Szkriptek bekapcsolása
 diff --git a/crates/ui-egui/src/i18n/it.tsv b/crates/ui-egui/src/i18n/it.tsv
-index 35cba7a4..1cec5eae 100644
+index 35cba7a..1cec5ea 100644
 --- a/crates/ui-egui/src/i18n/it.tsv
 +++ b/crates/ui-egui/src/i18n/it.tsv
 @@ -2646,3 +2646,5 @@ certificate	Key usage	Utilizzo chiave
@@ -394,7 +596,7 @@ index 35cba7a4..1cec5eae 100644
 +	This document contains scripts. They are off for your safety.	Questo documento contiene script. Sono disattivati per la tua sicurezza.
 +	Enable scripts	Attiva gli script
 diff --git a/crates/ui-egui/src/i18n/ja.tsv b/crates/ui-egui/src/i18n/ja.tsv
-index e845a736..aee24a18 100644
+index e845a73..aee24a1 100644
 --- a/crates/ui-egui/src/i18n/ja.tsv
 +++ b/crates/ui-egui/src/i18n/ja.tsv
 @@ -2434,3 +2434,5 @@ animation effects	Off	オフ
@@ -404,7 +606,7 @@ index e845a736..aee24a18 100644
 +	This document contains scripts. They are off for your safety.	この文書にはスクリプトが含まれています。安全のため無効になっています。
 +	Enable scripts	スクリプトを有効にする
 diff --git a/crates/ui-egui/src/i18n/kk.tsv b/crates/ui-egui/src/i18n/kk.tsv
-index 9acb4ec1..d74f0a69 100644
+index 9acb4ec..d74f0a6 100644
 --- a/crates/ui-egui/src/i18n/kk.tsv
 +++ b/crates/ui-egui/src/i18n/kk.tsv
 @@ -2432,3 +2432,5 @@ animation effects	Off	Өшірулі
@@ -414,7 +616,7 @@ index 9acb4ec1..d74f0a69 100644
 +	This document contains scripts. They are off for your safety.	Бұл құжатта скрипттер бар. Қауіпсіздігіңіз үшін олар өшірулі.
 +	Enable scripts	Скрипттерді қосу
 diff --git a/crates/ui-egui/src/i18n/lt.tsv b/crates/ui-egui/src/i18n/lt.tsv
-index d1dfc330..509aa793 100644
+index d1dfc33..509aa79 100644
 --- a/crates/ui-egui/src/i18n/lt.tsv
 +++ b/crates/ui-egui/src/i18n/lt.tsv
 @@ -2685,3 +2685,5 @@ key	Space	Tarpas
@@ -424,7 +626,7 @@ index d1dfc330..509aa793 100644
 +	This document contains scripts. They are off for your safety.	Šiame dokumente yra scenarijų. Jūsų saugumui jie išjungti.
 +	Enable scripts	Įjungti scenarijus
 diff --git a/crates/ui-egui/src/i18n/pl.tsv b/crates/ui-egui/src/i18n/pl.tsv
-index c432a6a9..ac9f2d3b 100644
+index c432a6a..ac9f2d3 100644
 --- a/crates/ui-egui/src/i18n/pl.tsv
 +++ b/crates/ui-egui/src/i18n/pl.tsv
 @@ -2410,3 +2410,5 @@ animation effects	Off	Wyłączone
@@ -434,7 +636,7 @@ index c432a6a9..ac9f2d3b 100644
 +	This document contains scripts. They are off for your safety.	Ten dokument zawiera skrypty. Ze względów bezpieczeństwa są wyłączone.
 +	Enable scripts	Włącz skrypty
 diff --git a/crates/ui-egui/src/i18n/pt-br.tsv b/crates/ui-egui/src/i18n/pt-br.tsv
-index 89ff80f9..d0171928 100644
+index 89ff80f..d017192 100644
 --- a/crates/ui-egui/src/i18n/pt-br.tsv
 +++ b/crates/ui-egui/src/i18n/pt-br.tsv
 @@ -2448,3 +2448,5 @@ animation effects	Off	Desativados
@@ -444,7 +646,7 @@ index 89ff80f9..d0171928 100644
 +	This document contains scripts. They are off for your safety.	Este documento contém scripts. Eles estão desativados para sua segurança.
 +	Enable scripts	Ativar scripts
 diff --git a/crates/ui-egui/src/i18n/ru.tsv b/crates/ui-egui/src/i18n/ru.tsv
-index 75c16094..68157e33 100644
+index 75c1609..68157e3 100644
 --- a/crates/ui-egui/src/i18n/ru.tsv
 +++ b/crates/ui-egui/src/i18n/ru.tsv
 @@ -2347,3 +2347,5 @@ animation effects	Off	Выкл
@@ -454,7 +656,7 @@ index 75c16094..68157e33 100644
 +	This document contains scripts. They are off for your safety.	Этот документ содержит скрипты. Для вашей безопасности они выключены.
 +	Enable scripts	Включить скрипты
 diff --git a/crates/ui-egui/src/i18n/sl.tsv b/crates/ui-egui/src/i18n/sl.tsv
-index dd169bc9..c98ab2ee 100644
+index dd169bc..c98ab2e 100644
 --- a/crates/ui-egui/src/i18n/sl.tsv
 +++ b/crates/ui-egui/src/i18n/sl.tsv
 @@ -2439,3 +2439,5 @@ animation effects	Off	Izklopljeni
@@ -464,7 +666,7 @@ index dd169bc9..c98ab2ee 100644
 +	This document contains scripts. They are off for your safety.	Ta dokument vsebuje skripte. Zaradi vaše varnosti so izklopljeni.
 +	Enable scripts	Vklopi skripte
 diff --git a/crates/ui-egui/src/i18n/te.tsv b/crates/ui-egui/src/i18n/te.tsv
-index 47aee36f..05f70732 100644
+index 47aee36..05f7073 100644
 --- a/crates/ui-egui/src/i18n/te.tsv
 +++ b/crates/ui-egui/src/i18n/te.tsv
 @@ -2343,3 +2343,5 @@ animation effects	Off	ఆఫ్
@@ -474,7 +676,7 @@ index 47aee36f..05f70732 100644
 +	This document contains scripts. They are off for your safety.	ఈ పత్రంలో స్క్రిప్ట్‌లు ఉన్నాయి. మీ భద్రత కోసం అవి ఆపివేయబడ్డాయి.
 +	Enable scripts	స్క్రిప్ట్‌లను ఆన్ చేయి
 diff --git a/crates/ui-egui/src/i18n/tr.tsv b/crates/ui-egui/src/i18n/tr.tsv
-index 95ca0b60..4f0f22be 100644
+index 95ca0b6..4f0f22b 100644
 --- a/crates/ui-egui/src/i18n/tr.tsv
 +++ b/crates/ui-egui/src/i18n/tr.tsv
 @@ -2430,3 +2430,5 @@ animation effects	Off	Kapalı
@@ -484,7 +686,7 @@ index 95ca0b60..4f0f22be 100644
 +	This document contains scripts. They are off for your safety.	Bu belge komut dosyaları içeriyor. Güvenliğiniz için kapalılar.
 +	Enable scripts	Komut dosyalarını aç
 diff --git a/crates/ui-egui/src/i18n/uk.tsv b/crates/ui-egui/src/i18n/uk.tsv
-index 7993a061..09debfc7 100644
+index 7993a06..09debfc 100644
 --- a/crates/ui-egui/src/i18n/uk.tsv
 +++ b/crates/ui-egui/src/i18n/uk.tsv
 @@ -2456,3 +2456,5 @@ animation effects	Off	Вимкнено
@@ -494,7 +696,7 @@ index 7993a061..09debfc7 100644
 +	This document contains scripts. They are off for your safety.	Цей документ містить сценарії. Для вашої безпеки їх вимкнено.
 +	Enable scripts	Увімкнути сценарії
 diff --git a/crates/ui-egui/src/i18n/vi.tsv b/crates/ui-egui/src/i18n/vi.tsv
-index bae599bf..87fcab01 100644
+index bae599b..87fcab0 100644
 --- a/crates/ui-egui/src/i18n/vi.tsv
 +++ b/crates/ui-egui/src/i18n/vi.tsv
 @@ -2687,3 +2687,5 @@ key	Space	Space
@@ -504,7 +706,7 @@ index bae599bf..87fcab01 100644
 +	This document contains scripts. They are off for your safety.	Tài liệu này có script. Các script đã bị tắt để bảo vệ bạn.
 +	Enable scripts	Bật script
 diff --git a/crates/ui-egui/src/i18n/zh-hans.tsv b/crates/ui-egui/src/i18n/zh-hans.tsv
-index 1ddecc65..15ed025a 100644
+index 1ddecc6..15ed025 100644
 --- a/crates/ui-egui/src/i18n/zh-hans.tsv
 +++ b/crates/ui-egui/src/i18n/zh-hans.tsv
 @@ -2398,3 +2398,5 @@ animation effects	Off	关
@@ -514,7 +716,7 @@ index 1ddecc65..15ed025a 100644
 +	This document contains scripts. They are off for your safety.	此文档包含脚本。为了你的安全，脚本已关闭。
 +	Enable scripts	启用脚本
 diff --git a/crates/ui-egui/src/i18n/zh-hant.tsv b/crates/ui-egui/src/i18n/zh-hant.tsv
-index bb5ec364..9fc4434b 100644
+index bb5ec36..9fc4434 100644
 --- a/crates/ui-egui/src/i18n/zh-hant.tsv
 +++ b/crates/ui-egui/src/i18n/zh-hant.tsv
 @@ -2384,3 +2384,5 @@ animation effects	Off	關
@@ -524,7 +726,7 @@ index bb5ec364..9fc4434b 100644
 +	This document contains scripts. They are off for your safety.	此文件包含指令碼。為了你的安全，指令碼已關閉。
 +	Enable scripts	啟用指令碼
 diff --git a/crates/ui-egui/src/js_ui.rs b/crates/ui-egui/src/js_ui.rs
-index df461fc6..bdb60aef 100644
+index df461fc..bdb60ae 100644
 --- a/crates/ui-egui/src/js_ui.rs
 +++ b/crates/ui-egui/src/js_ui.rs
 @@ -75,6 +75,26 @@ impl PdfCraftApp {
@@ -565,7 +767,7 @@ index df461fc6..bdb60aef 100644
      }
      egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index d4c194a6..d063c681 100644
+index d4c194a..d063c68 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
 @@ -2300,7 +2300,8 @@ impl PdfCraftApp {
@@ -588,7 +790,7 @@ index d4c194a6..d063c681 100644
          }
          if let Ok(pems) = serde_json::from_value::<Vec<String>>(v["trusted"].clone()) {
 diff --git a/crates/ui-egui/tests/javascript.rs b/crates/ui-egui/tests/javascript.rs
-index 2d525104..700ed0cd 100644
+index 2d52510..700ed0c 100644
 --- a/crates/ui-egui/tests/javascript.rs
 +++ b/crates/ui-egui/tests/javascript.rs
 @@ -7,14 +7,28 @@ use pdfcraft_ui_egui::{Dialog, PdfCraftApp};
