@@ -23,7 +23,7 @@ pub const MAX_SESSION_S: u64 = 12 * 3600;
 static LOCK: Mutex<()> = Mutex::new(());
 
 /// Provider fetches at once, server-wide (P10 security review A2): each holds a whole document in memory.
-const MAX_FETCHES: usize = 8;
+pub const MAX_FETCHES: usize = 8;
 /// History compares at once, server-wide (A5): each runs a diff process over two documents.
 pub const MAX_COMPARES: usize = 2;
 
@@ -59,10 +59,8 @@ impl Drop for Slot<'_> {
     }
 }
 
-static FETCH_SLOTS: Slots = Slots::new(MAX_FETCHES);
 /// One lock per session whose first fetch is in flight; an entry goes when its fetch ends.
 static FETCHING: Mutex<Vec<(String, Arc<Mutex<()>>)>> = Mutex::new(Vec::new());
-pub static COMPARE_SLOTS: Slots = Slots::new(MAX_COMPARES);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SessErr {
@@ -827,7 +825,8 @@ impl Docserver {
         if !rec.versions.is_empty() {
             return Ok(());
         }
-        let _slot = FETCH_SLOTS
+        let _slot = self
+            .fetch_slots
             .acquire(std::time::Duration::from_secs(60))
             .ok_or_else(|| SessErr::Upstream("the server is busy fetching documents".into()))?;
         let p = self.provider(&rec.provider).ok_or(SessErr::NotFound)?;
