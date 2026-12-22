@@ -868,8 +868,8 @@ fn precheck(
         ));
     }
     let sha256 = convert::scan::sha256_file(&file).map_err(io)?;
-    let scan =
-        convert::scan::scan_with(&file, budget, convert::scan::Deadline(Some(deadline))).map_err(|f| (Some(k), f.exit.code(), f.msg))?;
+    let scan = convert::scan::scan_with(&file, budget, convert::scan::Deadline(Some(deadline)))
+        .map_err(|f| (Some(k), f.exit.code(), f.msg))?;
     match conv {
         Some((target, opts)) => {
             plan::plan(k, target, opts).map_err(|e| {

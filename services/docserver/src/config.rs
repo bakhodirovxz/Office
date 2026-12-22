@@ -282,6 +282,9 @@ pub struct Docserver {
     pub diff_bin_dir: Option<PathBuf>,
     /// how long one compare may run (seconds)
     pub diff_timeout_s: u64,
+    /// provider fetches at once (A2) and history compares at once (A5): per server, so servers in one process never share them
+    pub fetch_slots: std::sync::Arc<crate::sessions::Slots>,
+    pub compare_slots: std::sync::Arc<crate::sessions::Slots>,
     /// the retention sweep's two periods, in seconds (`keep_closed_hours`, `keep_abandoned_days`)
     pub keep_closed_s: u64,
     pub keep_abandoned_s: u64,
@@ -870,6 +873,12 @@ impl Config {
             xdfu,
             diff_bin_dir: self.diff_bin_dir.clone(),
             diff_timeout_s: 120,
+            fetch_slots: std::sync::Arc::new(crate::sessions::Slots::new(
+                crate::sessions::MAX_FETCHES,
+            )),
+            compare_slots: std::sync::Arc::new(crate::sessions::Slots::new(
+                crate::sessions::MAX_COMPARES,
+            )),
             keep_closed_s: self.keep_closed_hours * 3600,
             keep_abandoned_s: self.keep_abandoned_days * 86_400,
             close_idle_s: self.close_idle_minutes * 60,

@@ -497,7 +497,8 @@ async fn compare(
         })?;
     let out = blk(move || {
         // at most `MAX_COMPARES` diff processes at once, and the disk floor for the two plaintext copies (P10 security review A5)
-        let _slot = crate::sessions::COMPARE_SLOTS
+        let _slot = ds
+            .compare_slots
             .acquire(std::time::Duration::from_secs(ds.diff_timeout_s))
             .ok_or(HistErr::Busy)?;
         // `read` opens the sealed objects: the plaintext copies live in the session folder only, and go when this scope ends

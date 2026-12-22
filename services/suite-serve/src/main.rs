@@ -285,7 +285,14 @@ mod tests {
     #[test]
     fn an_enabled_plugin_without_a_pin_is_left_out() {
         let (d, c) = config("nopin", "nopin");
-        assert!(setup_plugins(&c).unwrap().unwrap().fixed.unwrap().is_empty());
+        assert!(
+            setup_plugins(&c)
+                .unwrap()
+                .unwrap()
+                .fixed
+                .unwrap()
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 

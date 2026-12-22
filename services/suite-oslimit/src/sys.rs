@@ -1,7 +1,7 @@
 //! The only unsafe code of the crate: Win32 Job Object calls and `setrlimit` in `pre_exec`.
-use std::process::Command;
 #[cfg(not(windows))]
 use std::process::Child;
+use std::process::Command;
 
 #[cfg(windows)]
 pub use win::Job;
@@ -47,7 +47,9 @@ mod win {
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
+    use windows_sys::Win32::System::IO::{
+        CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
@@ -78,7 +80,8 @@ mod win {
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
                 info.BasicLimitInformation.LimitFlags =
                     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-                info.ProcessMemoryLimit = (mem_mb.saturating_mul(1 << 20)).min(usize::MAX as u64) as usize;
+                info.ProcessMemoryLimit =
+                    (mem_mb.saturating_mul(1 << 20)).min(usize::MAX as u64) as usize;
                 if SetInformationJobObject(
                     h,
                     JobObjectExtendedLimitInformation,
@@ -122,7 +125,8 @@ mod win {
             // SAFETY: the port is ours; the out-pointers are valid locals; a zero timeout never blocks.
             unsafe {
                 loop {
-                    let (mut msg, mut key, mut ov): (u32, usize, *mut OVERLAPPED) = (0, 0, std::ptr::null_mut());
+                    let (mut msg, mut key, mut ov): (u32, usize, *mut OVERLAPPED) =
+                        (0, 0, std::ptr::null_mut());
                     if GetQueuedCompletionStatus(self.1, &mut msg, &mut key, &mut ov, 0) == 0 {
                         return false;
                     }

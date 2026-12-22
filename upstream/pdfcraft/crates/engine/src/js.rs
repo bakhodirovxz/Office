@@ -175,6 +175,20 @@ impl Session {
         !self.js_off
     }
 
+    /// PdfCraft patch: whether document `id`'s scripts run: JavaScript is on, or the user
+    /// allowed them in this document ([`Session::allow_scripts`]).
+    pub fn scripts_on(&self, id: DocId) -> bool {
+        !self.js_off || self.get(id).is_some_and(|d| d.scripts_allowed)
+    }
+
+    /// PdfCraft patch: let document `id`'s scripts run although JavaScript is off, for as long
+    /// as it is open (a viewer's "Enable scripts"). Scripts that run on opening (an XFA form's
+    /// initialize and calculate) run when it is opened again with [`Session::reload`].
+    /// `false` when there is no such document.
+    pub fn allow_scripts(&mut self, id: DocId) -> bool {
+        self.doc_mut(id).map(|d| d.scripts_allowed = true).is_ok()
+    }
+
     /// What scripts printed or asked for since the last call (alerts, console, print, …).
     pub fn take_js_output(&mut self, id: DocId) -> JsOutput {
         self.docs.iter_mut().find(|d| d.id == id).map(|d| std::mem::take(&mut d.js_output)).unwrap_or_default()
@@ -184,7 +198,7 @@ impl Session {
     /// the console (no target). Field changes and `resetForm` are applied as one undoable step;
     /// everything else the script asked for is returned.
     pub fn run_javascript(&mut self, id: DocId, script: &str, target: Option<&str>) -> Result<Outcome, EditError> {
-        if self.js_off {
+        if !self.scripts_on(id) {
             return Err(EditError::Invalid("JavaScript is turned off (Preferences ▸ JavaScript)".into()));
         }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;

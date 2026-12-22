@@ -470,7 +470,12 @@ pub fn load_policy(machine_dir: Option<&Path>) -> Policy {
         return off;
     };
     // fail closed on anything this version does not understand: a typo (`"false"`, `[plugin]`) must not read as "allowed"
-    let known = ["user_install", "user_grants", "user_unsigned", "trusted_keys"];
+    let known = [
+        "user_install",
+        "user_grants",
+        "user_unsigned",
+        "trusted_keys",
+    ];
     let table = match doc.get("plugins") {
         None => None,
         Some(i) => match i.as_table() {
@@ -478,7 +483,9 @@ pub fn load_policy(machine_dir: Option<&Path>) -> Policy {
             None => return off,
         },
     };
-    if doc.iter().any(|(k, _)| k != "plugins") || table.is_some_and(|t| t.iter().any(|(k, _)| !known.contains(&k))) {
+    if doc.iter().any(|(k, _)| k != "plugins")
+        || table.is_some_and(|t| t.iter().any(|(k, _)| !known.contains(&k)))
+    {
         return off;
     }
     let flag = |k: &str| match table.and_then(|t| t.get(k)) {
@@ -491,12 +498,20 @@ pub fn load_policy(machine_dir: Option<&Path>) -> Policy {
             .as_array()
             .and_then(|a| a.iter().map(|k| k.as_str().map(str::to_string)).collect()),
     };
-    let (Some(user_install), Some(user_grants), Some(user_unsigned), Some(keys)) =
-        (flag("user_install"), flag("user_grants"), flag("user_unsigned"), keys)
-    else {
+    let (Some(user_install), Some(user_grants), Some(user_unsigned), Some(keys)) = (
+        flag("user_install"),
+        flag("user_grants"),
+        flag("user_unsigned"),
+        keys,
+    ) else {
         return off;
     };
-    Policy { user_install, user_grants, user_unsigned, keys }
+    Policy {
+        user_install,
+        user_grants,
+        user_unsigned,
+        keys,
+    }
 }
 
 /// O4 for one package: `Ok(true)` verified (signed by a trusted key), `Ok(false)` usable but not verified, `Err` refused. A machine
@@ -907,7 +922,9 @@ impl Store {
         // no old copy means nothing consented to this id here: grants or `enabled` left behind by an earlier install must go too
         let changed = old.is_empty()
             || old.iter().any(|d| {
-                read_package(d).map_or(true, |p| p.manifest_sha256 != pkg.manifest_sha256 || p.signer != pkg.signer)
+                read_package(d).map_or(true, |p| {
+                    p.manifest_sha256 != pkg.manifest_sha256 || p.signer != pkg.signer
+                })
             });
         let tmp = self.user.join(format!(".install-{}", std::process::id()));
         let target = self.user.join(id).join(ver);
@@ -1362,7 +1379,10 @@ enabled = [\"demo.plugin\"]
         s.install_zip(&z).unwrap();
         let st = load_state(&d.join("settings"));
         assert!(st.enabled.is_empty(), "{st:?}");
-        assert!(st.grants.get("demo.plugin").is_none_or(|g| g.is_empty()), "{st:?}");
+        assert!(
+            st.grants.get("demo.plugin").is_none_or(|g| g.is_empty()),
+            "{st:?}"
+        );
     }
 
     #[test]
@@ -1414,9 +1434,12 @@ user_grants = 0
             policy(&d, bad);
             assert_eq!(load_policy(Some(&m)), Policy::closed(), "{bad:?}");
         }
-        policy(&d, "[plugins]
+        policy(
+            &d,
+            "[plugins]
 user_install = false
-");
+",
+        );
         let p = load_policy(Some(&m));
         assert!(!p.user_install && p.user_grants && p.user_unsigned);
         policy(&d, "");
