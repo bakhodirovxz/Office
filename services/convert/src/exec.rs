@@ -688,7 +688,9 @@ pub fn run_tool(
     };
     // B4: a tool whose allocation the OS refused usually aborts; say why it died
     let job_mem_hit = status.is_some_and(|s| !s.success())
-        && _job.as_ref().is_some_and(|j| j.memory_limit_hit(status.and_then(|s| s.code())));
+        && _job
+            .as_ref()
+            .is_some_and(|j| j.memory_limit_hit(status.and_then(|s| s.code())));
     drop(_job);
     if status.is_none() {
         let _ = child.kill();
@@ -719,7 +721,9 @@ pub fn run_tool(
     }
     // on Linux the job object has no memory event: a Rust tool whose allocation RLIMIT_DATA refused prints this line and aborts
     let mem_refused = job_mem_hit
-        || (status.is_some_and(|s| !s.success()) && stderr.contains("memory allocation of") && stderr.contains("failed"));
+        || (status.is_some_and(|s| !s.success())
+            && stderr.contains("memory allocation of")
+            && stderr.contains("failed"));
     if mem_refused {
         return fail(
             Exit::Memory,
@@ -961,13 +965,27 @@ mod tests {
 
     #[test]
     fn pdf_commands_that_open_the_file_run_with_js_off() {
-        let v = |tool, a: &[&str]| tool_argv(tool, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let v = |tool, a: &[&str]| {
+            tool_argv(tool, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
         for cmd in ["info", "text", "render", "edit", "extract", "split"] {
-            assert_eq!(v(ToolId::Pdf, &[cmd, "in/input.pdf"]), [cmd, "in/input.pdf", "--no-js"]);
+            assert_eq!(
+                v(ToolId::Pdf, &[cmd, "in/input.pdf"]),
+                [cmd, "in/input.pdf", "--no-js"]
+            );
         }
         // combine copies pages without opening a session; run scripts carry js_enabled false (plan::js_off)
-        assert_eq!(v(ToolId::Pdf, &["combine", "a.pdf", "b.pdf"]), ["combine", "a.pdf", "b.pdf"]);
-        assert_eq!(v(ToolId::Pdf, &["run", "--script", "s.json"]), ["run", "--script", "s.json"]);
-        assert_eq!(v(ToolId::Slides, &["info", "deck.pptx"]), ["info", "deck.pptx"]);
+        assert_eq!(
+            v(ToolId::Pdf, &["combine", "a.pdf", "b.pdf"]),
+            ["combine", "a.pdf", "b.pdf"]
+        );
+        assert_eq!(
+            v(ToolId::Pdf, &["run", "--script", "s.json"]),
+            ["run", "--script", "s.json"]
+        );
+        assert_eq!(
+            v(ToolId::Slides, &["info", "deck.pptx"]),
+            ["info", "deck.pptx"]
+        );
     }
 }

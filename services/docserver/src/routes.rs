@@ -185,6 +185,12 @@ mod tests {
             xdfu: None,
             diff_bin_dir: None,
             diff_timeout_s: 120,
+            fetch_slots: std::sync::Arc::new(crate::sessions::Slots::new(
+                crate::sessions::MAX_FETCHES,
+            )),
+            compare_slots: std::sync::Arc::new(crate::sessions::Slots::new(
+                crate::sessions::MAX_COMPARES,
+            )),
             keep_closed_s: 24 * 3600,
             keep_abandoned_s: 7 * 86_400,
             close_idle_s: 300,
