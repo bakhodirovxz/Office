@@ -193,7 +193,9 @@ fn origin(app: &App, req: &Request) -> Origin {
     let https = joined("x-forwarded-proto")
         .rsplit(',')
         .next()
-        .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"));
+        .map(str::trim)
+        // Traefik sends `wss` for a WebSocket handshake it received over TLS
+        .is_some_and(|p| p.eq_ignore_ascii_case("https") || p.eq_ignore_ascii_case("wss"));
     Origin {
         peer,
         client,
