@@ -309,6 +309,7 @@ release still needs its own OK.
 | Phase 8: header/footer text missing in txt/html/odt/rtf exports (`docs/phase9/gate-review.md` §5) | Phase 8 on `phase-4`, merged forward; a known limitation in the notes if not fixed by the rc | fidelity priority |
 | Phase 8: HRM corpus not delivered | waits for the owner; synthetic fixtures only | — |
 | Sheets/Slides co-editing (WP13/WP14) | after v1 (gate decision 2) | — |
+| One setup EXE (suite, Office add-in and keyboard; the user picks) | after 1.0.0 (owner, 2026-12-23); the separate MSIs stay for IT | convenience for home users, not a gate item |
 | Seed-2 drop of 86 groups | follow-up on `phase-9` during Phase 10 (§5) | known limitations text |
 | Phase 5 R6 (`ci.sh full` job order in a fresh target, `docs/phase5/gate-review.md:38`) | WP0 if still open | gate CI |
 | Docs default wasm headroom ~3.6 KB (`STATUS.md:9`) | watched in WP0/WP12 `sizes` | — |
