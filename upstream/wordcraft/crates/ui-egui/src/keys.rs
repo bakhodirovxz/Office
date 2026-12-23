@@ -596,6 +596,21 @@ fn type_text(app: &mut WordApp, text: &str) {
     note_automatic_change(app);
 }
 
+/// Put the word being composed into the document as its commit would, and have the web's text agent
+/// drop it (`canvas::ime_reset`), so the input method doesn't commit it a second time.
+pub(crate) fn commit_preedit(app: &mut WordApp) {
+    let text = std::mem::take(&mut app.canvas.ime_preedit);
+    if text.is_empty() {
+        return;
+    }
+    if app.session.math.is_some() {
+        let _ = app.run("equation.type", json!({"text": text}));
+    } else if !crate::dialogs_smart_art::type_into(app, &text) {
+        type_text(app, &text);
+    }
+    app.canvas.ime_reset = true;
+}
+
 /// AutoCorrect or AutoFormat just changed the text around the caret (its own undo step, which
 /// closes the typing group). The web's text agent still holds the text as typed and counts its
 /// `DeleteSurrounding` from that, so it is asked to start afresh (`canvas::ime_reset`).
@@ -1125,6 +1140,23 @@ mod tests {
         alt_frame(&ctx, &mut a, vec![egui::Event::Text(" ".into())]);
         assert_eq!(body(&a), "Word \u{a9} ");
         assert!(a.canvas.ime_reset, "AutoCorrect changed the text");
+    }
+
+    /// Saving while a phone keyboard still composes a word: the word goes into the document once and
+    /// the text agent is asked to drop it.
+    #[test]
+    fn a_word_being_composed_is_committed_once() {
+        let (ctx, mut a) = alt_frame_app();
+        alt_frame(&ctx, &mut a, vec![egui::Event::Text("one ".into())]);
+        alt_frame(&ctx, &mut a, vec![egui::Event::Ime(egui::ImeEvent::Preedit { text: "two".into(), active_range_chars: None })]);
+        assert_eq!(body(&a), "one ");
+        commit_preedit(&mut a);
+        assert_eq!(body(&a), "one two");
+        assert!(a.canvas.ime_preedit.is_empty() && a.canvas.ime_reset);
+        a.canvas.ime_reset = false;
+        commit_preedit(&mut a);
+        assert_eq!(body(&a), "one two");
+        assert!(!a.canvas.ime_reset, "nothing composed, nothing to restart");
     }
 
     #[test]

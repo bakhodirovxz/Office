@@ -936,6 +936,11 @@ impl WordApp {
             self.status(e.clone());
             return Err(e);
         }
+        // So is a word an input method is still composing: a tap on Save doesn't end the composition in
+        // a phone's browser. Desktop input methods end it themselves and would send the word again.
+        if cfg!(target_arch = "wasm32") && flushes_comment_drafts(id, &params) {
+            keys::commit_preedit(self);
+        }
         let refused = if flushes_comment_drafts(id, &params) { panes::flush_comment_drafts(self).err() } else { None };
         if id == "file.recover" && params.as_object().is_none_or(|p| p.is_empty()) {
             self.ui.backstage = true;
