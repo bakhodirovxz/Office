@@ -2,7 +2,7 @@
 # The quick-start rehearsal (packaging/docserver/README.md): a FRESH `docker run` of the document server configured only by the
 # documented env (no install.sh, no profile, no config file), a generic ONLYOFFICE-API host (ci/web-smoke/generic-host/host.mjs in
 # node:alpine) on the same Docker network, and a Chromium run: per docx, xlsx, pptx, pdf open -> edit -> save -> reopen -> download,
-# and a view-only open. Secrets and the throwaway CA are made at run time. Needs the image (build.sh) and node:22-alpine locally.
+# a view-only open, and two users in one Docs room across a server restart. Secrets and the throwaway CA are made at run time. Needs the image (build.sh) and node:22-alpine locally.
 # SCHEME=http runs the plain-http quick start instead (owner decision 2026-11-27): no certificate, and the browser reaches both sides by
 # non-localhost names (ds.hoshiya.test, app.hoshiya.test, mapped to 127.0.0.1 inside Chromium only), so neither page is a secure context.
 # Usage: rehearse-generic.sh [playwright args, e.g. --grep docx]   Env: IMAGE (default hoshiya-docserver:quickstart), SCHEME (https or
@@ -66,7 +66,7 @@ echo "--- the internal listener is not published"; curl -s -m 3 -o /dev/null -w 
 cd "$REPO/ci/web-smoke"
 set +e
 [ "$SCHEME" = http ] && PIN=   # no certificate to pin; generic.spec.ts maps the two names in Chromium
-PIN=$PIN DS_URL=$DS_PUB HOST_URL=http://localhost:$APPPORT PAGE_HOST_URL=$PAGE_HOST SHOTS=${SHOTS:-$REPO/docs/phase5/evidence/generic$SUFFIX} \
+DS_CONTAINER=$DS PIN=$PIN DS_URL=$DS_PUB HOST_URL=http://localhost:$APPPORT PAGE_HOST_URL=$PAGE_HOST SHOTS=${SHOTS:-$REPO/docs/phase5/evidence/generic$SUFFIX} \
   npm exec -- playwright test --config "${CONFIG:-playwright.generic.config.ts}" "$@" 2>&1 | tee "$D/playwright.log"
 RC=${PIPESTATUS[0]}
 set -e

@@ -1,4 +1,5 @@
 import { test, expect, chromium, type Page, type Frame, type Browser } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -6,7 +7,8 @@ import * as zlib from 'node:zlib';
 
 // Generic-host rehearsal (packaging/docserver/rehearse-generic.sh): ci/web-smoke/generic-host/host.mjs, a plain ONLYOFFICE-API host,
 // against a document server container started with the quick-start settings only. Per format: open, edit, save (callbacks 1, 6, 2,
-// new bytes), reopen (the host serves the saved bytes, the editor opens them), download from the host. Plus a view-only open per format.
+// new bytes), reopen (the host serves the saved bytes, the editor opens them), download from the host. Plus a view-only open per format,
+// and two users in one Docs room across a restart of the server (DS_CONTAINER; without it, a remote server, there is no restart).
 const HOST = process.env.HOST_URL ?? 'http://localhost:3000';
 // the host page as the browser opens it: the plain-http run (SCHEME=http in rehearse-generic.sh) uses names that are not localhost, so
 // that neither the host page nor the editor is a secure context, as on a real plain-http install
@@ -47,12 +49,12 @@ const FORMATS: { name: string; route: string; magic: string; edit: (page: Page, 
 ];
 
 const ARGS = [PLAIN ? '--host-resolver-rules=MAP *.hoshiya.test 127.0.0.1' : `--ignore-certificate-errors-spki-list=${PIN}`, '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl'];
-const open = async (browser: Browser, doc: string, mode = 'edit') => {
+const open = async (browser: Browser, doc: string, mode = 'edit', query = '') => {
   const page = await (await browser.newContext({ viewport: { width: 1200, height: 800 } })).newPage();
   const problems: string[] = [], clipboard: string[] = [];
   page.on('pageerror', (e) => problems.push(e.message));
   page.on('console', (m) => { if (/clipboard|copy\/cut/i.test(m.text())) clipboard.push(m.text()); });
-  await page.goto(`${PAGE_HOST}/host?doc=${doc}&mode=${mode}`);
+  await page.goto(`${PAGE_HOST}/host?doc=${doc}&mode=${mode}${query}`);
   await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 90_000 }).toMatch(/ready|error/);
   expect(`${await page.locator('body').getAttribute('data-state')}|${await page.locator('#detail').textContent()}`).toBe('ready|');
   return { page, problems, clipboard };
@@ -139,3 +141,53 @@ for (const f of FORMATS) {
     } finally { await browser.close(); }
   });
 }
+
+test('docx: two users edit one document, the server restarts, the final file holds everything once', async () => {
+  const browser = await chromium.launch({ args: ARGS });
+  try {
+    const s0 = await state();
+    const key = `room_${crypto.randomBytes(6).toString('hex')}`;
+    const join = async (u: string) => {
+      const o = await open(browser, 'sample.docx', 'edit', `&key=${key}&user=${u}&uname=${u}`);
+      const wrapper = o.page.frames().find((f) => f.url().includes('/ds/editor'))!;
+      const ed = o.page.frames().find((f) => f.url().startsWith(`${DS}/docs-coedit/`))!;
+      expect(ed, 'the co-edit build of Docs').toBeTruthy();
+      const net = () => wrapper.evaluate(() => `${document.body.dataset.coedit} ${document.body.dataset.coeditTransport}`);
+      return { ...o, ed, net };
+    };
+    const a = await join('ua'), b = await join('ub');
+    const type = async (m: typeof a, text: string) => {
+      await m.ed.locator('canvas').first().click({ position: { x: 300, y: 200 } });
+      await m.page.keyboard.press('Control+End');
+      await m.page.keyboard.type(text, { delay: 60 });
+      await m.page.waitForTimeout(3000); // reaches the other member before that one types at the same place
+    };
+    for (const m of [a, b]) await expect.poll(m.net, { timeout: 30_000 }).toBe('online socket');
+    await type(a, 'ROOMAA');
+    await type(b, 'ROOMBB');
+    const ds = process.env.DS_CONTAINER;
+    if (ds) {
+      const docker = (...x: string[]) => execFileSync('docker', x).toString().trim();
+      docker('stop', ds);
+      await expect.poll(a.net, { timeout: 30_000 }).toContain('offline');
+      docker('start', ds);
+      await expect.poll(() => docker('inspect', '-f', '{{.State.Health.Status}}', ds), { timeout: 90_000 }).toBe('healthy');
+      for (const m of [a, b]) await expect.poll(m.net, { timeout: 90_000 }).toContain('online');
+      console.log(`after the restart: ${await a.net()}, ${await b.net()}`);
+      await type(a, 'ROOMCC');
+      await type(b, 'ROOMDD');
+    }
+    await a.page.screenshot({ path: path.join(SHOTS, 'docx-5-room.png') });
+    await closeIt(a.page);
+    await closeIt(b.page);
+    await settled('docx');
+    const s1 = await state();
+    expect(s1.received.slice(s0.received.length).filter((r) => r.status === 2).length).toBe(1); // one final copy for the room
+    expect(s1.received.at(-1)!.status).toBe(2);
+    expect(s1.rejected).toEqual(s0.rejected);
+    const bytes = Buffer.from(await (await fetch(`${HOST}/download?doc=sample.docx`)).arrayBuffer());
+    const text = zipParts(bytes)['word/document.xml'].replace(/<[^>]*>/g, '');
+    for (const m of ['ROOMAA', 'ROOMBB', ...(ds ? ['ROOMCC', 'ROOMDD'] : [])]) expect(text.split(m).length - 1, m).toBe(1);
+    expect(a.problems.concat(b.problems)).toEqual([]);
+  } finally { await browser.close(); }
+});

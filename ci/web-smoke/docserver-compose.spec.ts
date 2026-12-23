@@ -31,6 +31,10 @@ test('open, edit, save, close, reopen, download', async () => {
 
     const { page, problems } = await open();
     const editor = page.frames().find((f) => f.url().startsWith('https://127.0.0.1:18443/docs'))!;
+    if (editor.url().includes('/docs-coedit/')) { // the room's WebSocket goes through the proxy, not the long-poll fallback
+      const w = page.frames().find((f) => f.url().includes('/ds/editor'))!;
+      await expect.poll(() => w.evaluate(() => `${document.body.dataset.coedit} ${document.body.dataset.coeditTransport}`), { timeout: 30_000 }).toBe('online socket');
+    }
     await editor.locator('canvas').first().click({ position: { x: 300, y: 200 } });
     await page.keyboard.type('x');
     await expect.poll(() => page.evaluate(() => (window as any).__dirty), { timeout: 15_000 }).toBe(true);
