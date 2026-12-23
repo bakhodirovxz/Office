@@ -211,6 +211,8 @@ The first word came out in Cyrillic letters because the keyboard kept its Russia
 `android-h1.mjs` were run on `HRM_Pixel_8`: `dirty`, `inplace`, `readonly` passed; `new` and `recover` failed once on a loaded emulator, then
 passed 2 of 2; they were not repeated on 0.9.2. No real phone.
 
+The MSI 0.9.2 was unpacked, not installed: 140 files, digest OK, `hoshiya-convert.exe` turned docx, xlsx and pptx into pdf and pdf into docx (exit code 0).
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
