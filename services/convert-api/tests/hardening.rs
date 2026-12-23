@@ -897,6 +897,18 @@ async fn tls_upstream_answers_the_proxy_only_and_keeps_hsts_and_the_redirect_rig
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["strict-transport-security"], "max-age=31536000");
+    // Traefik says `wss` for a WebSocket handshake over TLS, and `ws` for one that is not
+    for (proto, want) in [
+        ("wss", StatusCode::OK),
+        ("ws", StatusCode::PERMANENT_REDIRECT),
+    ] {
+        let hs = [("x-forwarded-proto", proto)];
+        assert_eq!(
+            h.send(get("10.1.2.3:1", "/api/v1/formats", &hs)).await.0,
+            want,
+            "{proto}"
+        );
+    }
     // the proxy, with the client on plain http: a redirect to the configured URL, never to the Host header, and no HSTS
     let (st, hd, _) = h
         .send(get(
