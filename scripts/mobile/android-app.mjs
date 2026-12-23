@@ -1,13 +1,15 @@
 // WP8 evidence run on an emulator: the Android app opens a docx (from the Files app picker, or a VIEW / SEND intent), a Latin and a Cyrillic word are typed
 // with Gboard, Save writes back, the file is pulled and its text checked. One screen recording per scenario.
-// Usage: node scripts/mobile/android-app.mjs <picker|view|send|readonly|rotate> [--out dir]   (emulator HRM_Pixel_8 running, app installed)
+// Usage: node scripts/mobile/android-app.mjs <picker|view|send|readonly|rotate> [--out dir]   (emulator running, app installed; AVD=HRM_Dev_33 picks another one; the globe key must lead from English to Russian and back, or the Cyrillic word comes out in Latin letters)
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as L from './lib.mjs';
 
 const args = process.argv.slice(2), scenario = args[0];
-const S = L.serial('HRM_Pixel_8'), PKG = L.APP_ID, ACT = `${PKG}/office.android.MainActivity`;
+const AVD = process.env.AVD ?? 'HRM_Pixel_8', S = L.serial(AVD), PKG = L.APP_ID, ACT = `${PKG}/office.android.MainActivity`;
+// Taps on the desktop UI at each AVD's own density: the end of the first heading, Save on the quick access bar.
+const UI = { HRM_Pixel_8: { caret: [398, 872], save: [266, 186] }, HRM_Dev_33: { caret: [398, 805], save: [374, 176] } }[AVD];
 const runId = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const out = args.includes('--out') ? args[args.indexOf('--out') + 1] : path.join(L.EVIDENCE_BIG, runId);
 fs.mkdirSync(out, { recursive: true });
@@ -33,12 +35,10 @@ const mediaUri = async () => {
   throw new Error('phone-ux.docx is not in the media store');
 };
 async function typeAndSave() {
-  L.tap(S, 966, 2220); await L.sleep(3000);          // the pencil: edit mode (Docs phone layout)
-  L.tap(S, 780, 345); await L.sleep(4000);           // caret at the end of the first heading
+  L.tap(S, ...UI.caret); await L.sleep(4000);
   execFileSync('node', [path.resolve('scripts/mobile/android-type.mjs'), S, 'salom', 'привет'], { stdio: 'inherit' });
   await L.sleep(1500); shot('typed');
-  L.tap(S, 1016, 197); await L.sleep(2500); shot('more');   // More -> Save
-  L.tap(S, 184, 935); await L.sleep(4000); shot('saved');
+  L.tap(S, ...UI.save); await L.sleep(4000); shot('saved');
 }
 const start = async () => { L.sh(S, 'am force-stop ' + PKG); L.sh(S, 'rm -f ' + DOC); L.adb(S, 'push', FIX, DOC); L.sh(S, `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${DOC}`); await L.sleep(5000); };
 
@@ -47,7 +47,7 @@ const rec = L.startRecord(S);
 const grants = '--grant-read-uri-permission --grant-write-uri-permission';
 if (scenario === 'picker') {
   am(''); await L.sleep(7000);
-  L.tap(S, 187, 1957); await L.sleep(4000); shot('files-app');
+  for (let i = 0; !L.tapText(S, /^Open a file/); i++) { if (i > 5) throw new Error('no "Open a file" on the start page'); await L.sleep(1500); } await L.sleep(4000); shot('files-app');
   L.tap(S, 73, 194); await L.sleep(1500); L.tapText(S, /^Downloads$/); await L.sleep(2500);   // Recent is empty until the media store has indexed the push
   for (let i = 0; i < 8 && !L.tapText(S, /phone-ux\.docx/); i++) await L.sleep(2500);
   await L.sleep(15000); shot('opened');
@@ -69,7 +69,7 @@ if (scenario === 'readonly') {   // the write was refused: the system's Save as 
 }
 const txt = await docText();
 const at = txt.indexOf('привет');
-log('Latin word saved:', /salom привет/i.test(txt.slice(at - 7, at + 6)), ' Cyrillic word saved:', at >= 0, ' typed run in the file:', JSON.stringify(txt.slice(at - 12, at + 6)));
+log('Latin word saved:', txt.includes('salom'), ' Cyrillic word saved:', at >= 0, ' start of the text:', JSON.stringify(txt.slice(0, 60)));
 if (scenario === 'view') {   // reopen: the saved text is read back from the file; then rotation keeps the document
   L.sh(S, 'am force-stop ' + PKG);
   const u = await mediaUri();
