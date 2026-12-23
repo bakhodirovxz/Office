@@ -566,17 +566,16 @@ mod tests {
     fn brand_toml_is_valid_and_has_five_apps() {
         let b = repo_brand();
         assert_eq!(b.apps.len(), 5);
-        assert_eq!(b.version, "0.7.0");
     }
 
     #[test]
     fn overlay_env_has_required_keys() {
         let b = repo_brand();
         let env = b.overlay_env(b.app("pdf").unwrap());
+        assert!(env.contains(&format!("VERSION={}", b.version)));
         for k in [
             "PRODUCT_NAME=",
             "APP_NAME=",
-            "VERSION=0.7.0",
             "COMMUNITY=0",
             "UPDATE_CHECK=0",
             "ATTRIBUTION_uz-latn=",
