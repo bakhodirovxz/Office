@@ -1,7 +1,8 @@
 # WP7 evidence: the operator guide, procedure by procedure
 
 Date 2026-12-22, branch `p10-ops` (worktree `E:/office-wt/p10-ops`), Windows 10 host, Docker 29 (Docker Desktop), local only.
-The guide is `docs/ops/`. What follows is what was actually run. Anything not listed here was **not run**.
+The guide is `docs/ops/`. What follows is what was actually run. Anything not listed here was **not run**. Sections 1-9 are the first
+round; section 10 repeats and extends it on the release candidate 0.9.1.
 
 ## Images used
 
@@ -131,12 +132,39 @@ cargo fmt -p docserver                         -> no change beyond the new lines
 Not run: an image with the marker, an upgrade from a marker-less image to a marker image, the integration tests of `services/docserver/tests/`
 and `cargo clippy`.
 
+### 10. Release candidate 0.9.1 (2026-12-22 and 2026-12-23)
+
+Images built on `phase-10` 50d72ab8: `hoshiya-docserver:0.9.1` (733 MB, `sha256:32639ccb...`) and `hoshiya-converter:0.9.1` (355 MB,
+`sha256:c0eab0ec...`). These runs close gaps named in sections 1-9.
+
+| Run | Result |
+|---|---|
+| `rehearse-generic.sh` (own https certificate) | 9 passed |
+| `SCHEME=http rehearse-generic.sh` | 9 passed |
+| `SCHEME=nginx rehearse-generic.sh`, the README snippet in front (script and README newer than the image, server the same) | 9 passed; all 7 live-channel requests answered 101 |
+| `rehearse-dropin.sh` (Traefik by labels, then by file; dry run, install, rerun, browser, rollback) | 67 passed, 0 failed; the room uses the WebSocket |
+| `sha256sum -c SHA256SUMS` over both tarballs | OK |
+| `docker load` of the tarballs | run on an earlier 0.9.1 build only |
+| Conversions docx to pdf, xlsx to csv, pptx to pdf, pdf to txt | done on an earlier 0.9.1 build of the converter |
+| Format marker 0.7.0, 0.9.1, 0.7.0, 0.9.1 on one volume; then `2` | healthy each time; `2` refused (earlier 0.9.1 build) |
+
+The ninth generic test is new: two people in one docx, `docker stop` and `docker start` of the server, both back on the WebSocket
+without a reload, more typing, exactly one status 2 callback, each word once in the file.
+
+Defects these runs found, all fixed:
+
+- A co-edited document was reported as changed as soon as it was opened, also view-only (phase-9 ee93f676).
+- Behind Traefik every room fell back to the long poll: Traefik sends `X-Forwarded-Proto: wss` for the handshake and the server
+  answered 308 (phase-9 f114c090, test in `services/convert-api/tests/hardening.rs`).
+- The README's nginx snippet sent `Host $host`, which drops the port: 421 on any port but 443, the editor did not open. It now sends
+  `$http_host`, and also `X-Forwarded-For` and `client_max_body_size` (nginx's default is 1 MB).
+
 ## Not verified
 
-- A TLS or proxy install, `wss://` through a proxy, the nginx snippet (syntax-checked only by earlier phases).
-- `install.sh` (dry-run, install, rollback): needs an ONLYOFFICE container and backend; rehearsed in Phase 5, not rerun.
-- Co-edit rooms across an upgrade, an editor in a browser during a restart, `docker stop` grace behaviour with a busy room.
+- A real network, a second machine, a real certificate: every run was on one PC over the loopback.
+- An upgrade between two different image versions while people edit (the restart leg starts the same image again).
+- `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
+- `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).
-- `docker load` of a release tarball and `sha256sum -c SHA256SUMS`; the MSI sections (taken from the Phase 7 and Phase 10 documents).
+- The MSI sections (taken from the Phase 7 and Phase 10 documents); the 0.9.1 MSI was built but never installed.
 - Linux enforcement of `DOCSERVER_ENGINE_MAX_MEM_MB` against real hostile files (the security review says the same).
-- Whether a pre-marker image ignores the `format` file (it only lists the folders it uses; not run, since no marker image exists).

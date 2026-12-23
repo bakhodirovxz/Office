@@ -21,7 +21,7 @@ docker logs docserver                                                           
 
 With the drop-in installer: run it again with the same flags and the new `--image`; it recreates only our container and keeps the
 volume (`install.sh`'s rerun, [deploy.md](../phase5/deploy.md#install-in-place-of-an-existing-onlyoffice-container-the-drop-in-dropinmd)).
-**Not run** for this guide.
+The rerun was rehearsed on 0.9.1 (`rehearse-dropin.sh`), with the same image; a rerun with a newer image was **not run**.
 
 Keep the same `DOCSERVER_SECRETS_DIR` (the same `./secrets`): the history chain and every open session token are keyed with
 `server-secret`, the audit chain with `audit-key`.
@@ -30,8 +30,9 @@ Keep the same `DOCSERVER_SECRETS_DIR` (the same `./secrets`): the history chain 
 
 - **A plain editing session** (one person, or a co-edited document) is stored on the volume. After the restart the same session token
   still works: in the run, a session opened before the upgrade read its document and saved a new version (version 3) on the new
-  container. The editor in a browser loses its connection while the container is down and has to reconnect; **that was not run in a
-  browser** for this guide. Plan the restart for a quiet time and expect a few seconds to a minute of "reconnecting".
+  container. The editor in a browser loses its connection while the container is down and reconnects by itself: with 0.9.1, two
+  people in one docx went through `docker stop` and `docker start`, kept typing, and the saved file held every word once (https, http and
+  behind nginx). Plan the restart for a quiet time and expect a few seconds to a minute of "reconnecting".
 - **A session that was already closed** cannot be used again, by design (the document read answers 404 `no such session`); that is not
   an upgrade effect.
 - **Open co-edit rooms** keep their edit log on disk (`/data/docserver/rooms/`). A restart or crash lost no edit in the Phase 9
@@ -63,11 +64,11 @@ introduced the format marker writes `/data/docserver/format` (one number; this b
 
 So when a release note says the data format changed, take a copy of `/data` before upgrading (below) and, to go back, restore that
 copy as well as the old image. Releases that do not change the format leave the number alone and roll back with the image only. A
-server older than the marker should ignore the file (it is just an extra file in the folder; not run, no image with the marker exists yet). The marker was tested natively (a unit test),
-**not in an image**: the local images predate it.
+server older than the marker ignores the file. Run with images: 0.7.0 (no marker), then 0.9.1 on the same volume (writes `1`), back to
+0.7.0 (healthy), 0.9.1 again (healthy); with `2` in the file 0.9.1 refused to start with the message above.
 
 The installer's rollback is `packaging/docserver/install.sh rollback` (the old container returns with its name, aliases and
-restart policy; the data volume is kept). Not run for this guide.
+restart policy; the data volume is kept). Rehearsed on 0.9.1 with a stand-in container (`rehearse-dropin.sh`).
 
 ## Backup
 

@@ -70,8 +70,9 @@ front (`DOCSERVER_TRUSTED_PROXIES`). The public URL is then `https://`. The full
   describe the same chain: [docs/phase5/deploy.md](../phase5/deploy.md#client-addresses-behind-proxies-security-rehearsal-f4).
 - A proxy that buffers or cuts request bodies must allow a document upload of up to `DOCSERVER_MAX_DOCUMENT_MB` (100 by default).
 
-The proxy path (nginx or Traefik in front, `wss://` through it) was **not run** for this guide; the nginx snippet was syntax-checked
-only.
+Both proxies were run in front of 0.9.1 on one machine: nginx with exactly the snippet of the entry page (`SCHEME=nginx
+rehearse-generic.sh`) and Traefik v3.6 (`rehearse-dropin.sh`), co-editing over `wss://` through each. **Servers before 0.9.1 behind Traefik
+co-edit over long polling only** (they redirect Traefik's `X-Forwarded-Proto: wss`).
 
 ## Replacing a running ONLYOFFICE container: the drop-in installer
 
@@ -91,8 +92,8 @@ It writes `/opt/docserver/secrets/` (the secrets, mode 0600) and `/opt/docserver
 `--dry-run` first: secrets show only as `<redacted, N bytes>`. The installer downloads nothing and checks no digest of the tarball you give it
 (see "Load the image").
 
-This installer was **not run** for this guide (it needs an ONLYOFFICE container and a backend to replace); it was rehearsed by the
-developers (`rehearse-dropin.sh`, 18 of 18 checks, `docs/STATUS.md`, "Phase 5: ONLYOFFICE drop-in").
+The installer was rehearsed by the developers with a stand-in for the ONLYOFFICE container (`rehearse-dropin.sh`, image 0.9.1: 67 of 67
+checks: dry run, install, rerun, editing in a browser, rollback). It was **not run** against a real ONLYOFFICE container for this guide.
 
 ## The converter
 

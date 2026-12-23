@@ -2,18 +2,20 @@
 # The quick-start rehearsal (packaging/docserver/README.md): a FRESH `docker run` of the document server configured only by the
 # documented env (no install.sh, no profile, no config file), a generic ONLYOFFICE-API host (ci/web-smoke/generic-host/host.mjs in
 # node:alpine) on the same Docker network, and a Chromium run: per docx, xlsx, pptx, pdf open -> edit -> save -> reopen -> download,
-# a view-only open, and two users in one Docs room across a server restart. Secrets and the throwaway CA are made at run time. Needs the image (build.sh) and node:22-alpine locally.
+# a view-only open, and two users in one Docs room across a server restart. Secrets and the throwaway CA are made at run time. Needs the
+# image (build.sh) and node:22-alpine locally.
 # SCHEME=http runs the plain-http quick start instead (owner decision 2026-11-27): no certificate, and the browser reaches both sides by
 # non-localhost names (ds.hoshiya.test, app.hoshiya.test, mapped to 127.0.0.1 inside Chromium only), so neither page is a secure context.
-# Usage: rehearse-generic.sh [playwright args, e.g. --grep docx]   Env: IMAGE (default hoshiya-docserver:quickstart), SCHEME (https or
-# http), OFFICE_TARGET, KEEP=1, OPENSSL, SHOTS, CONFIG (the Playwright config, default playwright.generic.config.ts).
+# SCHEME=nginx: https ends at an nginx (nginx:alpine, needed locally) whose `location` is the snippet of README.md "Co-editing", word for word.
+# Usage: rehearse-generic.sh [playwright args, e.g. --grep docx]   Env: IMAGE (default hoshiya-docserver:quickstart), SCHEME (https,
+# http or nginx), OFFICE_TARGET, KEEP=1, OPENSSL, SHOTS, CONFIG (the Playwright config, default playwright.generic.config.ts).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 HERE=$(cd "$(dirname "$0")" && pwd -W); REPO=$(cd "$HERE/../.." && pwd -W)
 T=${OFFICE_TARGET:-E:/office-target/p5-quickstart}; D=$T/rehearse-generic; SSL=${OPENSSL:-openssl}
 IMAGE=${IMAGE:-hoshiya-docserver:quickstart}
-NET=qs_net DS=qs-docserver APP=qs-app DSPORT=18543 APPPORT=13000
-cleanup() { [ "${KEEP:-0}" = 1 ] && return; docker rm -f $DS $APP > /dev/null 2>&1 || true; docker volume rm qs-data > /dev/null 2>&1 || true; docker network rm $NET > /dev/null 2>&1 || true; }
+NET=qs_net DS=qs-docserver APP=qs-app DSPORT=18543 APPPORT=13000 NGX=qs-nginx
+cleanup() { [ "${KEEP:-0}" = 1 ] && return; docker rm -f $DS $APP $NGX > /dev/null 2>&1 || true; docker volume rm qs-data > /dev/null 2>&1 || true; docker network rm $NET > /dev/null 2>&1 || true; }
 trap cleanup EXIT
 cleanup
 rm -rf "$D"; mkdir -p "$D/certs" "$D/docs" "$D/secrets"
@@ -43,10 +45,12 @@ else
   DS_PUB=https://localhost:$DSPORT PAGE_HOST=http://localhost:$APPPORT SUFFIX=
   TLS_ENV=(-e DOCSERVER_TLS_CERT=/certs/server.pem -e DOCSERVER_TLS_KEY=/certs/server.key)
 fi
+PUBLISH=(-p 127.0.0.1:$DSPORT:8787)
+[ "$SCHEME" = nginx ] && TLS_ENV=(-e DOCSERVER_TRUSTED_PROXIES=$NGX) PUBLISH=() SUFFIX=-nginx
 
 docker network create $NET > /dev/null
 # THE QUICK START: the settings an integrator types, nothing else (the volume and the certificate mount are not settings)
-docker run -d --name $DS --network $NET --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002 -p 127.0.0.1:$DSPORT:8787 -v qs-data:/data -v "$D/certs:/certs:ro" -v "$D/secrets:/run/secrets:ro" \
+docker run -d --name $DS --network $NET --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002 "${PUBLISH[@]}" -v qs-data:/data -v "$D/certs:/certs:ro" -v "$D/secrets:/run/secrets:ro" \
   -e JWT_ENABLED=true -e "JWT_SECRET=$SECRET" \
   -e DOCSERVER_PUBLIC_URL=$DS_PUB "${TLS_ENV[@]}" \
   -e DOCSERVER_FETCH_ALLOW=http://$APP:3000 -e DOCSERVER_FRAME_ORIGINS=$PAGE_HOST \
@@ -57,6 +61,15 @@ docker run -d --name $APP --network $NET -p 127.0.0.1:$APPPORT:3000 -v "$HERE/..
 for _ in $(seq 40); do st=$(docker inspect -f '{{.State.Health.Status}}' $DS); [ "$st" = healthy ] && break; sleep 2; done
 echo "docserver health: $st"; [ "$st" = healthy ] || { docker logs $DS 2>&1 | tail -20; exit 1; }
 docker logs $DS 2>&1 | head -8
+if [ "$SCHEME" = nginx ]; then
+  { echo 'map $http_upgrade $connection_upgrade { default upgrade; "" close; }'
+    echo 'server { listen 443 ssl; ssl_certificate /certs/server.pem; ssl_certificate_key /certs/server.key; location / {'
+    sed -n '/^  ```nginx/,/^  ```$/p' "$HERE/README.md" | grep -v '```' | sed "s#//docserver:#//$DS:#"
+    echo '} }'; } > "$D/nginx.conf"
+  docker run -d --name $NGX --network $NET -p 127.0.0.1:$DSPORT:443 -v "$D/nginx.conf:/etc/nginx/conf.d/default.conf:ro" -v "$D/certs:/certs:ro" nginx:alpine > /dev/null
+  # the server looks the proxy's name up again every few seconds
+  for _ in $(seq 30); do curl -skf -m 3 -o /dev/null $DS_PUB/web-apps/apps/api/documents/api.js && break; sleep 2; done
+fi
 echo "--- api.js and the healthz answer through the published port"
 R=(-k --cacert "$D/certs/ca.pem" --resolve ds.hoshiya.test:$DSPORT:127.0.0.1 -m 5)
 curl -s "${R[@]}" -o /dev/null -w 'api.js %{http_code}\n' $DS_PUB/web-apps/apps/api/documents/api.js || true

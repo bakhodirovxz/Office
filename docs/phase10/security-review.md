@@ -50,7 +50,7 @@ one in the fix notes. Where a fix note gives no test name the cell says "not nam
 | A4 | Low | No timeout on reading a request body | fixed | `p5-sec-a` 93e5f5fc (minimum rate 8 KiB/s after a 60 s grace, `convert-api/src/tls.rs`) | `a_trickled_request_body_is_cut_at_the_body_deadline` (`tests/hardening.rs`) | - |
 | A5 | Low | History compare: no concurrency cap, no disk floor | fixed | `p5-sec-a` 93e5f5fc (2 slots, `min_free_mb` floor) | `compare_honours_the_disk_floor_and_the_slot_cap` (`tests/history.rs`) | - |
 | A6 | Low | Plaintext engine scratch folders survive a crash | fixed | `p9-sec-a` 66a35df6 | `engine_scratch_folders_a_crash_left_behind_are_removed_at_start` (`tests/history.rs`) | - |
-| A7 | Low | README nginx snippet omits `Host` and `X-Forwarded-Proto` | fixed | `p9-wp10-b5`, merge 62133ffb / 28b68cb4 | `nginx -t` syntax check only (STATUS); the run through a real proxy is WP12 | Proxy path itself not run (section 3e) |
+| A7 | Low | README nginx snippet omits `Host` and `X-Forwarded-Proto` | fixed | `p9-wp10-b5`, merge 62133ffb / 28b68cb4 | run through nginx and Traefik on 2026-12-23 (`wp7-evidence.md` section 10); `Host $host` was wrong on ports other than 443, now `$http_host` | none |
 | A8 | Info | Quick start without `--read-only`, caps, no-new-privileges; secret in env | fixed | `p5-wp10-b5`, merge 0af45790 | quick-start flags run once with `docker run` of the 0.7.0 image (STATUS) | - |
 
 ### Area B, converter, hostile files, supply chain (`docs/phase10/security/area-b-convert-supply.md`)
@@ -170,7 +170,7 @@ d. **A1: fair-share between rooms is partial.** One room holds at most one engin
    per-room share of the slots was built. Sizing line goes in the operator guide (WP7).
 
 e. **Not run, from the sources:**
-   - Proxy path (Traefik or nginx in front, `tls = "upstream"`, `wss://` through it): never run. A7's snippet was syntax-checked with `nginx -t` only.
+   - Proxy path (Traefik or nginx in front, `tls = "upstream"`, `wss://` through it): run on 2026-12-23 on one PC (`wp7-evidence.md` section 10), not on a real network.
    - Load test of the co-edit limits S4-S6 against a running server (re-read only).
    - The real engine tool `docs-cli coedit-apply`: A1 was shown with a fake engine; how long it takes on a large log was not measured.
    - Docker image probes on this head (read-only root, capabilities, entrypoint refusals): not rerun beyond the quick-start `docker run` of the 0.7.0 image; the base-image digest age against Debian security updates was not checked.

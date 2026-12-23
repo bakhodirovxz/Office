@@ -168,11 +168,13 @@ proxy must forward the upgrade, as it does for ONLYOFFICE's own socket:
   ```nginx
   proxy_pass http://docserver:8787;
   proxy_http_version 1.1;
-  proxy_set_header Host $host;
+  proxy_set_header Host $http_host;   # not $host: that drops the port, and the server answers 421 on any port but 443
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_set_header X-Forwarded-Proto $scheme;
   proxy_set_header Upgrade $http_upgrade;
   proxy_set_header Connection $connection_upgrade;  # map $http_upgrade $connection_upgrade { default upgrade; '' close; } in http{}
   proxy_read_timeout 3600s;
+  client_max_body_size 100m;          # nginx's 1 MB default refuses larger saves; not below DOCSERVER_MAX_DOCUMENT_MB
   ```
 - Traefik: nothing to add, it passes `Upgrade` by default.
 
