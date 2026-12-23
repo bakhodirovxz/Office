@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Wed, 23 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: a word still being composed is saved with the document
+
+On a phone a tap on Save does not end the keyboard's composition, so the underlined word stayed in `ime_preedit`: the saved file lacked it. In the web build the commands that save, export, print or replace the document (`flushes_comment_drafts`) first commit it as typed text and ask the text agent to start afresh, so it is not committed twice. Test `a_word_being_composed_is_committed_once`.
+---
+
+diff --git a/crates/ui-egui/src/keys.rs b/crates/ui-egui/src/keys.rs
+index 865059a..14de3b3 100644
+--- a/crates/ui-egui/src/keys.rs
++++ b/crates/ui-egui/src/keys.rs
+@@ -596,6 +596,21 @@ fn type_text(app: &mut WordApp, text: &str) {
+     note_automatic_change(app);
+ }
+ 
++/// Put the word being composed into the document as its commit would, and have the web's text agent
++/// drop it (`canvas::ime_reset`), so the input method doesn't commit it a second time.
++pub(crate) fn commit_preedit(app: &mut WordApp) {
++    let text = std::mem::take(&mut app.canvas.ime_preedit);
++    if text.is_empty() {
++        return;
++    }
++    if app.session.math.is_some() {
++        let _ = app.run("equation.type", json!({"text": text}));
++    } else if !crate::dialogs_smart_art::type_into(app, &text) {
++        type_text(app, &text);
++    }
++    app.canvas.ime_reset = true;
++}
++
+ /// AutoCorrect or AutoFormat just changed the text around the caret (its own undo step, which
+ /// closes the typing group). The web's text agent still holds the text as typed and counts its
+ /// `DeleteSurrounding` from that, so it is asked to start afresh (`canvas::ime_reset`).
+@@ -1127,6 +1142,23 @@ mod tests {
+         assert!(a.canvas.ime_reset, "AutoCorrect changed the text");
+     }
+ 
++    /// Saving while a phone keyboard still composes a word: the word goes into the document once and
++    /// the text agent is asked to drop it.
++    #[test]
++    fn a_word_being_composed_is_committed_once() {
++        let (ctx, mut a) = alt_frame_app();
++        alt_frame(&ctx, &mut a, vec![egui::Event::Text("one ".into())]);
++        alt_frame(&ctx, &mut a, vec![egui::Event::Ime(egui::ImeEvent::Preedit { text: "two".into(), active_range_chars: None })]);
++        assert_eq!(body(&a), "one ");
++        commit_preedit(&mut a);
++        assert_eq!(body(&a), "one two");
++        assert!(a.canvas.ime_preedit.is_empty() && a.canvas.ime_reset);
++        a.canvas.ime_reset = false;
++        commit_preedit(&mut a);
++        assert_eq!(body(&a), "one two");
++        assert!(!a.canvas.ime_reset, "nothing composed, nothing to restart");
++    }
++
+     #[test]
+     fn typing_with_smart_art_selected_types_into_an_item() {
+         let ctx = egui::Context::default();
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 631baf6..2ad255e 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -874,6 +874,11 @@ impl WordApp {
+         // close, New or Open counts it as a change (#1348). A draft the document refuses is not
+         // part of it: saving and exporting go on without it (the refusal stays on the status
+         // line), and replacing the document asks Save / Don't Save / Cancel about it.
++        // So is a word an input method is still composing: a tap on Save doesn't end the composition in
++        // a phone's browser. Desktop input methods end it themselves and would send the word again.
++        if cfg!(target_arch = "wasm32") && flushes_comment_drafts(id, &params) {
++            keys::commit_preedit(self);
++        }
+         let refused = if flushes_comment_drafts(id, &params) { panes::flush_comment_drafts(self).err() } else { None };
+         if id == "file.recover" && params.as_object().is_none_or(|p| p.is_empty()) {
+             self.ui.backstage = true;
