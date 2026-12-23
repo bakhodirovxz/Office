@@ -24,7 +24,7 @@ store_dir = "/tmp/store"
 ```
 
 ```sh
-docker run -d --name converter --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run -d --name converter --restart unless-stopped --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:size=2g,uid=10003 -v ./convert.toml:/etc/hoshiya/convert.toml:ro -v ./secrets:/run/secrets:ro \
   -p 8787:8787 hoshiya-converter:<version>
 ```

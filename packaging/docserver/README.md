@@ -19,7 +19,7 @@ Like ONLYOFFICE Document Server, the server runs on plain http when its public U
 ```sh
 mkdir -p secrets && openssl rand -hex 32 > secrets/server-secret && openssl rand -hex 32 > secrets/audit-key
 openssl rand -hex 24 > secrets/ds_jwt   # the shared secret; give the same value to your app
-docker run -d --name docserver --network appnet -p 80:8787   --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002,noexec,nosuid   -v docserver-data:/data -v ./secrets:/run/secrets:ro   -e JWT_ENABLED=true   -e JWT_SECRET_FILE=/run/secrets/ds_jwt   -e DOCSERVER_PUBLIC_URL=http://docs.example.lan   -e DOCSERVER_FETCH_ALLOW=http://app:3000   -e DOCSERVER_FRAME_ORIGINS=http://app.example.lan   -e DOCSERVER_INTERNAL_PORT=8780 -e DOCSERVER_INTERNAL_URL=http://docserver:8780 -e DOCSERVER_INTERNAL_ALLOW=app   <image>
+docker run -d --name docserver --restart unless-stopped --network appnet -p 80:8787   --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002,noexec,nosuid   -v docserver-data:/data -v ./secrets:/run/secrets:ro   -e JWT_ENABLED=true   -e JWT_SECRET_FILE=/run/secrets/ds_jwt   -e DOCSERVER_PUBLIC_URL=http://docs.example.lan   -e DOCSERVER_FETCH_ALLOW=http://app:3000   -e DOCSERVER_FRAME_ORIGINS=http://app.example.lan   -e DOCSERVER_INTERNAL_PORT=8780 -e DOCSERVER_INTERNAL_URL=http://docserver:8780 -e DOCSERVER_INTERNAL_ALLOW=app   <image>
 ```
 
 Use the same secret in your app. `JWT_SECRET_FILE` keeps it out of the container environment (`docker inspect`, `/proc`); `-e JWT_SECRET=...` also works, for tests only.
@@ -52,7 +52,7 @@ URL is then `https://`.
 
 ```sh
 mkdir -p secrets && openssl rand -hex 32 > secrets/server-secret && openssl rand -hex 32 > secrets/audit-key
-docker run -d --name docserver --network appnet -p 8443:8787 \
+docker run -d --name docserver --restart unless-stopped --network appnet -p 8443:8787 \
   -v docserver-data:/data -v ./certs:/certs:ro -v ./secrets:/run/secrets:ro \
   -e JWT_ENABLED=true \
   -e JWT_SECRET="$(openssl rand -hex 24)" \

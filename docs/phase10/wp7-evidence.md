@@ -144,8 +144,8 @@ Images built on `phase-10` 50d72ab8: `hoshiya-docserver:0.9.1` (733 MB, `sha256:
 | `SCHEME=nginx rehearse-generic.sh`, the README snippet in front (script and README newer than the image, server the same) | 9 passed; all 7 live-channel requests answered 101 |
 | `rehearse-dropin.sh` (Traefik by labels, then by file; dry run, install, rerun, browser, rollback) | 67 passed, 0 failed; the room uses the WebSocket |
 | `sha256sum -c SHA256SUMS` over both tarballs | OK |
-| `docker load` of the tarballs | run on an earlier 0.9.1 build only |
-| Conversions docx to pdf, xlsx to csv, pptx to pdf, pdf to txt | done on an earlier 0.9.1 build of the converter |
+| `docker load` of the tarballs | OK (section 11) |
+| Conversions docx to pdf, xlsx to csv, pptx to pdf, pdf to txt | 4 of 4 on this image (`packaging/converter/test.sh`, 2026-12-23) |
 | Format marker 0.7.0, 0.9.1, 0.7.0, 0.9.1 on one volume; then `2` | healthy each time; `2` refused (earlier 0.9.1 build) |
 
 The ninth generic test is new: two people in one docx, `docker stop` and `docker start` of the server, both back on the WebSocket
@@ -159,6 +159,34 @@ Defects these runs found, all fixed:
 - The README's nginx snippet sent `Host $host`, which drops the port: 421 on any port but 443, the editor did not open. It now sends
   `$http_host`, and also `X-Forwarded-For` and `client_max_body_size` (nginx's default is 1 MB).
 
+### 11. Rehearsal of the clean-server gate (2026-12-23)
+
+An empty Docker server (`docker:29-dind`, no images, no volumes) on this PC, given only the `release/` folder (two tarballs and
+`SHA256SUMS`). It is not the gate: same PC, no DNS, no browser, no application behind the server.
+
+First pass, the commands of `docs/ops/install.md` copied by hand. Two defects of the guide, both fixed:
+
+- **No `--restart`:** after a restart of the Docker server both containers stayed down (`Exited (255)`). All `docker run` commands of
+  the guide and of both image READMEs now have `--restart unless-stopped`.
+- **The converter check answered 421**: the guide asked `http://localhost:8787/healthz`, but the server answers only to the name in
+  `public_url`. The guide now uses that name and says why.
+
+Second pass, on a new empty server, with the command blocks taken from the corrected guide by a script (placeholders filled in; short
+waits added; `curl` was a wrapper over `wget`, because the image has no `curl`):
+
+| Step | Result |
+|---|---|
+| `sha256sum -c`, `docker load` of both tarballs | OK |
+| secrets, network, document server on plain http | healthy; `/healthz` `{"ok":true}`; the documented warnings only |
+| converter with its config | `/healthz` `{"ok":true}` |
+| restart of the Docker server (a host reboot) | both containers up and healthy without help |
+| backup, loss of the container, volume and secrets, restore (`upgrade-backup.md`) | secrets identical, healthy, a probe file in `/data` came back |
+
+The MSI 0.9.1 was unpacked without installing it (`msiexec /a`, 140 files, digest as in `SHA256SUMS`). Every program imports only Windows
+system libraries and the `vcruntime140` files beside it. The four editors opened a sample file each; `hoshiya-convert.exe` did docx,
+xlsx and pptx to pdf, pdf to docx, and docx transliteration (exit code 0 each; the outputs were not compared). This PC has developer
+tools installed, so it does not replace the clean Windows VM.
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
@@ -166,5 +194,6 @@ Defects these runs found, all fixed:
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).
-- The MSI sections (taken from the Phase 7 and Phase 10 documents); the 0.9.1 MSI was built but never installed.
+- The MSI sections (taken from the Phase 7 and Phase 10 documents); the 0.9.1 MSI was unpacked and its programs
+  started (section 11), never installed.
 - Linux enforcement of `DOCSERVER_ENGINE_MAX_MEM_MB` against real hostile files (the security review says the same).

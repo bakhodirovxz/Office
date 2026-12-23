@@ -30,7 +30,7 @@ docker network create appnet                 # the network your application is o
 ```
 
 ```sh
-docker run -d --name docserver --network appnet -p 80:8787 \
+docker run -d --name docserver --restart unless-stopped --network appnet -p 80:8787 \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002,noexec,nosuid \
   -v docserver-data:/data -v ./secrets:/run/secrets:ro \
   -e JWT_ENABLED=true -e JWT_SECRET_FILE=/run/secrets/ds_jwt \
@@ -41,9 +41,10 @@ docker run -d --name docserver --network appnet -p 80:8787 \
   <image>
 ```
 
-What each setting means: [packaging/docserver/README.md](../../packaging/docserver/README.md#settings). The three that stop the
+What each setting means: [packaging/docserver/README.md](../../packaging/docserver/README.md#settings). The settings that stop the
 container when missing are the secret, `DOCSERVER_PUBLIC_URL`, `DOCSERVER_FETCH_ALLOW`, `DOCSERVER_INTERNAL_URL` and
-`DOCSERVER_INTERNAL_ALLOW` (it prints a one-line message naming the missing one). Do not publish the internal port (8780) with `-p`.
+`DOCSERVER_INTERNAL_ALLOW` (it prints a one-line message naming the missing one). `--restart unless-stopped` starts the server
+again after a reboot of the host; without it the container stays down. Do not publish the internal port (8780) with `-p`.
 
 Check it:
 
@@ -112,11 +113,14 @@ public_url = "http://converter.example.lan:8787"
 work_dir = "/tmp/work"
 store_dir = "/tmp/store"
 TOML
-docker run -d --name converter --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run -d --name converter --restart unless-stopped --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:size=2g,uid=10003 -v ./conv/convert.toml:/etc/hoshiya/convert.toml:ro -v ./conv:/run/secrets:ro \
   -p 8787:8787 <converter-image>
-curl -s http://localhost:8787/healthz       # {"ok":true}: a stranger sees only this
+curl -s http://converter.example.lan:8787/healthz   # {"ok":true}: a stranger sees only this
 ```
+
+Ask by the name in `public_url`: a request through the published port under another name (`localhost`, an IP address) is answered
+421. Before the name is in DNS: `curl --resolve converter.example.lan:8787:127.0.0.1 -s http://converter.example.lan:8787/healthz`.
 
 (In this example the secret and the config share one folder; in production keep the secret in its own folder.) Without a config file
 the converter starts in local mode on `127.0.0.1` only, which a published port cannot reach: always give the container a config. Memory,
@@ -133,7 +137,7 @@ source too (`scripts/sidecar-sources.sh`). Steps: [packaging/images/README.md](.
 
 ```sh
 docker network create --internal tools                        # the helper has no route out
-docker run -d --name pdf2docx --network tools --read-only --cap-drop ALL --security-opt no-new-privileges \
+docker run -d --name pdf2docx --restart unless-stopped --network tools --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:size=512m --memory 2g --pids-limit 128 pdf2docx:local
 docker network connect tools converter                        # and give the converter -e CONVERT_PDF2DOCX_URL=http://pdf2docx:8080 -e CONVERT_PDF_FALLBACK=1
 ```
