@@ -874,6 +874,11 @@ impl WordApp {
         // close, New or Open counts it as a change (#1348). A draft the document refuses is not
         // part of it: saving and exporting go on without it (the refusal stays on the status
         // line), and replacing the document asks Save / Don't Save / Cancel about it.
+        // So is a word an input method is still composing: a tap on Save doesn't end the composition in
+        // a phone's browser. Desktop input methods end it themselves and would send the word again.
+        if cfg!(target_arch = "wasm32") && flushes_comment_drafts(id, &params) {
+            keys::commit_preedit(self);
+        }
         let refused = if flushes_comment_drafts(id, &params) { panes::flush_comment_drafts(self).err() } else { None };
         if id == "file.recover" && params.as_object().is_none_or(|p| p.is_empty()) {
             self.ui.backstage = true;
