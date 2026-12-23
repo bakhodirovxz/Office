@@ -82,7 +82,7 @@ pub fn title_bar(app: &mut SlideApp, ui: &mut Ui) {
         let title = app
             .session
             .active()
-            .map(|d| format!("{}{}", d.title(), if dirty { " — Edited" } else { "" }))
+            .map(|d| format!("{}{}", d.title(), if dirty { crate::i18n::t(" — Edited") } else { "" }))
             .unwrap_or_else(|| crate::office_overlay::app_name().into());
         // Right side.
         let mut right = ui.new_child(

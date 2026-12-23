@@ -850,6 +850,12 @@ const OWN_GRID_0146: [(&str, &str); 19] = [
     ("", "Print failed: the printing worker stopped."),
 ];
 
+/// Sheets status bar warnings that were English literals (patch gridcraft/0943) and now go through `tr`. (context, English)
+const OWN_GRID_0943: [(&str, &str); 2] = [
+    ("", "Circular References"),
+    ("", "Macros preserved (not executed)"),
+];
+
 /// Slides strings the literal scan cannot see (patch deckcraft/0146): the starter names (`engine/src/templates.rs`), the
 /// paper names (`pdf/src/lib.rs`) and a one-word label that ends in a colon (the scan reads that shape as an id).
 const OWN_DECK_0146: [&str; 11] = [
@@ -908,6 +914,12 @@ fn add_own(unis: &mut [Universe]) {
             let e = u.keys.entry((ctx.to_string(), en.to_string())).or_default();
             if e.where_.is_empty() {
                 e.where_ = "patches/gridcraft/0146".into();
+            }
+        }
+        for (ctx, en) in OWN_GRID_0943 {
+            let e = u.keys.entry((ctx.to_string(), en.to_string())).or_default();
+            if e.where_.is_empty() {
+                e.where_ = "patches/gridcraft/0943".into();
             }
         }
     }
