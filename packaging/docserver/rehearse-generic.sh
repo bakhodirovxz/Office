@@ -7,6 +7,7 @@
 # SCHEME=http runs the plain-http quick start instead (owner decision 2026-11-27): no certificate, and the browser reaches both sides by
 # non-localhost names (ds.hoshiya.test, app.hoshiya.test, mapped to 127.0.0.1 inside Chromium only), so neither page is a secure context.
 # SCHEME=nginx: https ends at an nginx (nginx:alpine, needed locally) whose `location` is the snippet of README.md "Co-editing", word for word.
+# UPGRADE_TO=<image>: the restart in the two-user test is an upgrade instead: IMAGE is removed and this image runs on the same data and settings.
 # Usage: rehearse-generic.sh [playwright args, e.g. --grep docx]   Env: IMAGE (default hoshiya-docserver:quickstart), SCHEME (https,
 # http or nginx), OFFICE_TARGET, KEEP=1, OPENSSL, SHOTS, CONFIG (the Playwright config, default playwright.generic.config.ts).
 set -euo pipefail
@@ -50,12 +51,12 @@ PUBLISH=(-p 127.0.0.1:$DSPORT:8787)
 
 docker network create $NET > /dev/null
 # THE QUICK START: the settings an integrator types, nothing else (the volume and the certificate mount are not settings)
-docker run -d --name $DS --network $NET --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002 "${PUBLISH[@]}" -v qs-data:/data -v "$D/certs:/certs:ro" -v "$D/secrets:/run/secrets:ro" \
+RUN=(run -d --name $DS --network $NET --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:size=256m,uid=10002 "${PUBLISH[@]}" -v qs-data:/data -v "$D/certs:/certs:ro" -v "$D/secrets:/run/secrets:ro" \
   -e JWT_ENABLED=true -e "JWT_SECRET=$SECRET" \
   -e DOCSERVER_PUBLIC_URL=$DS_PUB "${TLS_ENV[@]}" \
   -e DOCSERVER_FETCH_ALLOW=http://$APP:3000 -e DOCSERVER_FRAME_ORIGINS=$PAGE_HOST \
-  -e DOCSERVER_INTERNAL_PORT=8780 -e DOCSERVER_INTERNAL_URL=http://$DS:8780 -e DOCSERVER_INTERNAL_ALLOW=$APP \
-  "$IMAGE" > /dev/null
+  -e DOCSERVER_INTERNAL_PORT=8780 -e DOCSERVER_INTERNAL_URL=http://$DS:8780 -e DOCSERVER_INTERNAL_ALLOW=$APP)
+docker "${RUN[@]}" "$IMAGE" > /dev/null
 docker run -d --name $APP --network $NET -p 127.0.0.1:$APPPORT:3000 -v "$HERE/../../ci/web-smoke/generic-host:/host:ro" -v "$D/docs:/docs:ro" \
   -e PORT=3000 -e DS_URL=$DS_PUB -e SELF_URL=http://$APP:3000 -e "JWT_SECRET=$SECRET" node:22-alpine node /host/host.mjs > /dev/null
 for _ in $(seq 40); do st=$(docker inspect -f '{{.State.Health.Status}}' $DS); [ "$st" = healthy ] && break; sleep 2; done
@@ -79,6 +80,7 @@ echo "--- the internal listener is not published"; curl -s -m 3 -o /dev/null -w 
 cd "$REPO/ci/web-smoke"
 set +e
 [ "$SCHEME" = http ] && PIN=   # no certificate to pin; generic.spec.ts maps the two names in Chromium
+DS_UPGRADE=${UPGRADE_TO:+$(printf '%s\n' "${RUN[@]}" "$UPGRADE_TO")} \
 DS_CONTAINER=$DS PIN=$PIN DS_URL=$DS_PUB HOST_URL=http://localhost:$APPPORT PAGE_HOST_URL=$PAGE_HOST SHOTS=${SHOTS:-$REPO/docs/phase5/evidence/generic$SUFFIX} \
   npm exec -- playwright test --config "${CONFIG:-playwright.generic.config.ts}" "$@" 2>&1 | tee "$D/playwright.log"
 RC=${PIPESTATUS[0]}

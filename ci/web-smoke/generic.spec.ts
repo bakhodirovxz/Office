@@ -170,7 +170,8 @@ test('docx: two users edit one document, the server restarts, the final file hol
       const docker = (...x: string[]) => execFileSync('docker', x).toString().trim();
       docker('stop', ds);
       await expect.poll(a.net, { timeout: 30_000 }).toContain('offline');
-      docker('start', ds);
+      const upgrade = process.env.DS_UPGRADE; // `docker run` arguments, one per line: another image takes over the data (UPGRADE_TO)
+      if (upgrade) { docker('rm', ds); docker(...upgrade.split('\n')); } else docker('start', ds);
       await expect.poll(() => docker('inspect', '-f', '{{.State.Health.Status}}', ds), { timeout: 90_000 }).toBe('healthy');
       for (const m of [a, b]) await expect.poll(m.net, { timeout: 90_000 }).toContain('online');
       console.log(`after the restart: ${await a.net()}, ${await b.net()}`);
