@@ -62,6 +62,12 @@ const closeIt = async (page: Page) => {
   await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 30_000 }).toBe('closed');
 };
 
+// a co-editing room (docx) makes its last callback coedit_grace_s (10 s) after the last editor left: wait until nothing has come for 15 s
+const settled = async (ext: string) => {
+  if (ext !== 'docx') return;
+  for (let n = -1, now = (await state()).received.length; n !== now; now = (await state()).received.length) { n = now; await new Promise((r) => setTimeout(r, 15_000)); }
+};
+
 for (const f of FORMATS) {
   const ext = f.name.split('.').pop()!;
   test(`${ext}: open, edit, save, reopen, download`, async () => {
@@ -97,6 +103,7 @@ for (const f of FORMATS) {
       const again = await open(browser, f.name);
       await again.page.screenshot({ path: path.join(SHOTS, `${ext}-3-reopened.png`) });
       await closeIt(again.page); // nothing edited: no new version
+      await settled(ext);
       const s2 = await state();
       expect(s2.sha[f.name]).toBe(s1.sha[f.name]);
 
@@ -124,6 +131,7 @@ for (const f of FORMATS) {
       await page.waitForTimeout(2000);
       await page.screenshot({ path: path.join(SHOTS, `${ext}-4-viewonly.png`) });
       await closeIt(page);
+      await settled(ext);
       const s1 = await state();
       expect(s1.received.length).toBe(s0.received.length); // no callback at all for a view session
       expect(s1.sha[f.name]).toBe(s0.sha[f.name]);

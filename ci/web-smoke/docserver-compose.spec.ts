@@ -9,6 +9,11 @@ const PIN = process.env.PIN!;
 const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
 const state = async () => (await fetch(`${HOST}/__test/state`)).json() as Promise<{ received: { status: number }[]; rejected: string[]; objects: Record<string, string> }>;
 
+// in a co-editing room (Docs, the default) a close is answered before the room's final copy exists (status null, "deferred"); status 2
+// follows coedit_grace_s (10 s) after the last editor left (docs/phase9/server-protocol.md)
+const closedText = (ed: import('@playwright/test').Frame) => `closed status ${ed.url().includes('/docs-coedit/') ? null : 2}`;
+const statuses = async (from: number) => (await state()).received.slice(from).map((r) => r.status);
+
 test('open, edit, save, close, reopen, download', async () => {
   const browser = await chromium.launch({ args: [`--ignore-certificate-errors-spki-list=${PIN}`, '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl'] });
   try {
@@ -31,11 +36,12 @@ test('open, edit, save, close, reopen, download', async () => {
     await expect.poll(() => page.evaluate(() => (window as any).__dirty), { timeout: 15_000 }).toBe(true);
     await page.evaluate(() => (window as any).__editor.requestSave());
     await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 30_000 }).toBe('saved');
+    const closed1 = closedText(editor);
     await page.evaluate(() => (window as any).__editor.close());
     await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 30_000 }).toBe('closed');
-    expect(await page.locator('#detail').textContent()).toBe('closed status 2');
+    expect(await page.locator('#detail').textContent()).toBe(closed1);
+    await expect.poll(() => statuses(s0.received.length), { timeout: 60_000 }).toEqual([6, 2]);
     const s1 = await state();
-    expect(s1.received.slice(s0.received.length).map((r) => r.status)).toEqual([6, 2]);
     expect(s1.rejected).toEqual(s0.rejected);
     expect(s1.objects[key]).not.toBe(s0.objects[key]);
 
@@ -66,11 +72,12 @@ test('open, edit, save, close, reopen, download', async () => {
     await expect(w.locator('#hist-cmp > li').first()).toBeVisible();
     await expect(w.locator('#hist-cmp ins, #hist-cmp del').first()).toBeVisible();
     // close the reopened session too: one left open is closed by the server minutes later (idle close), inside a later run's flow
+    const closed2 = closedText(ed2);
     await again.page.evaluate(() => (window as any).__editor.close());
     await expect.poll(() => again.page.locator('body').getAttribute('data-state'), { timeout: 30_000 }).toBe('closed');
-    expect(await again.page.locator('#detail').textContent()).toBe('closed status 2');
+    expect(await again.page.locator('#detail').textContent()).toBe(closed2);
+    await expect.poll(() => statuses(s1.received.length), { timeout: 60_000 }).toEqual([6, 2]);
     const s2 = await state();
-    expect(s2.received.slice(s1.received.length).map((r) => r.status)).toEqual([6, 2]);
     expect(s2.rejected).toEqual(s0.rejected);
     expect(problems.concat(again.problems)).toEqual([]);
     console.log(`download ${bytes.length} bytes sha256 ${sha(bytes).slice(0, 12)} (was ${s0.objects[key].slice(0, 12)})`);
@@ -142,8 +149,9 @@ for (const [ext, id, route, edit] of [
       await page.waitForTimeout(2000);
       await page.evaluate(() => (window as any).__editor.close());
       await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 30_000 }).toBe('closed');
+      if (ext === 'docx') await page.waitForTimeout(15_000); // past the room's grace: nothing may come late either
       const s1 = await state();
-      expect(s1.received.slice(s0.received.length).filter((r) => r.status === 6)).toEqual([]); // no save callback
+      expect(s1.received.slice(s0.received.length)).toEqual([]); // no callback at all
       expect(s1.objects[key]).toBe(s0.objects[key]);
       console.log(`drop-in ${ext} view: object unchanged (${s1.objects[key].slice(0, 12)})`);
     } finally {
