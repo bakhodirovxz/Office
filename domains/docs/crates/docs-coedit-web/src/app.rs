@@ -231,6 +231,8 @@ impl Bridge {
             app.session.touch();
             app.session.clamp_selection();
         }
+        // just opened: `touch` above is this editor taking the room's base, not an edit (the host would hear "changed")
+        app.session.dirty = false;
         let base = app.session.doc.clone();
         // a plugin invocation locks the model's input with a temporary protection: it is not part of the shared document
         room::set_local_view(Some(docs_plugins::bridge::without_lock));
@@ -361,4 +363,31 @@ fn carets(app: &mut WordApp, l: &Link, names: &BTreeMap<u64, String>) -> Vec<Car
         });
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The room's base differs from the editor's own open result: it is installed, and the document is still unchanged for the host.
+    #[test]
+    fn a_room_installed_on_open_leaves_the_document_unchanged() {
+        let shown = wordcraft_engine::Session::new(Document::from_text("as opened"));
+        let mut app = WordApp::new(shown, Default::default());
+        let mut b = Bridge {
+            opening: Some(Opening {
+                before: 0,
+                base: Document::from_text("the room's base"),
+                seq: 0,
+                slot: 1,
+                edit: false,
+                level: Level::Edit,
+            }),
+            ..Default::default()
+        };
+        b.install(&mut app);
+        let text = app.session.doc.plain_text(wordcraft_doc::StoryRef::Body);
+        assert_eq!(text.trim_end(), "the room's base");
+        assert!(!app.session.dirty);
+    }
 }

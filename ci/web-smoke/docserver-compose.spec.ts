@@ -25,7 +25,7 @@ test('open, edit, save, close, reopen, download', async () => {
     const key = Object.keys(s0.objects).find((k) => k.startsWith('files/1/'))!;
 
     const { page, problems } = await open();
-    const editor = page.frames().find((f) => f.url().startsWith('https://127.0.0.1:18443/docs/'))!;
+    const editor = page.frames().find((f) => f.url().startsWith('https://127.0.0.1:18443/docs'))!;
     await editor.locator('canvas').first().click({ position: { x: 300, y: 200 } });
     await page.keyboard.type('x');
     await expect.poll(() => page.evaluate(() => (window as any).__dirty), { timeout: 15_000 }).toBe(true);
@@ -49,7 +49,7 @@ test('open, edit, save, close, reopen, download', async () => {
     expect(sha(bytes)).toBe(s1.objects[key]);
 
     // WP12: one more save in the reopened session, then History > Compare draws a real docs diff made by docs-diff in the image (not the 501)
-    const ed2 = again.page.frames().find((f) => f.url().startsWith('https://127.0.0.1:18443/docs/'))!;
+    const ed2 = again.page.frames().find((f) => f.url().startsWith('https://127.0.0.1:18443/docs'))!;
     await ed2.locator('canvas').first().click({ position: { x: 300, y: 200 } });
     await again.page.keyboard.type('y');
     await expect.poll(() => again.page.evaluate(() => (window as any).__dirty), { timeout: 15_000 }).toBe(true);
@@ -95,7 +95,7 @@ for (const [ext, id, route, edit] of [
       await page.goto(`${HOST}/host?kind=files&id=${id}&lang=en`);
       await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 90_000 }).toMatch(/ready|error/);
       expect(await page.locator('body').getAttribute('data-state'), await page.locator('#detail').textContent() ?? '').toBe('ready');
-      const editor = page.frames().find((f) => f.url().startsWith(`https://127.0.0.1:18443/${route}/`))!;
+      const editor = page.frames().find((f) => f.url().startsWith(`https://127.0.0.1:18443/${route}`))!;
       await editor.locator('canvas').first().click({ position: { x: 420, y: 420 } });
       await edit(page);
       await expect.poll(() => page.evaluate(() => (window as any).__dirty), { timeout: 15_000 }).toBe(true);
@@ -133,7 +133,7 @@ for (const [ext, id, route, edit] of [
       await page.goto(`${HOST}/host?kind=files&id=${id}&lang=en&mode=view`);
       await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 90_000 }).toMatch(/ready|error/);
       expect(await page.locator('body').getAttribute('data-state'), await page.locator('#detail').textContent() ?? '').toBe('ready');
-      const editor = page.frames().find((f) => f.url().startsWith(`https://127.0.0.1:18443/${route}/`))!;
+      const editor = page.frames().find((f) => f.url().startsWith(`https://127.0.0.1:18443/${route}`))!;
       await editor.locator('canvas').first().click({ position: { x: 420, y: 420 } });
       await edit(page);
       await page.waitForTimeout(3000);

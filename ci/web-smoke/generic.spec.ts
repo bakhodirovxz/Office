@@ -38,6 +38,7 @@ function zipParts(b: Buffer): Record<string, string> {
 const hasMark = (b: Buffer) => Object.values(zipParts(b)).some((t) => t.includes(MARK));
 const slides = (b: Buffer) => Object.keys(zipParts(b)).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).length;
 
+// route is a prefix: with co-editing on (the default) Docs loads from /docs-coedit/
 const FORMATS: { name: string; route: string; magic: string; edit: (page: Page, ed: Frame) => Promise<void>; changed: (before: Buffer, after: Buffer) => boolean }[] = [
   { name: 'sample.docx', route: 'docs', magic: 'PK', edit: async (page, ed) => { await ed.locator('canvas').first().click({ position: { x: 300, y: 200 } }); await page.keyboard.type(MARK, { delay: 60 }); }, changed: (_, a) => hasMark(a) },
   { name: 'sample.xlsx', route: 'sheets', magic: 'PK', edit: async (page, ed) => { await ed.locator('canvas').first().click({ position: { x: 420, y: 420 } }); await page.keyboard.type(MARK, { delay: 60 }); await page.keyboard.press('Enter'); }, changed: (_, a) => hasMark(a) },
@@ -71,7 +72,7 @@ for (const f of FORMATS) {
       const v0 = Buffer.from(await (await fetch(`${HOST}/download?doc=${f.name}`)).arrayBuffer());
       const { page, problems, clipboard } = await open(browser, f.name);
       await page.screenshot({ path: path.join(SHOTS, `${ext}-1-open.png`) });
-      const ed = page.frames().find((fr) => fr.url().startsWith(`${DS}/${f.route}/`))!;
+      const ed = page.frames().find((fr) => fr.url().startsWith(`${DS}/${f.route}`))!;
       expect(ed, 'the editor frame').toBeTruthy();
       // the plain-http run must really be outside a secure context (localhost would be one), the https run inside
       expect(await ed.evaluate(() => window.isSecureContext), 'isSecureContext of the editor').toBe(!PLAIN);
@@ -85,6 +86,8 @@ for (const f of FORMATS) {
       await page.evaluate(() => (window as any).__editor.requestSave());
       await expect.poll(() => page.locator('body').getAttribute('data-state'), { timeout: 30_000 }).toBe('saved');
       await closeIt(page);
+      // in a co-editing room the final copy (status 2) is made after the last editor has left
+      await expect.poll(async () => (await state()).received.length - s0.received.length, { timeout: 60_000 }).toBeGreaterThanOrEqual(3);
       const s1 = await state();
       expect(s1.received.slice(s0.received.length).map((r) => [r.doc, r.status])).toEqual([[f.name, 1], [f.name, 6], [f.name, 2]]); // 1: first change, 6: the save, 2: closed
       expect(s1.rejected).toEqual(s0.rejected);
@@ -112,7 +115,7 @@ for (const f of FORMATS) {
     try {
       const s0 = await state();
       const { page, problems } = await open(browser, f.name, 'view');
-      const ed = page.frames().find((fr) => fr.url().startsWith(`${DS}/${f.route}/`))!;
+      const ed = page.frames().find((fr) => fr.url().startsWith(`${DS}/${f.route}`))!;
       await f.edit(page, ed);
       await page.keyboard.press('Control+s');
       await page.waitForTimeout(3000);
