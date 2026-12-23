@@ -57,13 +57,13 @@ index 865059a..14de3b3 100644
      fn typing_with_smart_art_selected_types_into_an_item() {
          let ctx = egui::Context::default();
 diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
-index 631baf6..2ad255e 100644
+index 9f1eaa4..95c8681 100644
 --- a/crates/ui-egui/src/lib.rs
 +++ b/crates/ui-egui/src/lib.rs
-@@ -874,6 +874,11 @@ impl WordApp {
-         // close, New or Open counts it as a change (#1348). A draft the document refuses is not
-         // part of it: saving and exporting go on without it (the refusal stays on the status
-         // line), and replacing the document asks Save / Don't Save / Cancel about it.
+@@ -887,6 +887,11 @@ impl WordApp {
+             self.status(e.clone());
+             return Err(e);
+         }
 +        // So is a word an input method is still composing: a tap on Save doesn't end the composition in
 +        // a phone's browser. Desktop input methods end it themselves and would send the word again.
 +        if cfg!(target_arch = "wasm32") && flushes_comment_drafts(id, &params) {
