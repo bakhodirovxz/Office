@@ -187,10 +187,34 @@ system libraries and the `vcruntime140` files beside it. The four editors opened
 xlsx and pptx to pdf, pdf to docx, and docx transliteration (exit code 0 each; the outputs were not compared). This PC has developer
 tools installed, so it does not replace the clean Windows VM.
 
+### 12. Release candidate 0.9.2 (2026-12-24)
+
+Reason for a second candidate: the last English texts are translated, and Docs lost a word (see "The defect" below). Everything was rebuilt on
+`phase-10` 217a84d1: the four editors and the co-edit build, the MSI, both images (docserver `e6a6580efbe8`, converter `891c9dccb4cb`), the APK
+with the debug key. `ci.sh sizes brand` passed.
+
+| Rehearsal | Result |
+|---|---|
+| `rehearse-generic.sh`, https / http / behind nginx | 9 of 9 each |
+| `rehearse-dropin.sh` behind Traefik | 67 of 67 |
+| **Upgrade under two people in one docx** (`IMAGE=0.9.1 UPGRADE_TO=0.9.2`, new): 0.9.1 stopped and removed, 0.9.2 on the same volume | both editors reconnected by themselves, every word before and after once |
+
+**The defect** (found with the 0.9.1 APK on an emulator, Android 13, real Gboard): a word the keyboard still underlines was on the screen
+but not in the saved file when Save was tapped by finger. Docs only; Sheets and Slides keep the word. Reproduced in Chromium with a touch tap on 0.9.1:
+the first save lacked the word and the second had lost it for good. Fixed in wordcraft/0943; the same run on the fixed build has the word once in
+both saves.
+
+**The APK** (0.9.2, debug key, emulator `HRM_Dev_33`, Android 13, real Gboard; `scripts/mobile/android-app.mjs`): view, send, the system picker, and a
+read-only file saved as a copy. Each time both typed words are in the saved file, the second one still underlined when Save was tapped. The app's
+data was cleared before each scenario; without that, a recovery question left by an interrupted run covered the start page and nothing was typed.
+The first word came out in Cyrillic letters because the keyboard kept its Russian layout from the run before. On 0.9.1 the lost-file cases of
+`android-h1.mjs` were run on `HRM_Pixel_8`: `dirty`, `inplace`, `readonly` passed; `new` and `recover` failed once on a loaded emulator, then
+passed 2 of 2; they were not repeated on 0.9.2. No real phone.
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
-- An upgrade between two different image versions while people edit (the restart leg starts the same image again).
+- An upgrade under people editing, other than 0.9.1 to 0.9.2 with two people in one docx (section 12).
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).

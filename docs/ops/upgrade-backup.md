@@ -21,7 +21,7 @@ docker logs docserver                                                           
 
 With the drop-in installer: run it again with the same flags and the new `--image`; it recreates only our container and keeps the
 volume (`install.sh`'s rerun, [deploy.md](../phase5/deploy.md#install-in-place-of-an-existing-onlyoffice-container-the-drop-in-dropinmd)).
-The rerun was rehearsed on 0.9.1 (`rehearse-dropin.sh`), with the same image; a rerun with a newer image was **not run**.
+The rerun was rehearsed on 0.9.2 (`rehearse-dropin.sh`), with the same image; a rerun with a newer image was **not run**.
 
 Keep the same `DOCSERVER_SECRETS_DIR` (the same `./secrets`): the history chain and every open session token are keyed with
 `server-secret`, the audit chain with `audit-key`.
@@ -30,9 +30,9 @@ Keep the same `DOCSERVER_SECRETS_DIR` (the same `./secrets`): the history chain 
 
 - **A plain editing session** (one person, or a co-edited document) is stored on the volume. After the restart the same session token
   still works: in the run, a session opened before the upgrade read its document and saved a new version (version 3) on the new
-  container. The editor in a browser loses its connection while the container is down and reconnects by itself: with 0.9.1, two
+  container. The editor in a browser loses its connection while the container is down and reconnects by itself: with 0.9.2, two
   people in one docx went through `docker stop` and `docker start`, kept typing, and the saved file held every word once (https, http and
-  behind nginx). Plan the restart for a quiet time and expect a few seconds to a minute of "reconnecting".
+  behind nginx). The same held when 0.9.1 was stopped and removed and 0.9.2 took over the volume under the two open editors. Plan the restart for a quiet time and expect a few seconds to a minute of "reconnecting".
 - **A session that was already closed** cannot be used again, by design (the document read answers 404 `no such session`); that is not
   an upgrade effect.
 - **Open co-edit rooms** keep their edit log on disk (`/data/docserver/rooms/`). A restart or crash lost no edit in the Phase 9
@@ -68,7 +68,7 @@ server older than the marker ignores the file. Run with images: 0.7.0 (no marker
 0.7.0 (healthy), 0.9.1 again (healthy); with `2` in the file 0.9.1 refused to start with the message above.
 
 The installer's rollback is `packaging/docserver/install.sh rollback` (the old container returns with its name, aliases and
-restart policy; the data volume is kept). Rehearsed on 0.9.1 with a stand-in container (`rehearse-dropin.sh`).
+restart policy; the data volume is kept). Rehearsed on 0.9.2 with a stand-in container (`rehearse-dropin.sh`).
 
 ## Backup
 
