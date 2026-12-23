@@ -11,12 +11,12 @@
 # docs-server and docs-alias, JWT_SECRET in its env, a marker api.js), restart unless-stopped; dropin_api is the fake HR backend
 # as `api`, as surveyed (no exp, body token, allowlist by host name, rewrite to http://docs-server, i.e. port 80, FRONTEND_URL).
 # Needs the images from build.sh. Never touches a network or container without the dropin prefix.
-# Usage: rehearse-dropin.sh   Env: OFFICE_TARGET, SCENARIO, KEEP=1 (leave the last one up), OPENSSL.
+# Usage: rehearse-dropin.sh   Env: IMAGE (default hoshiya-docserver:rehearsal), OFFICE_TARGET, SCENARIO, KEEP=1 (leave the last one up), OPENSSL.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 HERE=$(cd "$(dirname "$0")" && pwd -W); REPO=$(cd "$HERE/../.." && pwd -W)
 T=${OFFICE_TARGET:-E:/office-target/p5}; D=$T/rehearse-dropin; SSL=${OPENSSL:-openssl}
-IMAGE=hoshiya-docserver:rehearsal STANDIN=onlyoffice/documentserver:rehearsal-standin
+IMAGE=${IMAGE:-hoshiya-docserver:rehearsal} STANDIN=onlyoffice/documentserver:rehearsal-standin
 TRAEFIK_IMAGE=traefik:v3.6@sha256:31267173a15b4944e797a76ffd9c419707c8d8b32fe5b610f80cd0cfa05f372d   # v3.1 cannot talk to Docker 29's API
 NETS="backend_net_dropin backend_net_dropin_file"
 PASS=0 FAILN=0
