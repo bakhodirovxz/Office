@@ -619,12 +619,11 @@ mod tests {
     fn a_plugin_publisher_key_must_be_hex() {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../brand/brand.toml");
         let text = fs::read_to_string(p).unwrap();
-        let with = |k: &str| {
-            text.replace(
-                "publisher_keys = []",
-                &format!("publisher_keys = [\"{k}\"]"),
-            )
-        };
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("publisher_keys"))
+            .unwrap();
+        let with = |k: &str| text.replace(line, &format!("publisher_keys = [\"{k}\"]"));
         assert!(Brand::parse(&with(&"ab".repeat(32))).is_ok());
         assert!(Brand::parse(&with(&"AB".repeat(32))).is_err());
         assert!(Brand::parse(&with("abc")).is_err());

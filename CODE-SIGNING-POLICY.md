@@ -38,14 +38,14 @@ All our code is licensed MIT OR Apache-2.0 (OSI-approved). There is no proprieta
 
 ## Other signatures
 
-These are not code signing certificates and are not issued by a signing service. They are keys that the project owner makes and keeps
-offline, on a machine that is not used to build, with two offline copies. The keys are never stored in the repository, on a build
-machine or in a CI secret, and the owner runs or attends the signing step.
+These are not code signing certificates and are not issued by a signing service. They are the project owner's keys. They are never stored in the
+repository or in a CI secret, and the owner approves each signing. The present keys were made on 2026-12-24 on the owner's own PC,
+which also builds the releases, in a folder outside the repository that only the owner's account may read.
 
 | What | Key | Where the public part is |
 |---|---|---|
 | Android app (`.apk`, release build) | an RSA 4096 key in a keystore made with `keytool`; there is no Android App Bundle because there is no store channel | the certificate of the APK (`apksigner verify --print-certs`); the application id is fixed and permanent once published |
-| First-party plugins (`plugin.wasm` packages) | an Ed25519 key | `brand/brand.toml` `[plugins] publisher_keys`, built into the products; until the key exists the list is empty and a server needs an administrator's key for our plugins (`docs/plugins.md` section 9.1) |
+| First-party plugins (`plugin.wasm` packages) | an Ed25519 key | `brand/brand.toml` `[plugins] publisher_keys`, built into the products (`docs/plugins.md` section 9.1) |
 
 A plugin signature proves who made a package, not that it is safe; every plugin also needs its SHA-256 pin (`docs/plugins.md`
 section 13). Every release file, signed or not, is listed in `SHA256SUMS`.

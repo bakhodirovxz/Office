@@ -113,6 +113,6 @@ fallback_mono = "fallback/NotoSansMono-Regular-uz.ttf"
 fallback_serif = "fallback/Tinos-Regular-uz.ttf"
 
 # Plugin publisher keys this product trusts (Phase 7 O4, docs/plugins.md 9.1): Ed25519 public keys, 64 lower-case hex digits each.
-# Empty until the owner makes the project key (kept offline, decided with the Phase 10 signing identities). Never a test key.
+# The project key, made 2026-12-24; its private half is never in the repository. Never a test key.
 [plugins]
-publisher_keys = []
+publisher_keys = ["e9b887632b52d1eb05ada55919c783fcb929cec1dea7be0ce45ef9e290beca56"]

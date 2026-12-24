@@ -352,8 +352,7 @@ tool). The browser's page host does not check signatures: it runs only what its 
 | valid, by a key nobody trusts | like unsigned | refused |
 | no `SIGNATURE` | installs and runs; the Plugins page warns (`plg.page.unsigned`); refused in the user folder when `policy.toml` says `user_unsigned = false` | refused |
 
-Trusted keys: `brand/brand.toml [plugins] publisher_keys` (built in: the project key, empty until the owner makes it, kept offline,
-decided with the Phase 10 signing identities; never a test key), `policy.toml [plugins] trusted_keys` (IT), `settings.toml
+Trusted keys: `brand/brand.toml [plugins] publisher_keys` (built in: the project key, made 2026-12-24; never a test key), `policy.toml [plugins] trusted_keys` (IT), `settings.toml
 [plugins] trusted_keys` (the user's own; ignored while the policy says `user_unsigned = false`), `<product>-serve`'s
 `[plugins] trusted_keys`, the docserver's `[docserver.plugins] trusted_keys`. IT's machine folder may hold unsigned packages (only an
 administrator can write there), as it may hold packages without a record.

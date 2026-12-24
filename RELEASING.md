@@ -73,10 +73,10 @@ Decisions P10-O3, P10-O4 and P10-O5 (owner, 2026-12-21; `docs/phase10/PLAN.md` 6
 - **Public MSI: unsigned, with `SHA256SUMS`.** Say so in every release's notes. Re-apply to the SignPath Foundation with the 1.0.0
   release. An organisation that deploys the MSI internally signs it with its own certificate (`docs/phase4/signing.md`); that is its
   signature, not the project's.
-- **APK: signed with the owner's release key**, made offline and never stored on the build machine or in the repository; the owner
-  runs or attends the signing step (`packaging/android/build.sh --release`). No AAB. The APK goes to IT staff by sideload or MDM.
-- **First-party plugins: signed with the owner's offline Ed25519 key**, whose public half goes into `brand.toml [plugins]
-  publisher_keys` before the build. Until it is made the field is empty and a server needs an administrator's key for our plugins.
+- **APK: signed with the owner's release key**, never stored in the repository; the owner approves the signing step (`packaging/android/build.sh --release`). No AAB. The APK goes to IT staff by sideload or MDM.
+- **First-party plugins: signed with the owner's Ed25519 key**, whose public half is in `brand.toml [plugins] publisher_keys`.
+- Both keys were made on 2026-12-24 on the owner's PC, which is also the build machine, at the owner's request (no removable drive at
+  hand). This replaces "made offline" of P10-O4 and P10-O5; the keys can still be replaced freely until the first public release.
 - Everything a release carries is covered by `SHA256SUMS`, signed or not. The licence files in the MSI, the images and the APK come
   from one generator (`scripts/gen-notices.sh`, checked by `scripts/ci.sh notices`).
 
