@@ -1,6 +1,6 @@
 # Windows verification (Phase 4 WP14/WP15)
 
-Status 2026-10-24: **MSI built and statically checked; the install test has NOT run yet** (needs one UAC click, see "Blocked"). Nothing below is claimed as passed unless it says so.
+Status 2026-10-24: **MSI built and statically checked; the install test had not run then.** It passed on 2026-12-24 with 0.9.2 on a clean Windows 10 VM ("Result rows"). Nothing below is claimed as passed unless it says so.
 
 ## The MSI
 - `scripts/build-msi.ps1` -> `E:\office-target\p1\wp14\msi\hoshiya-0.1.0-x64.msi`, 175.8 MB (stage 525 MB), SHA-256 `7D31CC54F9CF001C282DF8A39BBE1E261B855F9C48845D14B6191D396FE0C7A2`. Per-machine, x64, unsigned (Q4).
@@ -37,6 +37,6 @@ Prints `INSTALL`, `REGISTRY`, `OPENWITH docx|xlsx|pptx|pdf`, `OPEN spaces+cyrill
 | Check | Win10 22H2 (this PC) | Windows 11 | Domain PC |
 |---|---|---|---|
 | MSI builds, WiX 5.0.2 | done, 175.8 MB | n/a | n/a |
-| INSTALL, REGISTRY, OPENWITH, OPEN, SINGLE, ALWAYS, UNINSTALL diff | not run: UAC click owed | not run: owner hardware | not run: owner hardware |
+| INSTALL, REGISTRY, OPENWITH, OPEN, SINGLE, ALWAYS, UNINSTALL diff | passed 2026-12-24 with 0.9.2 on a clean VM, not this PC (ALWAYS by hand, pdf only; `docs/phase10/wp7-evidence.md` section 13) | not run: owner hardware | not run: owner hardware |
 | GPO XML applied | not run | not run | not run: owner hardware |
 | Windows Sandbox | not available (feature disabled) | | |

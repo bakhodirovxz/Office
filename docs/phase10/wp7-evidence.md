@@ -213,6 +213,37 @@ passed 2 of 2; they were not repeated on 0.9.2. No real phone.
 
 The MSI 0.9.2 was unpacked, not installed: 140 files, digest OK, `hoshiya-convert.exe` turned docx, xlsx and pptx into pdf and pdf into docx (exit code 0).
 
+### 13. Clean machines: Ubuntu server and Windows 10 (2026-12-24)
+
+Two new virtual machines on this PC (QEMU, files in `E:/office-vm`, not in the repo), with the release files of 0.9.2.
+
+**Server:** Ubuntu 24.04 cloud image, Docker 29.10.2 from Docker's own packages, nothing else installed. The commands of `docs/ops/install.md`:
+
+| Step | Result |
+|---|---|
+| document server on plain http and a second one on https (own certificate), converter | all healthy |
+| `generic.spec.ts` in a browser on the host, http and https | 9 of 9 each; on http 0.9.1 was replaced by 0.9.2 under two people in one docx |
+| converter API | without a token 401; docx, xlsx, pptx to pdf, pdf to docx, docx to odt, xlsx to csv done |
+| power-off and start of the VM | the three containers came back by themselves. A normal `reboot` hung in this QEMU after the guest's shutdown, so the VM was switched off and on |
+| backup, loss of container, volume and secrets, restore | the 79 files of `/data` identical; docx and xlsx open, edit, save, reopen passed on the restored server |
+
+Defect of the guide, fixed: the quick start did not say that its commands need root (`chown`, `docker`).
+
+**Windows 10 Enterprise 22H2** (evaluation, 19045; ISO checksum as published by Microsoft), a clean user in the Administrators group, no Office:
+
+| Check | Result |
+|---|---|
+| `scripts/msi-test.ps1` on the 0.9.2 MSI | 0 failed checks: install, 27 extension registrations, "Open with" for four types, files with Cyrillic names, single instance; uninstall left 0 of 457 registry lines and no file |
+| "Always" (the script could not drive the dialog, done by keyboard) | pdf only: Hoshiya PDF chosen over Edge, the next open went to Hoshiya PDF |
+| published 0.7.0, then 0.9.2 over it | exit 0, one product listed, associations kept, 0 of 7 settings files changed, 11 of 11 user values kept after the upgrade and after use |
+| 0.7.0 over 0.9.2 | refused (1603), 0.9.2 stays |
+| uninstall 0.9.2, install 0.7.0 on the data 0.9.2 had written | the four editors open their files, 11 of 11 values kept |
+
+In one of the two upgrade runs the Sheets window was read as "Hoshiya Sheets" without the file name; in the other it was `tabel.xlsx`. The script takes
+the first title it sees, so this is probably the title before the file is loaded; it was not looked into.
+
+These are ordinary installs. The ten hostile-folder cases of `docs/phase7/c1-c2-fix.md` were **not** run (`security-review.md` section 3a).
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
@@ -220,6 +251,5 @@ The MSI 0.9.2 was unpacked, not installed: 140 files, digest OK, `hoshiya-conver
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).
-- The MSI sections (taken from the Phase 7 and Phase 10 documents); the 0.9.1 MSI was unpacked and its programs
-  started (section 11), never installed.
+- The MSI on Windows 11 and on a domain PC; the ten hostile-folder cases of the machine folder (section 13).
 - Linux enforcement of `DOCSERVER_ENGINE_MAX_MEM_MB` against real hostile files (the security review says the same).

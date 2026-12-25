@@ -20,7 +20,10 @@ Check what is inside: `docker run --rm --entrypoint ls <image> /app/licenses`.
 ## Quick start: plain http (as ONLYOFFICE)
 
 The server runs on plain http when its public URL is `http://` and no certificate is given. Make three secrets once and keep them
-(they are what [backup](upgrade-backup.md) saves):
+(they are what [backup](upgrade-backup.md) saves). Run the commands of this page as root (`sudo -i`): `chown` needs it, and so does
+`docker` unless your user is in the `docker` group.
+
+The commands:
 
 ```sh
 mkdir -p secrets && openssl rand -hex 32 > secrets/server-secret && openssl rand -hex 32 > secrets/audit-key

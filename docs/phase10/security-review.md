@@ -144,8 +144,8 @@ one in the fix notes. Where a fix note gives no test name the cell says "not nam
 ## 3. Residual risks, stated plainly
 
 a. **C1/C2 are not proven on Windows as SYSTEM.** The fix is a SYSTEM custom action; it was tested only unelevated on this PC (a
-   standard user, with "admin" being the test user), and the MSI was built but never installed. Not yet run: install, upgrade
-   and repair as SYSTEM on a clean Windows VM, the ten cases of `docs/phase7/c1-c2-fix.md` (junction, mount point to `\RPC Control`,
+   standard user, with "admin" being the test user), and ordinary install, upgrade and uninstall of the MSI passed on a clean
+   Windows 10 VM on 2026-12-24 (`wp7-evidence.md` section 13). Not yet run: repair, the ten cases of `docs/phase7/c1-c2-fix.md` (junction, mount point to `\RPC Control`,
    re-create race, deny-SYSTEM, open handle, robocopy tree, bad package, bad `policy.toml`, `/qn` log, Plugins-page row), and
    whether Windows writes the install error to the Application event log. A WDAC policy needs the DLL signed like the exes. Until then
    the High is "fixed, unverified".
