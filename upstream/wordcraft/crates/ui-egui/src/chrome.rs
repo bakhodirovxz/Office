@@ -507,7 +507,11 @@ pub fn status_bar(app: &mut WordApp, ui: &mut Ui) {
                 // The right-hand group's width as drawn last frame.
                 let right_w = ui.ctx().data(|d| d.get_temp::<f32>(right_id)).unwrap_or(if narrow { 200.0 } else { 330.0 });
                 // A fresh status message has priority: the items on the left leave room for it (it is cut with an ellipsis when even that is short).
-                let msg = app.status_msg.as_ref().filter(|(_, at)| crate::now_ms() - at < 6000.0).map(|(m, _)| m.clone());
+                let msg = app.status_msg.as_ref().filter(|(_, at)| crate::now_ms() - at < 6000.0).map(|(m, at)| {
+                    // office overlay: it goes away by itself; a caret that has stopped blinking brings no frame for it.
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis((at + 6001.0 - crate::now_ms()).max(1.0) as u64));
+                    m.clone()
+                });
                 let msg_w = msg.as_deref().map_or(0.0, |m| text_width(ui.painter(), m, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) + 14.0);
                 let fits = |ui: &Ui, s: &str| {
                     ui.available_width() - msg_w - text_width(ui.painter(), s, &TypeRung::Caption.regular(), TypeRung::Caption.tracking(), t.text_dim) - 14.0 >= right_w

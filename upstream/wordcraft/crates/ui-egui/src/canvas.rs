@@ -1543,7 +1543,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 let x = (pr.min.x + (ex + slot.x) * s).round() + 0.5;
                 let y0 = pr.min.y + (base - slot.y - slot.a) * s;
                 let y1 = pr.min.y + (base - slot.y + slot.d) * s;
-                let since = crate::now_ms() - app.canvas.caret_visible_since;
+                let since = crate::caret_glide::blink_ms(crate::now_ms() - app.canvas.caret_visible_since);
                 // The caret glides and fades like Word's (`caret_glide`).
                 let on = ((since / 530.0) as u64).is_multiple_of(2);
                 let look = crate::caret_glide::look(app, ui, content_origin, &geo, [pos2(x, y0), pos2(x, y1)], focused, since, on);
@@ -1552,7 +1552,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                     painter.line_segment(look.bar, Stroke::new(1.5, caret_color.gamma_multiply(look.opacity)));
                 }
                 if focused {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(530 - (since as u64 % 530)));
+                    if let Some(wait) = crate::caret_glide::next_blink(since) {
+                        ui.ctx().request_repaint_after(wait);
+                    }
                     let cr = Rect::from_min_max(pos2(x, y0), pos2(x + 1.0, y1));
                     ui.ctx().output_mut(|o| {
                         o.ime = Some(egui::output::IMEOutput {
@@ -1573,7 +1575,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             let x = pr.min.x + c.x * scale;
             let y0 = pr.min.y + c.top * scale;
             let y1 = y0 + c.height * scale;
-            let since = crate::now_ms() - app.canvas.caret_visible_since;
+            let since = crate::caret_glide::blink_ms(crate::now_ms() - app.canvas.caret_visible_since);
             let on = ((since / 530.0) as u64).is_multiple_of(2);
             // The caret contrasts with what lies under it, like Word's inverted caret (#299):
             // worked out only when something is drawn in it.
@@ -1591,7 +1593,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 painter.line_segment(look.bar, Stroke::new(1.5, caret_color(app).gamma_multiply(look.opacity)));
             }
             if focused {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(530 - (since as u64 % 530)));
+                if let Some(wait) = crate::caret_glide::next_blink(since) {
+                    ui.ctx().request_repaint_after(wait);
+                }
             }
             // IME candidate window placement.
             let cr = Rect::from_min_max(pos2(x, y0), pos2(x + 1.0, y1));

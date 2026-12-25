@@ -39,6 +39,10 @@ use crate::canvas::Geometry;
 pub const GLIDE_SECS: f64 = 0.10;
 /// The caret is on for this long, then off for this long (seconds).
 pub const BLINK_SECS: f64 = 0.53;
+/// office overlay: the caret stops blinking, lit, when it turns on for the sixth time without having moved (5.3 s), as in
+/// Windows' own text fields (`GetCaretTimeout`, 5 s). Without a graphics card every blink redraws the window on the
+/// processor, and an idle document kept a whole core busy.
+const BLINK_STOP_MS: f64 = 5300.0;
 /// The longest glide `WORDCRAFT_CARET_GLIDE_MS` can ask for.
 const MAX_GLIDE_SECS: f64 = 10.0;
 /// Moves shorter than this (screen points) aren't worth a glide.
@@ -285,6 +289,16 @@ pub fn blink(since: f64, fade: f64) -> f32 {
     let (into, turning_on) = if phase < BLINK_SECS { (phase, true) } else { (phase - BLINK_SECS, false) };
     let done = if fade > 0.0 { (into / fade).clamp(0.0, 1.0) as f32 } else { 1.0 };
     if turning_on { done } else { 1.0 - done }
+}
+
+/// The blink's clock: `since` milliseconds, held inside the last lit phase once the caret has stopped blinking.
+pub fn blink_ms(since: f64) -> f64 {
+    since.min(BLINK_STOP_MS + 529.0)
+}
+
+/// How long until the caret next turns on or off, `None` once it has stopped blinking.
+pub fn next_blink(since: f64) -> Option<std::time::Duration> {
+    (since < BLINK_STOP_MS).then(|| std::time::Duration::from_millis(530 - (since as u64 % 530)))
 }
 
 /// The blink is part-way through a fade: keep repainting.

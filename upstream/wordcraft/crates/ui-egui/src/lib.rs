@@ -4009,6 +4009,45 @@ mod tests {
         assert!(first > 0.0 && first < notch, "a notch eases in again: {first}");
     }
 
+    /// office overlay: the caret blinks for a few seconds after it was last moved, then stays lit and an idle document asks for no more
+    /// frames (without a graphics card each one is drawn on the processor). A status message still goes away by itself.
+    #[test]
+    fn an_idle_document_stops_asking_for_frames() {
+        for animated in [true, false] {
+            let ctx = egui::Context::default();
+            let mut a = app_with_system_animations(&std::rc::Rc::new(std::cell::Cell::new(Some(animated))));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+            let mut t = 0.0;
+            let mut again = |a: &mut WordApp| {
+                t += 1.0 / 60.0;
+                let input = egui::RawInput { time: Some(t), screen_rect: Some(screen), ..Default::default() };
+                let out = ctx.run_ui(input, |ui| {
+                    a.logic(ui.ctx());
+                    a.ui(ui);
+                });
+                let again = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap();
+                out.drop_without_applying_deltas();
+                again
+            };
+            a.canvas.want_focus = true;
+            for _ in 0..30 {
+                again(&mut a);
+            }
+            assert!(a.canvas.focused);
+            a.status_msg = None;
+            a.canvas.caret_visible_since = now_ms() - 200.0;
+            assert!(again(&mut a) <= std::time::Duration::from_millis(530), "it blinks at first");
+            a.canvas.caret_visible_since = now_ms() - 60_000.0;
+            again(&mut a);
+            assert!(again(&mut a) > std::time::Duration::from_secs(60), "an idle document rests (animations {animated})");
+            if animated {
+                assert_eq!(caret_glide::state(&ctx).opacity(), 1.0, "with the caret lit");
+            }
+            a.status("Saved");
+            assert!(again(&mut a) <= std::time::Duration::from_millis(6001), "a frame is due to take the message away");
+        }
+    }
+
     /// With animation effects off a zoom step is finished in its own frame: Ctrl+wheel zooms the
     /// notch's whole step at once, the page is already placed and drawn as it will stay, and the
     /// status bar's zoom readout follows in the very next frame. Turns that arrive in small pieces
