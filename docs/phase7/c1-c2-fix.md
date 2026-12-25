@@ -44,7 +44,8 @@ any `S-1-5-80-*` service accepted as a writer, unbounded walk, no test of a bad 
   `+crt-static` (msiexec loads it from `C:\Windows\Installer`, where no `vcruntime140.dll` is next to it). `scripts/build-msi.ps1`
   checks it imports no C runtime and exports `MachineFolder`, and signs it with the exes when signing.
 - **Not rolled back:** a folder moved aside and the folders created stay if a later action fails (harmless: admin-only, or renamed
-  out of the way). The `CreateFolder` components stay, so uninstall still removes the folders when empty.
+  out of the way). Uninstall leaves the two empty, admin-only folders (seen on a clean Windows 10, 2026-12-25): the
+  action makes them before `CreateFolders`, so Windows Installer does not count them as its own. Harmless, not changed.
 
 ## Runtime (`crates/suite-core`)
 

@@ -233,7 +233,8 @@ Defect of the guide, fixed: the quick start did not say that its commands need r
 
 | Check | Result |
 |---|---|
-| `scripts/msi-test.ps1` on the 0.9.2 MSI | 0 failed checks: install, 27 extension registrations, "Open with" for four types, files with Cyrillic names, single instance; uninstall left 0 of 457 registry lines and no file |
+| `scripts/msi-test.ps1` on the 0.9.2 MSI | 0 failed checks: install, 27 extension registrations, "Open with" for four types, files with Cyrillic names, single instance; uninstall left 0 of 457 registry lines and no program or Start menu folder |
+| fresh install and repair (`/fa`, one program deleted before it), 2026-12-25 | exit 0, the program is back; `ProgramData\Hoshiya` and `plugins` each time: owner Administrators, SYSTEM and Administrators full, Users read, nothing inherited. Uninstall leaves these two empty folders (`docs/phase7/c1-c2-fix.md`) |
 | "Always" (the script could not drive the dialog, done by keyboard) | pdf only: Hoshiya PDF chosen over Edge, the next open went to Hoshiya PDF |
 | published 0.7.0, then 0.9.2 over it | exit 0, one product listed, associations kept, 0 of 7 settings files changed, 11 of 11 user values kept after the upgrade and after use |
 | 0.7.0 over 0.9.2 | refused (1603), 0.9.2 stays |
@@ -242,7 +243,7 @@ Defect of the guide, fixed: the quick start did not say that its commands need r
 In one of the two upgrade runs the Sheets window was read as "Hoshiya Sheets" without the file name; in the other it was `tabel.xlsx`. The script takes
 the first title it sees, so this is probably the title before the file is loaded; it was not looked into.
 
-These are ordinary installs. The ten hostile-folder cases of `docs/phase7/c1-c2-fix.md` were **not** run (`security-review.md` section 3a).
+These are ordinary installs on a machine without hostile folders. The ten hostile-folder cases of `docs/phase7/c1-c2-fix.md` were **not** run (`security-review.md` section 3a).
 
 ## Not verified
 
