@@ -69,10 +69,27 @@ Clean uninstall (PLAN 11.4: Windows leaves `HKCU\Software\Microsoft\CTF\TIP\{cls
 
     bash integrations/windows-keyboard/installer/build.sh     # -> E:/office-target/kbd-msi/<brand id>-keyboard-<version>-x64.msi
 
-Per machine only, one x64 package with both DLLs under `Program Files\<brand>\Keyboard\{x64,x86}`. Name, vendor and
+Per machine only. The x64 package installs `Program Files\<brand>\Keyboard\{x64,x86}`. The ARM64 package
+(`KBD_ARM64=1`, `-arm64.msi`) installs `{arm64,x86}`; `arm64\kbd.dll` is an ARM64X forwarder (`installer/arm64x.ps1`) that hands an
+ARM64 process `kbd_arm64.dll` and an emulated x64 process `kbd_x64.dll`, because both read the same registry view. The x64 package
+refuses on an ARM PC and names the other one: it would install, but ARM64 apps could not load its DLL. Name, vendor and
 version come from `brand/brand.toml` (the DLL's version resource too). Registration is the table above, run by custom
 actions (`installer/keyboard.wxs`, sequence and conditions in its header); there is no SelfReg. WiX 5.0.2 as for the Office
 add-in (`E:/office-tools/wix-5.0.2`, or `WIX`). The UpgradeCode is frozen in `installer/build.sh`. Unsigned (PLAN 9).
+
+### "A program run as part of the setup did not finish as expected" (error 1722)
+
+`regsvr32` returned an error for one of the two DLLs, and the install was rolled back. Reported on Windows tablets
+(2026-12-26); **the cause is not known yet**. Not the ARM processor: 0.4.0 installs on Windows 11 ARM64. Windows 11 Smart App
+Control and an application control policy, which can block unsigned DLLs, are possible and unproven (a test VM with Smart
+App Control on did not block an unsigned control program either, so that test shows nothing). To find out, on the PC that fails, in an
+administrator Command Prompt:
+
+    msiexec /i hoshiya-keyboard-0.4.1-x64.msi /l*v "%TEMP%\kbd.log"
+
+In the log, the line with `Error 1722` names the action (`Reg_x64` or `Reg_x86`) and the line `CustomAction Reg_... returned actual
+error code N` gives the `regsvr32` code: 3 = Windows did not load the DLL (blocked or damaged), 5 = the DLL loaded and its
+registration failed. Blocks are listed in Event Viewer under Microsoft-Windows-CodeIntegrity/Operational and AppLocker.
 
 ## Settings (HKCU only; no settings UI yet)
 
@@ -96,6 +113,12 @@ both architectures first (above), then:
     bash integrations/windows-keyboard/machine-test/run.sh
 
 The result is in `E:/office-target/kbd-tip/run-last.log`, the TIP's own log in `E:/office-target/kbd-tip/m/tip.log`.
+
+## ARM64 test (CI)
+
+`machine-test/arm64.ps1` runs on GitHub's `windows-11-arm` at every push to `keyboard-release`: install, which DLL each of an ARM64,
+x64 and x86 process loads, the Windows keyboard list, uninstall with nothing left. Typing is not covered: the harness could
+not take the foreground on the runner. No physical ARM64 device has been tested, nor Windows 10 on ARM64.
 
 ## Clean room
 

@@ -241,6 +241,8 @@ dependencies, so it is unit-testable on any OS. Its data and tests come from `cr
 - **The plan.**
   - Cross-build in CI (GitHub `windows-11-arm` or a cross toolchain).
   - Real-device testing waits for ARM64 hardware. **Blocked here; said plainly.**
+- **Done 2026-12-26 (0.4.1):** an ARM64 package built and tested in CI on `windows-11-arm`: install, loading in ARM64, x64 and x86
+  processes, uninstall. Not tested: typing on ARM64, a physical device, Windows 10 on ARM64.
 - **x86 is proven.** The spike DLL builds for `i686-pc-windows-msvc` (143,872 B) as well as x64 (160,768 B).
 
 ## 11. Testing strategy
@@ -496,7 +498,7 @@ Seventh run (2026-11-23 02:33; harness without `AttachThreadInput` while the TIP
 | Composition looks different per app (underline, IME window) | visual noise | `TF_LS_NONE` display attribute; screenshots per app in WP6 |
 | Foreign `ch` words converted | annoyance | Backspace undo; optional user exception list (O3) |
 | Unsigned DLL blocked by Smart App Control, Chromium or AV | does not load | SignPath before any wide rollout (section 9) |
-| ARM64 untested | unknown | CI build; device test when hardware exists |
+| ARM64: typing and real devices untested | unknown | CI installs and loads it (0.4.1); device test when hardware exists |
 | Windows 11 changes to TSF/CUAS | regressions | test matrix includes Windows 11 23H2/24H2 |
 | Lock screen | the 2026 letters are not available for passwords there (rarely needed) | out of v1 (O5) |
 

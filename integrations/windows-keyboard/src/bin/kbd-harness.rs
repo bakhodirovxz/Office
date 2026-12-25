@@ -4,6 +4,7 @@
 //!   kbd-harness wait-unlock <min>        wait until the desktop is unlocked (no keys are sent while it is locked)
 //!   kbd-harness enum                     what TSF sees for uz-Latn (0x0443)
 //!   kbd-harness call <dll> <export>      LoadLibrary + call an MSI-style export (KbdInstallForUser, ...) with handle 0
+//!   kbd-harness com-load                 create the registered TIP through COM in this process, print the DLL that serves it
 //!   kbd-harness debug on|off             set or remove the HKCU `Debug` flag (the TIP then logs per-key times)
 //!   kbd-harness log-path                 print the TIP's debug log path
 //!   kbd-harness settings-key             print the HKCU settings key (below HKCU)
@@ -85,6 +86,25 @@ fn main() -> Result<()> {
             println!("{} -> {rc}", a(2));
             std::process::exit(rc as i32);
         }
+        "com-load" => unsafe {
+            let tip: ITfTextInputProcessor =
+                CoCreateInstance(&CLSID_TIP, None, CLSCTX_INPROC_SERVER)?;
+            let vtable = *(tip.as_raw() as *const *const u16); // lies in the DLL that made the object
+            let mut m = HMODULE::default();
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                PCWSTR(vtable),
+                &mut m,
+            )?;
+            let mut buf = [0u16; 1024];
+            let n = GetModuleFileNameW(Some(m), &mut buf) as usize;
+            println!(
+                "{} process: {}",
+                std::env::consts::ARCH,
+                String::from_utf16_lossy(&buf[..n])
+            );
+        },
         "debug" => debug_flag(a(1) == "on")?,
         "log-path" => println!("{}", kbd::log_path().display()),
         "settings-key" => println!("{}", kbd::settings_key()),

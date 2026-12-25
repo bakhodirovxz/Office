@@ -45,6 +45,17 @@ fn tip_key() -> String {
     format!(r"SOFTWARE\Microsoft\CTF\TIP\{}", braced(&CLSID_TIP))
 }
 
+/// The file to name as the COM server. On ARM64 an ARM64 and an x64 process read the same 64-bit registry view, so both
+/// must find one file: the ARM64X forwarder `kbd.dll` beside `kbd_arm64.dll` and `kbd_x64.dll` (installer/arm64x.ps1).
+fn server_path(dll: &str) -> String {
+    match dll.rsplit_once('\\') {
+        Some((dir, file)) if file.eq_ignore_ascii_case("kbd_arm64.dll") => {
+            format!(r"{dir}\kbd.dll")
+        }
+        _ => dll.to_string(),
+    }
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -242,7 +253,7 @@ fn register() -> Result<()> {
         HKEY_LOCAL_MACHINE,
         &format!(r"{key}\InprocServer32"),
         None,
-        &dll,
+        &server_path(&dll),
     )?;
     set_sz(
         HKEY_LOCAL_MACHINE,
@@ -421,6 +432,15 @@ pub extern "system" fn KbdActiveSetup(_hwnd: HWND, _inst: HINSTANCE, _cmd: PCSTR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arm64_registers_the_forwarder() {
+        assert_eq!(
+            server_path(r"C:\P F\arm64\kbd_arm64.dll"),
+            r"C:\P F\arm64\kbd.dll"
+        );
+        assert_eq!(server_path(r"C:\P F\x64\kbd.dll"), r"C:\P F\x64\kbd.dll");
+    }
 
     /// prune() on a scratch tree under HKCU (removed again): our entries and the keys they leave empty go, another
     /// keyboard's entry stays.

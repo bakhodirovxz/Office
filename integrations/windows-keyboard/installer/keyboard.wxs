@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Keyboard MSI (docs/keyboard/PLAN.md sections 8, 9). Built by installer/build.sh, which passes every $(var.*) below
-     (name, vendor and version come from brand/brand.toml). WiX 5.0.2, `-arch x64`. PER MACHINE ONLY: Program Files + HKLM.
+     (name, vendor and version come from brand/brand.toml). WiX 5.0.2, `-arch x64` or `-arch arm64`. PER MACHINE ONLY: Program Files + HKLM.
+     ARM64 package (Native=arm64): the 64-bit folder is arm64\ with kbd_arm64.dll, kbd_x64.dll and kbd.dll, an ARM64X forwarder that
+     hands an ARM64 process the first and an emulated x64 process the second (installer/arm64x.ps1). One 64-bit registration: both
+     kinds of process read the same registry view.
      One x64 package carries both DLLs under Program Files\<brand>\Keyboard\{x64,x86} (the add-in's layout). The x86 DLL
      stays in the 64-bit Program Files tree on purpose: 32-bit hosts load it by absolute path (no redirection applies),
      and one tree means one install folder, one ACL and one uninstall path.
@@ -26,8 +29,15 @@
     <!-- VersionNT(64) is 603 on Windows 8.1, 10 and 11 (msiexec has no compatibility manifest), never 1000. -->
     <Launch Condition="Installed OR VersionNT64 &gt;= 603" Message="The keyboard needs 64-bit Windows 10 or later." />
 
+    <?if $(var.Native) = x64?>
+    <!-- On an ARM64 PC this package installs, but ARM64 apps cannot load its x64 DLL, so the keyboard would be missing in them (measured on
+         windows-11-arm). PROCESSOR_ARCHITECTURE of the machine, not of this process. -->
+    <Property Id="MACHINEARCH" Secure="yes"><RegistrySearch Id="S_arch" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Session Manager\Environment" Name="PROCESSOR_ARCHITECTURE" Type="raw" /></Property>
+    <Launch Condition="Installed OR MACHINEARCH &lt;&gt; &quot;ARM64&quot;" Message="This PC has an ARM processor. Install the package whose name ends in -arm64.msi instead." />
+    <?endif?>
+
     <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="BRANDDIR" Name="$(var.Brand)"><Directory Id="INSTALLFOLDER" Name="Keyboard">
-      <Directory Id="D_x64" Name="x64" />
+      <Directory Id="D_$(var.Native)" Name="$(var.Native)" />
       <Directory Id="D_x86" Name="x86" />
     </Directory></Directory></StandardDirectory>
     <StandardDirectory Id="WindowsFolder" />
@@ -39,13 +49,14 @@
          only when the whole product is removed and NOT as part of an upgrade. -->
     <?define Inst = "NOT Installed OR REINSTALL" ?>
     <?define Uninst = 'Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE' ?>
-    <?foreach A in x64;x86?>
-      <?if $(A) = x64?><?define Sys = System32?><?else?><?define Sys = SysWOW64?><?endif?>
-      <CustomAction Id="Reg_$(A)" Directory="WindowsFolder" ExeCommand="&quot;[WindowsFolder]$(Sys)\regsvr32.exe&quot; /s &quot;[D_$(A)]kbd.dll&quot;" Execute="deferred" Impersonate="no" Return="check" />
-      <CustomAction Id="Reg_$(A)_rb" Directory="WindowsFolder" ExeCommand="&quot;[WindowsFolder]$(Sys)\regsvr32.exe&quot; /s /u &quot;[D_$(A)]kbd.dll&quot;" Execute="rollback" Impersonate="no" Return="ignore" />
-      <CustomAction Id="Unreg_$(A)" Directory="WindowsFolder" ExeCommand="&quot;[WindowsFolder]$(Sys)\regsvr32.exe&quot; /s /u &quot;[D_$(A)]kbd.dll&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
-      <CustomAction Id="Unreg_$(A)_rb" Directory="WindowsFolder" ExeCommand="&quot;[WindowsFolder]$(Sys)\regsvr32.exe&quot; /s &quot;[D_$(A)]kbd.dll&quot;" Execute="rollback" Impersonate="no" Return="ignore" />
-      <?undef Sys?>
+    <?if $(var.Native) = arm64?><?define NativeDll = "kbd_arm64.dll"?><?else?><?define NativeDll = "kbd.dll"?><?endif?>
+    <?foreach A in $(var.Native);x86?>
+      <?if $(A) = x86?><?define Sys = SysWOW64?><?define Dll = "kbd.dll"?><?else?><?define Sys = System32?><?define Dll = $(NativeDll)?><?endif?>
+      <CustomAction Id="Reg_$(A)" Directory="WindowsFolder" ExeCommand="&quot;[WindowsFolder]$(Sys)\regsvr32.exe&quot; /s &quot;[D_$(A)]$(Dll)&quot;" Execute="deferred" Impersonate="no" Return="check" />
+      <CustomAction Id="Reg_$(A)_rb" Directory="WindowsFolder" ExeCommand="&quot;[WindowsFolder]$(Sys)\regsvr32.exe&quot; /s /u &quot;[D_$(A)]$(Dll)&quot;" Execute="rollback" Impersonate="no" Return="ignore" />
+      <CustomAction Id="Unreg_$(A)" Directory="WindowsFolder" ExeCommand="&quot;[WindowsFolder]$(Sys)\regsvr32.exe&quot; /s /u &quot;[D_$(A)]$(Dll)&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+      <CustomAction Id="Unreg_$(A)_rb" Directory="WindowsFolder" ExeCommand="&quot;[WindowsFolder]$(Sys)\regsvr32.exe&quot; /s &quot;[D_$(A)]$(Dll)&quot;" Execute="rollback" Impersonate="no" Return="ignore" />
+      <?undef Sys?><?undef Dll?>
     <?endforeach?>
 
     <!-- Enabling the keyboard is a convenience: if it fails (installing as SYSTEM through a deployment tool has no user) the
@@ -53,30 +64,36 @@
          The DLL logs when Debug=1 (README). -->
     <!-- Impersonated: the call must run as the installing user, with that user's HKCU and input list. A deferred action keeps
          it inside the transaction (rollback works), and the DLL is the installed file, so it is the version being installed. -->
-    <CustomAction Id="InstUser" FileRef="F_kbd64" DllEntry="KbdInstallForUser" Execute="deferred" Impersonate="yes" Return="ignore" />
-    <CustomAction Id="InstUser_rb" FileRef="F_kbd64" DllEntry="KbdUninstallForUser" Execute="rollback" Impersonate="yes" Return="ignore" />
-    <CustomAction Id="UninstUser" FileRef="F_kbd64" DllEntry="KbdUninstallForUser" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="InstUser" FileRef="F_kbdnative" DllEntry="KbdInstallForUser" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="InstUser_rb" FileRef="F_kbdnative" DllEntry="KbdUninstallForUser" Execute="rollback" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="UninstUser" FileRef="F_kbdnative" DllEntry="KbdUninstallForUser" Execute="deferred" Impersonate="yes" Return="ignore" />
 
     <InstallExecuteSequence>
       <!-- install: after the files exist; each rollback action precedes the action it undoes -->
-      <Custom Action="Reg_x64_rb" After="InstallFiles" Condition="$(Inst)" />
-      <Custom Action="Reg_x64" After="Reg_x64_rb" Condition="$(Inst)" />
-      <Custom Action="Reg_x86_rb" After="Reg_x64" Condition="$(Inst)" />
+      <Custom Action="Reg_$(var.Native)_rb" After="InstallFiles" Condition="$(Inst)" />
+      <Custom Action="Reg_$(var.Native)" After="Reg_$(var.Native)_rb" Condition="$(Inst)" />
+      <Custom Action="Reg_x86_rb" After="Reg_$(var.Native)" Condition="$(Inst)" />
       <Custom Action="Reg_x86" After="Reg_x86_rb" Condition="$(Inst)" />
       <!-- enabling only on a first install of this product (a repair must not re-add a keyboard the user removed) -->
       <Custom Action="InstUser_rb" After="Reg_x86" Condition="NOT Installed" />
       <Custom Action="InstUser" After="InstUser_rb" Condition="NOT Installed" />
-      <!-- uninstall: user, unregister x86, x64; all before RemoveFiles (the DLL must still exist) -->
+      <!-- uninstall: user, unregister x86, then the native DLL; all before RemoveFiles (the DLL must still exist) -->
       <Custom Action="UninstUser" After="InstallInitialize" Condition="$(Uninst)" />
       <Custom Action="Unreg_x86_rb" After="UninstUser" Condition="$(Uninst)" />
       <Custom Action="Unreg_x86" After="Unreg_x86_rb" Condition="$(Uninst)" />
-      <Custom Action="Unreg_x64_rb" After="Unreg_x86" Condition="$(Uninst)" />
-      <Custom Action="Unreg_x64" After="Unreg_x64_rb" Condition="$(Uninst)" />
+      <Custom Action="Unreg_$(var.Native)_rb" After="Unreg_x86" Condition="$(Uninst)" />
+      <Custom Action="Unreg_$(var.Native)" After="Unreg_$(var.Native)_rb" Condition="$(Uninst)" />
     </InstallExecuteSequence>
   </Package>
 
   <Fragment><ComponentGroup Id="Files">
-    <Component Id="C_kbd64" Directory="D_x64"><File Id="F_kbd64" Source="$(var.Stage)\x64\kbd.dll" KeyPath="yes" /></Component>
+    <?if $(var.Native) = arm64?>
+    <Component Id="C_kbdarm64" Directory="D_arm64"><File Id="F_kbdnative" Source="$(var.Stage)\arm64\kbd_arm64.dll" KeyPath="yes" /></Component>
+    <Component Id="C_kbdfwd" Directory="D_arm64"><File Id="F_kbdfwd" Source="$(var.Stage)\arm64\kbd.dll" KeyPath="yes" /></Component>
+    <Component Id="C_kbdx64" Directory="D_arm64"><File Id="F_kbdx64" Source="$(var.Stage)\arm64\kbd_x64.dll" KeyPath="yes" /></Component>
+    <?else?>
+    <Component Id="C_kbd64" Directory="D_x64"><File Id="F_kbdnative" Source="$(var.Stage)\x64\kbd.dll" KeyPath="yes" /></Component>
+    <?endif?>
     <Component Id="C_kbd86" Directory="D_x86"><File Id="F_kbd86" Source="$(var.Stage)\x86\kbd.dll" KeyPath="yes" /></Component>
     <Component Id="C_notice" Directory="INSTALLFOLDER"><File Id="F_notice" Source="$(var.Stage)\NOTICE" KeyPath="yes" /></Component>
     <Component Id="C_mit" Directory="INSTALLFOLDER"><File Id="F_mit" Source="$(var.Stage)\LICENSE-MIT" KeyPath="yes" /></Component>
@@ -88,7 +105,7 @@
         <RegistryValue Type="string" Value="$(var.ProductName)" KeyPath="yes" />
         <RegistryValue Name="Version" Type="string" Value="1" />
         <RegistryValue Name="IsInstalled" Type="integer" Value="1" />
-        <RegistryValue Name="StubPath" Type="string" Value="&quot;[WindowsFolder]System32\rundll32.exe&quot; &quot;[D_x64]kbd.dll&quot;,KbdActiveSetup" />
+        <RegistryValue Name="StubPath" Type="string" Value="&quot;[WindowsFolder]System32\rundll32.exe&quot; &quot;[D_$(var.Native)]$(NativeDll)&quot;,KbdActiveSetup" />
       </RegistryKey>
     </Component>
   </ComponentGroup></Fragment>

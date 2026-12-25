@@ -40,7 +40,7 @@ jobs:
 
       - name: Toolchains (Rust MSVC x86 + x64, WiX 5.0.2) and build paths
         run: |
-          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --target i686-pc-windows-msvc,x86_64-pc-windows-msvc
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --target i686-pc-windows-msvc,x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
           # WiX 5.0.2 pinned (WiX v6 and later carry the Open Source Maintenance Fee).
           dotnet tool install --global wix --version 5.0.2
           w="$(cygpath -m "$GITHUB_WORKSPACE")"
@@ -60,14 +60,31 @@ jobs:
       - name: Build the DLLs (x64 + x86, static CRT) and the MSI
         run: bash integrations/windows-keyboard/installer/build.sh
 
+      - name: The ARM64 package (aarch64 DLL, ARM64X forwarder)
+        run: KBD_ARM64=1 bash integrations/windows-keyboard/installer/build.sh
+
+      - name: Test drivers for the ARM64 job (never shipped)
+        run: |
+          mkdir -p harness
+          cp "$CARGO_TARGET_DIR/release/kbd-harness.exe" harness/x64.exe
+          cp "$CARGO_TARGET_DIR/i686-pc-windows-msvc/release/kbd-harness.exe" harness/x86.exe
+          cp "$CARGO_TARGET_DIR/aarch64-pc-windows-msvc/release/kbd-harness.exe" harness/arm64.exe
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        with:
+          name: keyboard-harness
+          path: harness
+          if-no-files-found: error
+
       - name: Collect the unsigned files and checksums
         run: |
-          mkdir -p dist/x64 dist/x86
+          mkdir -p dist/x64 dist/x86 dist/arm64
           cp "$CARGO_TARGET_DIR/release/kbd.dll" dist/x64/
           cp "$CARGO_TARGET_DIR/i686-pc-windows-msvc/release/kbd.dll" dist/x86/
+          cp "$CARGO_TARGET_DIR/aarch64-pc-windows-msvc/release/kbd.dll" dist/arm64/
           cp "$KBD_MSI_OUT"/*.msi dist/
           cd dist
-          sha256sum x64/kbd.dll x86/kbd.dll *.msi | tee SHA256SUMS
+          sha256sum x64/kbd.dll x86/kbd.dll arm64/kbd.dll *.msi | tee SHA256SUMS
 
       - name: Upload the DLLs and the MSI (unsigned)
         id: unsigned
@@ -130,3 +147,23 @@ jobs:
           name: keyboard-msi-signed
           path: signed-msi
           if-no-files-found: error
+
+  arm64:
+    # The packages on a real ARM64 Windows 11: the x64 one must say what to install instead, the ARM64 one must install, serve
+    # ARM64, x64 and x86 processes, and uninstall cleanly.
+    needs: [keyboard]
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4
+        with:
+          path: in
+      - name: Install, load, type, uninstall
+        shell: pwsh
+        run: integrations/windows-keyboard/machine-test/arm64.ps1 -In in
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4
+        if: always()
+        with:
+          name: arm64-logs
+          path: logs
