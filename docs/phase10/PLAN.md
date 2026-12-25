@@ -299,6 +299,9 @@ recorded as **Go on the plan and every recommendation P10-O1..O14**. Still open:
 second machine (P10-O9), and the APK and plugin keys (P10-O4, P10-O5; the owner makes them offline). Every publish, image push and
 release still needs its own OK.
 
+**Owner, 2026-12-25:** skip the C1 VM checklist (C1 goes to the gate "fixed, unverified"); sign the APK with the release key; for now the
+clean-server check stays on virtual machines on this PC (P10-O9: no separate server or second machine yet).
+
 ## 7. Carry-overs and where they go
 
 | Item | Where | Why |

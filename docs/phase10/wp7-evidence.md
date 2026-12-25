@@ -241,7 +241,23 @@ Defect of the guide, fixed: the quick start did not say that its commands need r
 | uninstall 0.9.2, install 0.7.0 on the data 0.9.2 had written | the four editors open their files, 11 of 11 values kept |
 
 In one of the two upgrade runs the Sheets window was read as "Hoshiya Sheets" without the file name; in the other it was `tabel.xlsx`. The script takes
-the first title it sees, so this is probably the title before the file is loaded; it was not looked into.
+the first title it sees; measured on Windows 11, every start shows "Hoshiya Sheets" for about half a second before the file name.
+
+**Windows 11 Enterprise** (evaluation, 26300; one virtual core, no graphics card; ISO checksum not compared), 2026-12-25, `msi-test.ps1` on 0.9.2, two runs:
+install, 27 registrations, "Open with", uninstall (0 of 457 registry lines left) passed in both. **Neither run passed whole:** run 1 failed 2 checks
+(Sheets: file name not in the title within 45 s, first and second window), run 2 failed 1 (Sheets, second window). Alone, Sheets shows the name in 1.3 s
+(8 s the first time after an install). Upgrade was not run here.
+
+**Open defect behind it: Docs keeps a processor core busy when it only has the focus and there is no graphics card** (Windows draws in software).
+Idle Docs in front: 77-86 % of the one core, all in the interface thread; minimised: 0 %; Sheets and Slides in front: 0 %. With Docs in
+front the other editors wait for the core. "Animation effects" off does not help (82 %), so it is not the caret's fade. Cause not found
+(constant redraw or one very slow frame per caret blink); `docs/phase4/mobile-evidence.md` item 5 noted a similar load on slow phones. Likely
+to matter on remote desktops and virtual PCs; not measured with a graphics card and focus.
+
+**The APK with the release key** (2026-12-25, `hoshiya-0.9.2.apk`, SHA-256 `9aaf792d...fd0b48`, signed with the owner's OK): certificate SHA-256
+`eea6024c...5a497` as in STATUS, not debuggable, no key file inside, the plugin public key inside. Installed on `HRM_Dev_33` after removing the
+debug-signed one; `android-app.mjs` view, send, readonly, picker: both typed words in the saved file each time (the first in Cyrillic letters,
+the keyboard's Russian layout, as in section 12). The web parts are the 0.9.2 build of 2026-12-24. No real phone.
 
 These are ordinary installs on a machine without hostile folders. The ten hostile-folder cases of `docs/phase7/c1-c2-fix.md` were **not** run (`security-review.md` section 3a).
 
@@ -252,5 +268,5 @@ These are ordinary installs on a machine without hostile folders. The ten hostil
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).
-- The MSI on Windows 11 and on a domain PC; the ten hostile-folder cases of the machine folder (section 13).
+- The MSI on a domain PC; the upgrade on Windows 11; the ten hostile-folder cases of the machine folder (section 13).
 - Linux enforcement of `DOCSERVER_ENGINE_MAX_MEM_MB` against real hostile files (the security review says the same).

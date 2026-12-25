@@ -30,7 +30,7 @@ U1's converter rating.
 
 | Rule | Verdict |
 |---|---|
-| No open Critical or High | **Met in code.** B1, U1 and C1 are fixed and merged. C1's fix is not yet proven as SYSTEM on a clean Windows VM (section 3a); until the VM checklist passes, treat C1 as "fixed, unverified". |
+| No open Critical or High | **Met in code.** B1, U1 and C1 are fixed and merged. C1's fix is not yet proven as SYSTEM on a clean Windows VM (section 3a); until the VM checklist passes, treat C1 as "fixed, unverified". **Owner decision 2026-12-25: skip the VM checklist**; C1 goes to the gate as "fixed, unverified". |
 | Every Medium fixed | **Met, with one stated residual.** All 12 are fixed. U3 is fixed for the converter and the CLI and for the four string builders; other script allocation paths are not capped (section 3c). A1 is fixed to one engine run per room; fair-share between rooms is partial (section 3d). The owner decides whether those two residuals are within the rule. |
 | Lows fixed when small, else documented with a reason | **Met.** 23 fixed, 24 documented (reason and destination per row in section 2). The destination docs (operator guide, release notes, `RELEASING.md`, CI checklist) were written on 2026-12-22 (WP7: `docs/ops/`; WP11: `docs/release/1.0.0.md`, `RELEASING.md`, `docs/plugins.md`, the checklist in `.github/workflows/ci.yml`); each row was checked against its text. |
 
@@ -151,6 +151,7 @@ a. **C1/C2 are not proven on Windows as SYSTEM.** The fix is a SYSTEM custom act
    whether Windows writes the install error to the Application event log. A WDAC policy needs the DLL signed like the exes. Until then
    the High is "fixed, unverified".
    **Owner decision 2026-12-21: the owner (IT) provides a clean Windows 10 VM**; the agent prepares the MSI and the checklist run.
+   **Owner decision 2026-12-25: skip the ten cases.** They stay not run; the risk above stays as written.
 
 b. **OS memory limits on Linux were tested with fake tools only.** The Windows Job Object path was run. The Linux path
    (`RLIMIT_DATA` in `pre_exec`, the Rust "memory allocation of ... failed" stderr rule) is written and unit-tested with a fake tool that
