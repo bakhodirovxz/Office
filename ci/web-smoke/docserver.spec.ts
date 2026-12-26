@@ -1412,7 +1412,7 @@ test('plugins in the wrapper (Sheets and Slides): M5, R1, M6, M7, M9 are blocked
       // started = the page host got the call; a click can miss while the frame is busy
       const run = async (cmd: string) => {
         const n = await logs();
-        await expect.poll(async () => { if ((await logs()) > n) return true; await w.evaluate(() => { document.querySelector('body > p')!.textContent = ''; }); await page.keyboard.press('Escape'); await menu(CMDS.indexOf(cmd)); await page.waitForTimeout(900); return (tabOpen = (await logs()) > n); }, { timeout: 90_000, message: `${app} ${cmd}` }).toBe(true);
+        await expect.poll(async () => { if ((await logs()) > n) return true; await w.evaluate(() => { document.querySelector('body > p')!.textContent = ''; }); await page.keyboard.press('Escape'); await menu(CMDS.indexOf(cmd)); await page.waitForTimeout(900); return (tabOpen = (await logs()) > n); }, { timeout: 90_000, message: `${app} ${cmd}` }).toBe(true).catch(async (e) => { await page.screenshot({ path: test.info().outputPath(`${app}-${cmd}.png`) }); throw new Error(`${e.message} status=${await say()} audit=${JSON.stringify((await aud()).slice(-3))} logs=${await logs()}`); });   // seen now and then since Phase 7, cause unknown: keep the evidence
       };
       const from = async (cmd: string, re: RegExp) => {
         const n = (await aud()).length; await run(cmd);

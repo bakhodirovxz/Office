@@ -13,7 +13,8 @@ CTX=$T/converter-ctx
 VERSION=$(brand_version "$REPO")
 rm -rf "$CTX"; mkdir -p "$T/linux" "$CTX/tools"
 
-[ -d "$T/svc-vendor" ] || (cd "$REPO/services" && cargo vendor --locked "$T/svc-vendor" >/dev/null)
+# a changed Cargo.lock vendors again (cargo vendor syncs the folder)
+cmp -s "$REPO/services/Cargo.lock" "$T/svc-vendor.lock" || { (cd "$REPO/services" && cargo vendor --locked "$T/svc-vendor" >/dev/null); cp "$REPO/services/Cargo.lock" "$T/svc-vendor.lock"; }
 printf '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "/vendor"\n[net]\noffline = true\n' > "$T/svc-vendor.toml"
 docker run --rm -v "$REPO:/repo:ro" -v "$T/svc-vendor:/vendor:ro" -v "$T/svc-vendor.toml:/usr/local/cargo/config.toml:ro" \
   -v "$T/linux:/target" -e CARGO_TARGET_DIR=/target -w /repo/services "$RUST_IMAGE" \
@@ -22,7 +23,7 @@ cp "$T/linux/release/convert-api" "$T/linux/release/convert" "$CTX/"
 
 # the four domain workspaces (own Cargo.lock each), vendored apart
 for d in docs sheets slides pdf; do
-  [ -d "$T/$d-vendor" ] || (cd "$REPO/domains/$d" && cargo vendor --locked "$T/$d-vendor" > "$T/$d-vendor.toml")
+  cmp -s "$REPO/domains/$d/Cargo.lock" "$T/$d-vendor.lock" || { (cd "$REPO/domains/$d" && cargo vendor --locked "$T/$d-vendor" > "$T/$d-vendor.toml"); cp "$REPO/domains/$d/Cargo.lock" "$T/$d-vendor.lock"; }
   sed "s|^directory = .*|directory = \"/vendor\"|" "$T/$d-vendor.toml" > "$T/$d-vendor-ctr.toml"; printf '[net]\noffline = true\n' >> "$T/$d-vendor-ctr.toml"
   mkdir -p "$T/linux-$d"
   docker run --rm -v "$REPO:/repo:ro" -v "$T/$d-vendor:/vendor:ro" -v "$T/$d-vendor-ctr.toml:/usr/local/cargo/config.toml:ro" \

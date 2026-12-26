@@ -14,7 +14,8 @@ RUST_IMAGE=${RUST_IMAGE:-rust:1-slim-bookworm}
 CTX=$T/image-ctx
 mkdir -p "$T/linux" "$CTX/dist"
 
-[ -d "$T/svc-vendor" ] || (cd "$REPO/services" && cargo vendor --locked "$T/svc-vendor" >/dev/null)
+# a changed Cargo.lock vendors again (cargo vendor syncs the folder)
+cmp -s "$REPO/services/Cargo.lock" "$T/svc-vendor.lock" || { (cd "$REPO/services" && cargo vendor --locked "$T/svc-vendor" >/dev/null); cp "$REPO/services/Cargo.lock" "$T/svc-vendor.lock"; }
 printf '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "/vendor"\n[net]\noffline = true\n' > "$T/svc-vendor.toml"
 
 docker run --rm -v "$REPO:/repo:ro" -v "$T/svc-vendor:/vendor:ro" -v "$T/svc-vendor.toml:/usr/local/cargo/config.toml:ro" \
@@ -24,7 +25,7 @@ docker run --rm -v "$REPO:/repo:ro" -v "$T/svc-vendor:/vendor:ro" -v "$T/svc-ven
 # WP12 compare tools: docs-diff and sheets-diff live in the docs and sheets domain workspaces (own Cargo.lock each), vendored apart
 for d in docs sheets; do
   pk="-p $d-diff"; [ "$d" = docs ] && pk="$pk -p docs-cli"   # docs-cli: the co-edit engine tool, entrypoint turns co-editing on when it is there
-  [ -d "$T/$d-vendor" ] || (cd "$REPO/domains/$d" && cargo vendor --locked "$T/$d-vendor" > "$T/$d-vendor.toml")
+  cmp -s "$REPO/domains/$d/Cargo.lock" "$T/$d-vendor.lock" || { (cd "$REPO/domains/$d" && cargo vendor --locked "$T/$d-vendor" > "$T/$d-vendor.toml"); cp "$REPO/domains/$d/Cargo.lock" "$T/$d-vendor.lock"; }
   sed "s|^directory = .*|directory = \"/vendor\"|" "$T/$d-vendor.toml" > "$T/$d-vendor-ctr.toml"; printf '[net]
 offline = true
 ' >> "$T/$d-vendor-ctr.toml"
