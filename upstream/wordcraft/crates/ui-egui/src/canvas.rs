@@ -1592,10 +1592,8 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
             if shown && look.opacity > 0.0 {
                 painter.line_segment(look.bar, Stroke::new(1.5, caret_color(app).gamma_multiply(look.opacity)));
             }
-            if focused {
-                if let Some(wait) = crate::caret_glide::next_blink(since) {
-                    ui.ctx().request_repaint_after(wait);
-                }
+            if focused && let Some(wait) = crate::caret_glide::next_blink(since) {
+                ui.ctx().request_repaint_after(wait);
             }
             // IME candidate window placement.
             let cr = Rect::from_min_max(pos2(x, y0), pos2(x + 1.0, y1));

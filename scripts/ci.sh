@@ -664,7 +664,7 @@ convert_inputs() {
   [ -z "$miss" ] && return 0
   note "synthetic inputs missing in $CONVERT_INPUTS:$miss; regenerating with scripts/fidelity/census.ps1 -Phase prep"
   command -v powershell >/dev/null 2>&1 || { note "powershell not found: cannot regenerate the inputs"; return 2; }
-  step census-prep powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fidelity/census.ps1 -Phase prep || return 2
+  step census-prep powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fidelity/census.ps1 -Phase prep -Bin "$OFFICE_TARGET" || return 2
 }
 
 convert_ui_steps() {

@@ -58,9 +58,9 @@ const COLUMNS: [&str; 11] = [
     "last rebase",
     "drop when",
 ];
-const CATEGORIES: [&str; 12] = [
+const CATEGORIES: [&str; 13] = [
     "mobile", "memory", "pdf", "brand", "i18n", "font", "ci-fix", "translit", "fidelity", "parked",
-    "plugins", "coedit",
+    "plugins", "coedit", "perf",
 ];
 
 /// Every `patches/<repo>/NNNN-*.patch` must have exactly one row in `patches/REGISTER.md` and the other way round.

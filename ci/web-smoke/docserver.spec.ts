@@ -1400,13 +1400,15 @@ test('plugins in the wrapper (Sheets and Slides): M5, R1, M6, M7, M9 are blocked
       // its row is the first) and the commands open to the right of it (canvas pixels, measured on screenshots at this window size)
       const m = app === 'sheets' ? { tab: [707, 53], plugin: [54, 98], sub: null, command: [57, 168] } : { tab: [723, 53], plugin: [40, 92], sub: [57, 155], command: [182, 155] };
       const at = (x: number, y: number) => canvas.click({ position: { x, y } });
+      let tabOpen = false;   // a click on the open tab folds the ribbon away, so click it only to open it (again after a miss)
       const menu = async (index: number) => {
-        await at(m.tab[0], m.tab[1]); await at(m.plugin[0], m.plugin[1]); if (m.sub) await at(m.sub[0], m.sub[1]); await at(m.command[0], m.command[1] + 26 * index);
+        if (!tabOpen) await at(m.tab[0], m.tab[1]);
+        await at(m.plugin[0], m.plugin[1]); if (m.sub) await at(m.sub[0], m.sub[1]); await at(m.command[0], m.command[1] + 26 * index);
       };
       // started = the page host got the call; a click can miss while the frame is busy
       const run = async (cmd: string) => {
         const n = await logs();
-        await expect.poll(async () => { if ((await logs()) > n) return true; await w.evaluate(() => { document.querySelector('body > p')!.textContent = ''; }); await page.keyboard.press('Escape'); await menu(CMDS.indexOf(cmd)); await page.waitForTimeout(900); return (await logs()) > n; }, { timeout: 90_000, message: `${app} ${cmd}` }).toBe(true);
+        await expect.poll(async () => { if ((await logs()) > n) return true; await w.evaluate(() => { document.querySelector('body > p')!.textContent = ''; }); await page.keyboard.press('Escape'); await menu(CMDS.indexOf(cmd)); await page.waitForTimeout(900); return (tabOpen = (await logs()) > n); }, { timeout: 90_000, message: `${app} ${cmd}` }).toBe(true);
       };
       const from = async (cmd: string, re: RegExp) => {
         const n = (await aud()).length; await run(cmd);
