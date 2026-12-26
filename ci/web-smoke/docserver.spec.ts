@@ -1393,7 +1393,7 @@ test('plugins in the wrapper (Sheets and Slides): M5, R1, M6, M7, M9 are blocked
       await expect(canvas).toBeVisible();
       const say = () => w.evaluate(() => document.querySelector('body > p')!.textContent ?? '');
       const aud = () => w.evaluate(() => (window as any).PluginHost.last.audit as { plugin: string; kind: string; error?: string }[]);
-      const logs = () => w.evaluate(() => (window as any).PluginHost.last.logs.length as number);
+      const logs = (cmd: string) => w.evaluate((c) => (window as any).PluginHost.last.logs.filter((l: any) => l.text.includes(`"command":"${c}"`)).length as number, cmd);
       await expect.poll(() => w.evaluate(() => (window as any).PluginHost?.last?.plugins.map((p: any) => p.d.id).sort()), { timeout: 30_000 }).toEqual(['wa-sheets', 'wa-slides']);   // the host lists both; each frame's menu shows the one whose apps match
       // the Plugins menu in the full ribbon the wrapper asks for (p7-ribbon, gridcraft/deckcraft 0187): the Plugins tab, the plugin's
       // button, then its commands: Sheets lists them below the button, Slides opens the plugin's submenu first (one plugin here, so
@@ -1409,16 +1409,21 @@ test('plugins in the wrapper (Sheets and Slides): M5, R1, M6, M7, M9 are blocked
         if (!tabOpen) await at(m.tab[0], m.tab[1]);
         await at(m.plugin[0], m.plugin[1]); if (m.sub) await at(m.sub[0], m.sub[1]); await at(m.command[0], m.command[1] + 26 * index);
       };
-      // started = the page host got the call; a click can miss while the frame is busy
+      // started = the page host got this command's call; a click can miss while the frame is busy. The status is cleared once, before the
+      // first click: cleared at each retry it could wipe the answer of a slow call
       const run = async (cmd: string) => {
-        const n = await logs();
-        await expect.poll(async () => { if ((await logs()) > n) return true; await w.evaluate(() => { document.querySelector('body > p')!.textContent = ''; }); await page.keyboard.press('Escape'); await menu(CMDS.indexOf(cmd)); await page.waitForTimeout(900); return (tabOpen = (await logs()) > n); }, { timeout: 90_000, message: `${app} ${cmd}` }).toBe(true).catch(async (e) => { await page.screenshot({ path: test.info().outputPath(`${app}-${cmd}.png`) }); throw new Error(`${e.message} status=${await say()} audit=${JSON.stringify((await aud()).slice(-3))} logs=${await logs()}`); });   // seen now and then since Phase 7, cause unknown: keep the evidence
+        const n = await logs(cmd);
+        // the panel of the command before narrows the editor, and the tab's measured position is then the toolbar switch: close it first
+        await w.evaluate(() => { document.querySelector('body > p')!.textContent = ''; document.querySelector<HTMLElement>('.plg-panel .plg-head button')?.click(); });
+        await expect.poll(async () => { if ((await logs(cmd)) > n) return true; await page.keyboard.press('Escape'); await menu(CMDS.indexOf(cmd)); await page.waitForTimeout(900); return (tabOpen = (await logs(cmd)) > n); }, { timeout: 90_000, message: `${app} ${cmd}` }).toBe(true).catch(async (e) => { await page.screenshot({ path: test.info().outputPath(`${app}-${cmd}.png`) }); throw new Error(`${e.message} status=${await say()} audit=${JSON.stringify((await aud()).slice(-3))} logs=${await logs(cmd)}`); });
       };
       const from = async (cmd: string, re: RegExp) => {
         const n = (await aud()).length; await run(cmd);
         await expect.poll(async () => re.test(await say()), { timeout: 30_000, message: `${app} ${cmd}` }).toBe(true).catch(async (e) => { throw new Error(`${e.message} status=${await say()} audit=${JSON.stringify((await aud()).slice(n))}`); });
       };
       await page.waitForTimeout(3000);   // the editor builds its Plugins menu a few frames after the page host registered the plugins
+      // the first call downloads the plugin; done here, outside the menu, so that a slow one is not taken for a missed click (its panel then opens under the retry's clicks)
+      await w.evaluate((i) => (window as any).PluginHost.last.invoke(i, 'hello'), id);
       await from('hello', /^hello done$/);
       await from('deny', /could not finish.*refused/);
       await from('many', /could not finish.*bad next/);
