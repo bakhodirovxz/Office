@@ -131,14 +131,16 @@ Authoring and administration guide: [docs/plugins.md](docs/plugins.md).
 
 | What | Version | Download | Size |
 |---|---|---|---|
-| Desktop suite (Windows 10/11, x64) | 0.7.0 | [hoshiya-0.7.0-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/v0.7.0/hoshiya-0.7.0-x64.msi) | 231 MB |
+| Desktop suite (Windows 10/11, x64) | 1.0.0 | [hoshiya-1.0.0-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/v1.0.0/hoshiya-1.0.0-x64.msi) | 223 MB |
+| Document server (Docker image, x64) | 1.0.0 | [hoshiya-docserver-1.0.0.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.0/hoshiya-docserver-1.0.0.tar.gz) | 236 MB |
+| Converter service (Docker image, x64) | 1.0.0 | [hoshiya-converter-1.0.0.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.0/hoshiya-converter-1.0.0.tar.gz) | 89 MB |
 | Office add-in (Word, Excel, PowerPoint 2010+) | 0.2.2 | [hoshiya-office-addin-0.2.2-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-x64.msi) | 724 KB |
-| Windows keyboard for the 2026 Uzbek Latin alphabet (sh → ş, ch → ç, o' → ö, g' → ğ as you type) | 0.4.0 | [hoshiya-keyboard-0.4.0-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.0/hoshiya-keyboard-0.4.0-x64.msi) | 332 KB |
+| Windows keyboard for the 2026 Uzbek Latin alphabet (sh → ş, ch → ç, o' → ö, g' → ğ as you type) | 0.4.1 | [x64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-x64.msi), [ARM64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-arm64.msi) | 332 KB, 460 KB |
 
-Release notes and checksums: [suite 0.7.0](https://github.com/bakhodirovxz/Office/releases/tag/v0.7.0),
+Release notes and checksums: [suite 1.0.0](https://github.com/bakhodirovxz/Office/releases/tag/v1.0.0),
 [add-in 0.2.2](https://github.com/bakhodirovxz/Office/releases/tag/addin-v0.2.2),
-[keyboard 0.4.0](https://github.com/bakhodirovxz/Office/releases/tag/keyboard-v0.4.0) (each has a `SHA256SUMS` file). The suite release is still 0.7.0: version 1.0.0, the Docker images of the
-document server and the converter, and the Android app are not published yet.
+[keyboard 0.4.1](https://github.com/bakhodirovxz/Office/releases/tag/keyboard-v0.4.1) (each has a `SHA256SUMS` file). The images are loaded with
+`docker load`; they are not in a registry yet. Server installation: [docs/ops/install.md](docs/ops/install.md). The Android app is not a public download.
 
 - The installers are not signed yet, so Windows SmartScreen warns: "More info" > "Run anyway". Check the download against `SHA256SUMS`.
   See the [code signing policy](CODE-SIGNING-POLICY.md).
@@ -173,9 +175,9 @@ Hoshiya is built in phases, each ending with a review gate. Current state, from 
 | 7 | Plugins (Docs, Sheets, Slides) | done (gate passed 2026-12-12) |
 | 8 | Fidelity with Microsoft Office files | continuous, alongside the other phases |
 | 9 | Real-time co-editing (Docs, through the document server) | done (gate passed 2026-12-18) |
-| 10 | Release and operations: images, installer, operator guide, security review, release notes | in progress; 1.0.0 is a draft, not released |
+| 10 | Release and operations: images, installer, operator guide, security review, release notes | done on virtual machines (gate passed 2026-12-26, [report](docs/phase10/gate-review.md)); 1.0.0 released |
 
-Not available yet: macOS, Linux and iOS desktop apps; co-editing in Sheets and Slides; signed installers; a published Android app;
+Not available yet: macOS, Linux and iOS desktop apps; co-editing in Sheets and Slides; signed installers; an Android app for the public;
 PDF plugins; a plugin administration page (administrators control plugins by configuration file). Priorities are fidelity with Microsoft Office files first, then mobile, then co-editing. Fidelity is checked
 against reference renders and reported in the phase notes; no overall percentage is claimed here.
 
