@@ -436,6 +436,13 @@ impl Editor {
                 }
                 "comment"
             }
+            92 if self.rng.chance(0.5) => {
+                // a new footnote and typing on in it (the burst goes where the caret is: into the part this group has just made)
+                s.sel = Selection::caret(p);
+                self.run(s, "footnote", "references.footnote", json!({}));
+                self.burst = 3 + self.rng.below(8);
+                "footnote"
+            }
             92 => {
                 s.sel = Selection::caret(p);
                 self.run(s, "lineBreak", "text.lineBreak", json!({}));
