@@ -94,6 +94,11 @@ The jobs ran one after another, not as one `ci.sh full`.
 
 ## 7. What failed, what is unknown
 
+> **Update 2026-12-27.** Item 1 is explained: the fault was in the test, not in the product. The first plugin call is slow (it downloads the
+> plugin); the test took it for a missed click, wiped its answer or clicked on while the plugin's panel opened and narrowed the editor,
+> and so hit the toolbar switch. With the download held back 1.1-2.6 s the old test failed; the fixed one passed 24 of 24 (18 of them held back).
+> The 86 dropped groups were a **product defect** in 1.0.0 (`docs/phase9/wp10.md` F10), fixed on `phase-9`, not yet released.
+
 1. **One browser test sometimes fails, and the cause is not known**: "plugins in the wrapper (Sheets and Slides)" in `ci/web-smoke/docserver.spec.ts`. Eight failing
    logs since 2026-11-28; a plugin command does not start. One cause was in the test (a second click folds the ribbon) and is fixed; failures of another
    kind were seen before that. Since then it passed 38 repeats and the full run. A product fault that makes a plugin command do nothing now and then is
