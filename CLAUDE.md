@@ -1,5 +1,7 @@
 # Office suite on the Craft engines — agent working rules
 
+**Phase 10 gate passed 2026-12-26** (decision delegated by the owner to the agent; close-out docs/phase10/gate-review.md §8: on virtual
+machines, C1 "fixed, unverified"; 1.0.0 on GitHub without the APK and registry images). Phase 10 fixes go on `phase-10`.
 **Phase 10 (Release and operations)**, owner "Go" 2026-12-21 on docs/phase10/PLAN.md and every recommendation P10-O1..O14
 (PLAN 6.4-6.5). Branch `phase-10` (worktree `E:/office-wt/phase-10`, from `phase-9`). Gate: a fresh install from the docs works on a
 clean server (owner-provided, P10-O9) and the whole-system security review has no open High. Version 1.0.0 (rc 0.9.N); GitHub Releases
