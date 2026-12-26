@@ -1399,7 +1399,11 @@ test('plugins in the wrapper (Sheets and Slides): M5, R1, M6, M7, M9 are blocked
       // button, then its commands: Sheets lists them below the button, Slides opens the plugin's submenu first (one plugin here, so
       // its row is the first) and the commands open to the right of it (canvas pixels, measured on screenshots at this window size)
       const m = app === 'sheets' ? { tab: [707, 53], plugin: [54, 98], sub: null, command: [57, 168] } : { tab: [723, 53], plugin: [40, 92], sub: [57, 155], command: [182, 155] };
-      const at = (x: number, y: number) => canvas.click({ position: { x, y } });
+      // two frames after every click: clicks that land in one slow frame are all judged by the layout before the first of them
+      const at = async (x: number, y: number) => {
+        await canvas.click({ position: { x, y } });
+        await editor.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+      };
       let tabOpen = false;   // a click on the open tab folds the ribbon away, so click it only to open it (again after a miss)
       const menu = async (index: number) => {
         if (!tabOpen) await at(m.tab[0], m.tab[1]);
