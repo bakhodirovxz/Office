@@ -19,7 +19,7 @@ into `phase-10` with the test named in section 2. Documented means open on purpo
 | Low, new | 24 (A4-A7, B2, B3, B5-B7, U9-U14, SC1-SC8, C3) | 13 | 11 | 0 |
 | Low, carried | 23 (Phase 7 L1-L16, Phase 9 S8, S12, S6 rest, p9-sec L5-L7, plain-http residuals) | 10 | 13 | 0 |
 | Info | 6 (A8, C4, C5, two area B Infos, S13) | 2 (A8, C5) | 4 (C4, two area B Infos documented; S13 accepted) | 0 |
-| Advisories | 3 (RUSTSEC-2026-0691..0693, wasmtime) | 3 (bump to 48.0.12) | 0 | 0 |
+| Advisories | 4 (RUSTSEC-2026-0691..0693, wasmtime; -0717, tao) | 4 (bumps to 48.0.12 and 0.37.3) | 0 | 0 |
 
 Notes on the counts: B1 and U1 are High in area B. U3 is counted once (Medium) though it was fixed in two steps. R1-R6 (the
 re-check of the first C1 attempt) are part of C1, not counted again. L17 is done and not counted. Area B's own header says
@@ -139,6 +139,7 @@ one in the fix notes. Where a fix note gives no test name the cell says "not nam
 
 | Id | Sev. | Title | Status | Where fixed | Test | Reason |
 |---|---|---|---|---|---|---|
+| RUSTSEC-2026-0717 | not rated | tao (Linux/BSD window code; we ship it only in the Windows programs) | fixed 2026-12-26 | `phase-10` 324d88e0: 0.37.1 to 0.37.3 | `scripts/ci.sh convert` (`cargo deny`) | - |
 | RUSTSEC-2026-0691, -0692, -0693 | not rated | wasmtime: nested Wasm entry on an async fiber; Winch `table.copy/fill/init`; GC on another thread | fixed | `p7-wasmtime`, a37546a9, merge 1c9a31e0 / bb1aa1c3 / 66acca6c: `plugin-host` pin `=48.0.12`, root, docs, sheets, slides locks; THIRD-PARTY-NOTICES regenerated (51a9e7c6) | `scripts/ci.sh deny`: 5 of 5 ok | Our host (cranelift, runtime, std; no Winch, no GC, no async) is probably not exposed; no deny ignore added |
 
 ## 3. Residual risks, stated plainly
@@ -165,7 +166,8 @@ c. **PDF document scripts (U3 residual).** The CLI and the converter run with sc
    app of the user who opens it. The converter is contained by B4 (memory limit). Whether XFA scripts run on open in the web PDF
    viewer was taken from the area B review and not re-run.
    **Owner decision 2026-12-21: document scripts off by default when a PDF is opened in the viewers (web and desktop), with a
-   bar that offers to enable them for that document** (new strings in the four catalogs). To do in WP10; until it lands this residual is open.
+   bar that offers to enable them for that document** (new strings in the four catalogs). Done (`docs/phase4/pdf-scripts-off.md`); what
+   remains is a user who enables the scripts of a hostile PDF.
 
 d. **A1: fair-share between rooms is partial.** One room holds at most one engine run at a time and reuses the file at the same
    head, so one flooding room cannot hold both slots. Two rooms that both produce real new heads can still hold both slots; no
@@ -176,7 +178,7 @@ e. **Not run, from the sources:**
    - Load test of the co-edit limits S4-S6 against a running server (re-read only).
    - The real engine tool `docs-cli coedit-apply`: A1 was shown with a fake engine; how long it takes on a large log was not measured.
    - Docker image probes on this head (read-only root, capabilities, entrypoint refusals): not rerun beyond the quick-start `docker run` of the 0.7.0 image; the base-image digest age against Debian security updates was not checked.
-   - Image CVE scanning and the native CVE state of the Python wheels (MuPDF, lxml's libxml2, opencv) and of LibreOffice 7.4.7: needs a scanner or network (SC2).
+   - Image CVE scanning of the two shipped images: **run on 2026-12-26** (Trivy, 0 High or Critical with a fix, `wp7-evidence.md` section 15). Not run: the native CVE state of the Python wheels (MuPDF, lxml's libxml2, opencv) and of LibreOffice 7.4.7: needs a scanner or network (SC2).
    - Android: no device or emulator run; L10 and L11 Android changes were compiled against android-36 only; `scripts/mobile/android-plugins.mjs` not re-run.
    - Playwright specs for L9 (plugin fetch cap) and C3 (500-notice flood) were not added or run; the C3 and L9 logic is unit- or Node-checked.
    - Not run for U3 and U14: the full pdfcraft, wordcraft and deckcraft suites and the wasm size budgets (Docs wasm headroom is about 3.6 KB).

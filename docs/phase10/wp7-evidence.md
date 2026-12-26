@@ -278,10 +278,42 @@ three frames a second. The caret now stays on 5.3 s after the last input. Window
 
 No images were made of 0.9.3; the server rehearsals run on the 1.0.0 candidate instead. `[android].version_code` had stayed 1 through 0.9.1-0.9.3 against `RELEASING.md`; it is 2 from 1.0.0.
 
+## 15. The 1.0.0 candidate (2026-12-26, `phase-10` 4032eeff)
+
+A first full build of 1.0.0 (4f476492) failed four CI jobs (a register category and a clippy warning; an advisory against `tao` 0.37.1, RUSTSEC-2026-0717;
+missing census inputs; one Playwright test) and was thrown away. Everything below is the second build, all from 4032eeff.
+
+**Clean Ubuntu 24.04 VM, a new empty disk, Docker 29.10.2; on it only the release files, the 0.9.2 image for the upgrade, and the test application.** The commands of `docs/ops/install.md`:
+
+| Step | Result |
+|---|---|
+| `sha256sum -c SHA256SUMS`, `docker load` | OK |
+| document server on plain http (0.9.2 at first), a second one on https (own certificate), converter | all healthy, the documented warnings only |
+| `generic.spec.ts` from a browser on the host: open, edit, save, reopen, download for docx, xlsx, pptx, pdf; view-only; two people in one docx | http 9 of 9, https 9 of 9 |
+| 0.9.2 replaced by 1.0.0 on the same volume under two people in one docx (part of the http run) | passed |
+| converter API | without a token 401; docx, xlsx, pptx to pdf, pdf to docx, docx to odt, xlsx to csv done |
+| backup, loss of container, volume and secrets, restore | the 79 files of `/data` identical; docx and xlsx open, edit, save, reopen on the restored server |
+| power cut (the VM killed) and start | the three containers healthy by themselves 59 s after power-on |
+| `ci/release/headers.mjs --expect-gzip`, http and https | all checks passed |
+
+**The same images in Docker on the host:** `rehearse-generic.sh` 9 of 9 on https, http and behind nginx; `rehearse-dropin.sh` behind Traefik 67 of 67; upgrade under two people passed. **Trivy 0.77.0:**
+0 High or Critical with a fix available in either image (those without a fix, and the optional sidecars, are not counted).
+
+**Windows 11 VM** (evaluation, no graphics card): `msi-test.ps1 -NoAlways` 0 failed checks; 0.9.3, then 1.0.0 over it: exit 0; published 0.7.0, 1.0.0 over it, back to 0.7.0: 0 of 7 settings
+files changed, 11 of 11 user values kept at every step, 0.7.0 over 1.0.0 refused. (In a first run 10 of 11: the script had killed 0.7.0 Docs before it wrote the file the value goes into.)
+Not repeated on Windows 10, where 0.9.2 passed (section 13).
+
+**The APK**, release key (certificate `eea6024c...5a497`), version code 2, over 0.9.3 on `HRM_Dev_33`: view, send, readonly, picker, both typed words in the saved file each time. View and send needed a repeat: with two
+virtual machines running, the script typed before the document was open (view) and before the keyboard was up (send: its taps moved the caret in the text). One word in some pairs came out in the other keyboard layout, as before. No real phone.
+
+**The two plugins** are signed with the project key; the signer in both packages is the key in `brand.toml`.
+
+Defect found in the build scripts, fixed (c12fec47): the image builds kept an old copy of the crates after `Cargo.lock` changed, so the image build stopped.
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
-- An upgrade under people editing, other than 0.9.1 to 0.9.2 with two people in one docx (section 12).
+- An upgrade under people editing, other than two people in one docx (0.9.1 to 0.9.2, section 12; 0.9.2 to 1.0.0, section 15).
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).

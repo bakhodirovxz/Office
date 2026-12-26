@@ -32,7 +32,7 @@ Keep the same `DOCSERVER_SECRETS_DIR` (the same `./secrets`): the history chain 
   still works: in the run, a session opened before the upgrade read its document and saved a new version (version 3) on the new
   container. The editor in a browser loses its connection while the container is down and reconnects by itself: with 0.9.2, two
   people in one docx went through `docker stop` and `docker start`, kept typing, and the saved file held every word once (https, http and
-  behind nginx). The same held when 0.9.1 was stopped and removed and 0.9.2 took over the volume under the two open editors. Plan the restart for a quiet time and expect a few seconds to a minute of "reconnecting".
+  behind nginx). The same held when 0.9.1 was stopped and removed and 0.9.2 took over the volume under the two open editors, and when 1.0.0 took over from 0.9.2. Plan the restart for a quiet time and expect a few seconds to a minute of "reconnecting".
 - **A session that was already closed** cannot be used again, by design (the document read answers 404 `no such session`); that is not
   an upgrade effect.
 - **Open co-edit rooms** keep their edit log on disk (`/data/docserver/rooms/`). A restart or crash lost no edit in the Phase 9

@@ -37,6 +37,6 @@ Prints `INSTALL`, `REGISTRY`, `OPENWITH docx|xlsx|pptx|pdf`, `OPEN spaces+cyrill
 | Check | Win10 22H2 (this PC) | Windows 11 | Domain PC |
 |---|---|---|---|
 | MSI builds, WiX 5.0.2 | done, 175.8 MB | n/a | n/a |
-| INSTALL, REGISTRY, OPENWITH, OPEN, SINGLE, ALWAYS, UNINSTALL diff | passed 2026-12-24 with 0.9.2 on a clean VM, not this PC (ALWAYS by hand, pdf only; `docs/phase10/wp7-evidence.md` section 13) | 2026-12-25, VM, 0.9.2: all but the Sheets window title under load (same section) | not run: owner hardware |
+| INSTALL, REGISTRY, OPENWITH, OPEN, SINGLE, ALWAYS, UNINSTALL diff | passed 2026-12-24 with 0.9.2 on a clean VM, not this PC (ALWAYS by hand, pdf only; `docs/phase10/wp7-evidence.md` section 13) | passed 2026-12-26 with 1.0.0 on a VM (ALWAYS not run; `docs/phase10/wp7-evidence.md` section 15) | not run: owner hardware |
 | GPO XML applied | not run | not run | not run: owner hardware |
 | Windows Sandbox | not available (feature disabled) | | |
