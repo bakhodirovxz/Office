@@ -503,6 +503,8 @@ enum Rel {
     JoinOfSplit,
     /// a join that pulls an inserted paragraph into the one before it
     JoinInto,
+    /// anywhere in the part (header, note, comment) an earlier pending step made or replaced whole: nobody else can have moved it
+    Part,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -542,6 +544,11 @@ fn table_probe(s: StoryRef, tp: &P) -> Step {
 /// Split `x` into the pieces inside what `p` created (with their relative place) and the pieces outside.
 fn created(x: &Step, p: &Step) -> (Vec<(Step, Rel, Option<Step>)>, Vec<Step>) {
     let none = || (Vec::new(), vec![x.clone()]);
+    if let (Step::PartSet { id, part: Some(_) }, Some((StoryRef::Part(at), _))) = (p, x.loc())
+        && at == *id
+    {
+        return (vec![(x.clone(), Rel::Part, None)], Vec::new());
+    }
     let (Some((xs, xp)), Some((ps, pp))) = (x.loc(), p.loc()) else {
         return none();
     };
@@ -579,7 +586,8 @@ fn created(x: &Step, p: &Step) -> (Vec<(Step, Rel, Option<Step>)>, Vec<Step>) {
                 _ => none(),
             }
         }
-        Step::BlockIns { .. } => {
+        // a block replaced whole holds what is typed in it afterwards, as a new one does
+        Step::BlockIns { .. } | Step::BlockSet { .. } => {
             if xp.len() >= pp.len() && xp[..pp.len()] == pp[..] && !(matches!(x, Step::BlockIns { .. }) && xp.len() == pp.len()) {
                 one(Rel::Block(xp[pp.len()..].to_vec()), None)
             } else {
@@ -616,7 +624,7 @@ fn created(x: &Step, p: &Step) -> (Vec<(Step, Rel, Option<Step>)>, Vec<Step>) {
 /// While a carried step waits, row and column edits on its table move the index it keeps; `false` = its cell is gone.
 fn follow(m: &mut Mirror, o: &Step, src: Src) -> bool {
     if let Some((i, tail)) = &m.probe_from {
-        if let (Src::Rebased(r), Step::BlockIns { p, .. }) = (src, o)
+        if let (Src::Rebased(r), Step::BlockIns { p, .. } | Step::BlockSet { p, .. }) = (src, o)
             && r == *i
             && let Some(Step::TableMeta { p: pp, .. }) = &mut m.probe
         {
@@ -626,6 +634,10 @@ fn follow(m: &mut Mirror, o: &Step, src: Src) -> bool {
         return true;
     }
     let Some(probe) = &m.probe else { return true };
+    // an own part set comes before the row or column this step waits for: the table is where it was
+    if matches!((src, o), (Src::Rebased(_), Step::PartSet { .. })) {
+        return true;
+    }
     // the table's own block was inserted by an earlier pending step: wait for its rebased form
     if let (Src::Inv(i), Step::BlockDel { p: bp, .. }, Some((ps, pp))) = (src, o, probe.loc())
         && o.loc().is_some_and(|(s, _)| s == ps)
@@ -716,12 +728,21 @@ fn restore(x: &Step, rel: &Rel, q: &[Step], orig: &Step) -> Vec<Step> {
             }
         }
         Rel::Block(tail) => {
-            let Some(Step::BlockIns { p, .. }) = q.iter().find(|s| matches!(s, Step::BlockIns { .. })) else {
+            let Some(Step::BlockIns { p, .. } | Step::BlockSet { p, .. }) =
+                q.iter().find(|s| matches!(s, Step::BlockIns { .. } | Step::BlockSet { .. }))
+            else {
                 return vec![];
             };
             let mut np = p.clone();
             np.extend(tail);
             vec![with_path(x, np)]
+        }
+        Rel::Part => {
+            if q.iter().any(|s| matches!(s, Step::PartSet { .. })) {
+                vec![x.clone()]
+            } else {
+                vec![]
+            }
         }
         Rel::JoinOfSplit => {
             let Some(Step::Split { p, off, .. }) = q.iter().find(|s| matches!(s, Step::Split { .. })) else {
@@ -859,7 +880,11 @@ pub fn rebase_apply(tags: &[u64], pending: &[Step], remote: &[Step], d: &mut wor
                 if m.is_some() {
                     next.extend(match &invs[j] {
                         Some(inv) => through(vec![(x, m)], inv, false, Src::Inv(j)),
-                        None => vec![(x, m)],
+                        // the table was replaced whole: its place is taken from that step's rebased form, as for a new one
+                        None => match &pending[j] {
+                            Step::BlockSet { s, p, .. } => through(vec![(x, m)], &Step::BlockDel { s: *s, p: p.clone() }, false, Src::Inv(j)),
+                            _ => vec![(x, m)],
+                        },
                     });
                     continue;
                 }
@@ -1002,5 +1027,48 @@ mod tests {
         let (r, d) = rebase(vec![ins(1, 0, "lost")], &[del]);
         assert!(r.is_empty());
         assert_eq!(d[0].text, "lost");
+    }
+
+    /// An own pending step that replaces a table (or makes a part) whole does not drop what its user did in it afterwards (WP10 seed 2).
+    #[test]
+    fn edits_in_an_own_replaced_table_or_part_survive() {
+        use wordcraft_doc::{Block, Document, Part, Table};
+        let (body, part) = (StoryRef::Body, StoryRef::Part(77));
+        let cell = || wordcraft_doc::Cell { blocks: vec![std::sync::Arc::new(Block::Para(Default::default()))], ..Default::default() };
+        let row = || Row { cells: vec![cell(), cell()], ..Default::default() };
+        let table = std::sync::Arc::new(Block::Table(Table { grid: vec![100.0, 100.0], rows: vec![row(), row()], ..Default::default() }));
+        let mut base = Document::from_text("one\ntwo\nthree");
+        base.body[1] = table.clone();
+        for (s, at, first) in [
+            (body, 1, Step::BlockSet { s: body, p: vec![1], block: table.clone() }),
+            (part, 0, Step::PartSet { id: 77, part: Some(Box::new(Part { blocks: vec![table.clone()], ..Default::default() })) }),
+        ] {
+            let typed = |p: P, off: usize, t: &str| Step::TextIns {
+                s,
+                p,
+                off,
+                text: t.into(),
+                runs: vec![wordcraft_doc::Run { len: t.len(), props: Default::default() }],
+                objs: vec![],
+            };
+            let pending = vec![
+                first,
+                typed(vec![at, 0, 1, 0], 0, "a"),
+                typed(vec![at, 0, 1, 0], 1, "b"),
+                Step::RowIns { s, p: vec![at], row: 1, data: row() },
+                typed(vec![at, 1, 0, 0], 0, "c"),
+                typed(vec![at, 1, 0, 0], 1, "d"),
+            ];
+            // another user's paragraph above moves the body's table down
+            let remote = [Step::BlockIns { s: body, p: vec![0], block: std::sync::Arc::new(Block::Para(Default::default())) }];
+            let mut d = base.clone();
+            crate::apply::apply(&mut d, &remote[0]).expect("remote");
+            let r = rebase_apply(&[1, 2, 3, 4, 5, 6], &pending, &remote, &mut d);
+            assert!(r.dropped.is_empty() && r.failed.is_empty(), "{s:?}: {:?} {:?}", r.dropped, r.failed);
+            let blocks = if s == body { &d.body[2] } else { &d.parts[&77].blocks[0] };
+            let t = blocks.as_table().expect("table");
+            let text = |r: usize, c: usize| t.rows[r].cells[c].blocks[0].as_para().expect("para").text.clone();
+            assert_eq!((t.rows.len(), text(0, 1), text(1, 0)), (3, "ab".into(), "cd".into()));
+        }
     }
 }

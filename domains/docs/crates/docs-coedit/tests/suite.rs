@@ -502,3 +502,34 @@ fn selection_is_mapped_through_remote_steps() {
     room.settle();
     assert_eq!(room.sess[0].sel.focus.off, 23);
 }
+
+/// What an editor typed into a header or a footnote it had just made itself stays when another user's edit arrives before the server has
+/// all of it (WP10 seed 2: 86 groups typed into a header made offline were dropped, though nobody had touched that place).
+#[test]
+fn typing_in_a_part_made_by_an_own_pending_group_survives() {
+    for (id, what) in [("insert.createHeader", "header"), ("references.footnote", "footnote")] {
+        let mut room = Room::new(&base_text(), 2);
+        room.edit(0, |s| {
+            sel(s, &[1], 3, 3);
+            cmd(s, id);
+        });
+        for c in ["n", "e", "w", " ", "t", "x", "t"] {
+            room.edit(0, |s| {
+                s.run("text.insert", &json!({"text": c})).expect("type");
+            });
+        }
+        room.edit(0, |s| cmd(s, "text.backspace"));
+        assert!(matches!(room.sess[0].sel.focus.story, StoryRef::Part(_)), "{what}: the caret is in the new part");
+        room.edit(1, |s| typ(s, &[0], 5, "BBB"));
+        room.send(1);
+        room.settle();
+        assert!(room.converged(), "{what}");
+        assert_eq!(room.told.concat(), "", "{what}: nothing dropped");
+        let d = &room.sess[1].doc;
+        assert!(
+            d.parts.values().any(|p| p.blocks.iter().any(|b| docs_coedit::step::block_text(b).contains("ew tx"))),
+            "{what}: the text is in the part"
+        );
+        assert!(text_of(d, 0).contains("BBB"));
+    }
+}
