@@ -375,6 +375,30 @@ test('drops are reported: text typed into a paragraph another user deleted (C6),
   await closeAll([a, b]);
 });
 
+// WP10 F10 (seed 2, 86 groups): what Bob typed into a header he had made while offline was dropped at the merge, though nobody had touched it
+test('text typed offline into a header and a footnote made offline stays when another user typed meanwhile (WP10 F10)', async () => {
+  const key = newKey();
+  const a = await open(key, 'ua', 'Alice');
+  const b = await open(key, 'ub', 'Bob');
+  await converged([a, b]);
+  await b.ctx.setOffline(true);
+  await expect(b.wr.locator('#co-net')).toHaveText(/Offline/, { timeout: 30_000 });
+  await focus(b);
+  for (const id of ['references.footnote', 'insert.createHeader']) {
+    expect((await run(b, id)).ok, id).toBe(true);
+    for (const text of ['kept', ' ', 'words']) expect((await run(b, 'text.insert', { text })).ok).toBe(true);
+  }
+  expect((await probe(b)).pending).toBeGreaterThan(6);
+  await focus(a); await run(a, 'caret.docEnd'); await typeIn(a, ' meanwhile', 20);
+  await expect.poll(async () => (await probe(a)).pending, { timeout: 15_000 }).toBe(0);
+  await b.ctx.setOffline(false);
+  const p = await converged([a, b]);
+  expect(p.text).toContain('meanwhile');
+  expect((await probe(b)).stats.dropped, 'steps dropped at the merge').toBe(0);
+  await expect(b.wr.locator('#co-notice textarea')).toHaveCount(0);
+  await closeAll([a, b]);
+});
+
 test('long poll: a tab whose WebSocket never gets through (a proxy without Upgrade) co-edits over the long poll', async () => {
   const key = newKey();
   const a = await open(key, 'ua', 'Alice');
