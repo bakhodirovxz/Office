@@ -56,9 +56,10 @@ application id or the signing keys. Anything of that kind is a MINOR release (a 
    (`docker load`) without a digest check, so the notes must tell the operator to run `sha256sum -c SHA256SUMS` first, or to pull
    by `name@sha256:...` (SC1). Publish the digest of every image in the release notes.
    **Scan every image** (SC2): run an image scanner (trivy or grype) on the docserver and converter images, record the result and the
-   base-image digest in the notes, and fail the release on a fixable High or Critical. Nothing here scans yet (it needs the tool and
-   network access), so until a scanner is wired in the notes say "not scanned". Rebuild on a base-image digest bump or a security
+   base-image digest in the notes, and fail the release on a fixable High or Critical. Rebuild on a base-image digest bump or a security
    advisory, and at least once a quarter while a version is supported; a rebuild is a PATCH release (section 3).
+   How: `docker save <image> -o x.tar`, then `trivy image --input x.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed`.
+   It reads the Debian packages only; the Rust crates are covered by `cargo deny`.
 5. Sanitize for publication with the publish script (`E:/office-publish/publish.sh`; it removes HRM-specific details). Never push
    by any other route.
 6. Owner OK for this exact release (files, notes, digests).

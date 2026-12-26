@@ -6,7 +6,7 @@ schema = 1
 [product]
 id = "hoshiya"
 name = "Hoshiya"
-version = "0.9.3"
+version = "1.0.0"
 # MSI UpgradeCode: FROZEN. Never change it, or a new MSI no longer upgrades the installed one. (It is the value the first pilot MSIs derived from the id.)
 upgrade_code = "{2EA291EA-35AE-59D4-AB3E-09D1AE815A49}"
 vendor = "Hoshiya contributors"
@@ -88,7 +88,7 @@ ink = "#101828"
 # owner's, so the reverse-DNS form of the project's GitHub home). Permanent once published. The label is [product].name.
 [android]
 application_id = "io.github.bakhodirovxz.hoshiya"
-version_code = 1
+version_code = 2
 
 # Upstream community chrome. All off in our builds.
 [chrome]

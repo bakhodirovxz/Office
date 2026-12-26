@@ -2,7 +2,7 @@
 # The entrypoint builds the config from ONLYOFFICE-style env when JWT_SECRET(_FILE) is set (docs/phase5/dropin.md D6).
 # Nothing is fetched here: the binary and the dists are built on the host and copied in (the dev PC's proxy breaks TLS in containers).
 # Run it with a read-only root: only /data (sessions, audit log) and /tmp (conversion scratch) are written.
-FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 # build.sh fills these from brand/brand.toml and git; the digest above is refreshed by the rule in packaging/images/README.md
 ARG VERSION=unknown
 ARG REVISION=unknown

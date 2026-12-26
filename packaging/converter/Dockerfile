@@ -2,7 +2,7 @@
 # Built like the document server image: nothing is fetched here, build.sh compiles on the host in an offline rust container.
 # Run it with a read-only root: only /tmp (work and store dirs, set them there in convert.toml) is written; the document CLIs
 # run in a private job directory under it. Server mode needs a config file (docs/phase3/api.md); an example is in the README.
-FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG VERSION=unknown
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="hoshiya-converter" \

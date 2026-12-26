@@ -302,6 +302,10 @@ release still needs its own OK.
 **Owner, 2026-12-25:** skip the C1 VM checklist (C1 goes to the gate "fixed, unverified"); sign the APK with the release key; for now the
 clean-server check stays on virtual machines on this PC (P10-O9: no separate server or second machine yet).
 
+**Owner, 2026-12-26:** fix the Docs load, build 0.9.3 and sign its APK; continue the remaining work without waiting for an answer; and for the
+phase gate and the 1.0.0 release as well, "take the most suitable solution and continue". Decisions taken under this are written with
+their reasons in `docs/phase10/gate-review.md`; a criterion that was not met is not reported as passed.
+
 ## 7. Carry-overs and where they go
 
 | Item | Where | Why |

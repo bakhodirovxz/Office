@@ -2,7 +2,7 @@
 # Debian packages come over plain http from deb.debian.org; apt verifies the GPG signatures, so the TLS-intercepting
 # proxy on the dev PC does not matter. The versions are pinned; if the mirror drops one (security updates replace
 # it), rebuild against snapshot.debian.org (see SOURCES.md).
-FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8
 RUN apt-get update \

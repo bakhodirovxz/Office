@@ -248,7 +248,7 @@ install, 27 registrations, "Open with", uninstall (0 of 457 registry lines left)
 (Sheets: file name not in the title within 45 s, first and second window), run 2 failed 1 (Sheets, second window). Alone, Sheets shows the name in 1.3 s
 (8 s the first time after an install). Upgrade was not run here.
 
-**Open defect behind it: Docs keeps a processor core busy when it only has the focus and there is no graphics card** (Windows draws in software).
+**Defect behind it (fixed in 0.9.3, section 14): Docs keeps a processor core busy when it only has the focus and there is no graphics card** (Windows draws in software).
 Idle Docs in front: 77-86 % of the one core, all in the interface thread; minimised: 0 %; Sheets and Slides in front: 0 %. With Docs in
 front the other editors wait for the core. "Animation effects" off does not help (82 %), so it is not the caret's fade. Cause not found
 (constant redraw or one very slow frame per caret blink); `docs/phase4/mobile-evidence.md` item 5 noted a similar load on slow phones. Likely
@@ -261,6 +261,23 @@ the keyboard's Russian layout, as in section 12). The web parts are the 0.9.2 bu
 
 These are ordinary installs on a machine without hostile folders. The ten hostile-folder cases of `docs/phase7/c1-c2-fix.md` were **not** run (`security-review.md` section 3a).
 
+## 14. Release candidate 0.9.3 (2026-12-26, `phase-10` 154b3489)
+
+**The Docs load is fixed (wordcraft/0944).** One frame drawn in software costs about 170-340 ms of processor time and the caret blink asked for about
+three frames a second. The caret now stays on 5.3 s after the last input. Windows 11 VM without a graphics card, Docs in front: before 77-107 % of one core; now idle
+0 %, 87 % for about 5 s after a key, then 0 %. Typing without a graphics card still costs that much. Test `an_idle_document_stops_asking_for_frames` fails without the fix.
+
+| Check (built web parts, exes, MSI and APK of 0.9.3) | Result |
+|---|---|
+| web sizes, brand | ok; Docs 391 B under its budget |
+| MSI on the Windows 11 VM, `msi-test.ps1 -NoAlways` | 0 failed checks, the Sheets titles included (0.9.2 failed 1-2) |
+| 0.9.2, then 0.9.3 over it | exit 0 |
+| published 0.7.0, 0.9.3 over it, back to 0.7.0 | 0 of 7 settings files changed, 11 of 11 user values kept at every step; 0.7.0 over 0.9.3 refused |
+| APK signed with the release key, installed over 0.9.2 on `HRM_Dev_33` | send, readonly, picker: both typed words in the saved file; view: nothing typed in the first run (the script typed before the first, cold open ended), both words in the repeat. One word of each pair came out in the other keyboard layout, as in section 12 |
+| Trivy on the 0.9.2 docserver image | 32 High or Critical in Debian packages, several with a fix: the base image was refreshed for 1.0.0 |
+
+No images were made of 0.9.3; the server rehearsals run on the 1.0.0 candidate instead. `[android].version_code` had stayed 1 through 0.9.1-0.9.3 against `RELEASING.md`; it is 2 from 1.0.0.
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
@@ -268,5 +285,5 @@ These are ordinary installs on a machine without hostile folders. The ten hostil
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).
-- The MSI on a domain PC; the upgrade on Windows 11; the ten hostile-folder cases of the machine folder (section 13).
+- The MSI on a domain PC; the ten hostile-folder cases of the machine folder (section 13).
 - Linux enforcement of `DOCSERVER_ENGINE_MAX_MEM_MB` against real hostile files (the security review says the same).
