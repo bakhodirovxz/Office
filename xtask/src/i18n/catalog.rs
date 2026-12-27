@@ -25,7 +25,7 @@ pub const SOURCE_COLUMN: &str = "source";
 
 pub const APPS: [&str; 4] = ["wordcraft", "gridcraft", "pdfcraft", "deckcraft"];
 /// Catalog files, in load order. `glossary` and `shared` are scopes of their own.
-pub const SCOPES: [&str; 9] = [
+pub const SCOPES: [&str; 10] = [
     "glossary",
     "shared",
     "wordcraft",
@@ -35,6 +35,7 @@ pub const SCOPES: [&str; 9] = [
     "converter",
     "shell",
     "plugins",
+    "setup",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

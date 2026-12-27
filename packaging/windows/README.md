@@ -12,6 +12,24 @@ powershell -File scripts/build-msi.ps1                       # -> E:\office-targ
 
 The pilot MSI is **unsigned** (owner, 2026-10-22). `-SignThumbprint <sha1>` signs the exes and the MSI with `scripts/sign.ps1` when a certificate exists.
 
+## Setup EXEs, one per product (for people who install by hand)
+
+`scripts/build-setup.sh` wraps a finished MSI in one EXE (`services/setup`); IT keeps using the MSIs. One EXE each for the suite, the Office
+add-in and the keyboard (owner, 2026-12-27; it replaces the plan of one EXE for all three). No WiX Burn: its engine (MS-RL) would ship inside.
+
+```
+scripts/build-setup.sh <out.exe> "<product name>" <X.Y.Z> <x64.msi> [arm64.msi]
+```
+
+- It unpacks the MSI, under its own file name, to a new folder in `%TEMP%`, keeps the file open so that nobody can change, move or delete it, compares it with the
+  embedded bytes, runs `msiexec /i` on it, deletes the folder and shows the result in the Windows display language (uz-Latn, uz-Cyrl, ru, en;
+  `i18n/setup.tsv`). The MSI decides about administrator rights, upgrades and uninstalling, exactly as when it is opened itself.
+- With an ARM64 MSI too (the keyboard) it picks the package for the PC's processor.
+- Arguments go to `msiexec` (`/qn /norestart` is silent and shows no message); the exit code is `msiexec`'s. Log: `%TEMP%\<product>-setup.log`.
+- Known limit: the same version installed before from an MSI that was renamed gives error 1603 (Windows Installer compares the file name);
+  uninstall it first. Another version is not affected.
+- Unsigned, like the MSIs: SmartScreen warns, and Smart App Control can block it. Sign the MSI first, then the EXE (`scripts/sign.ps1`).
+
 ## Default associations XML (documented, NOT deployed)
 
 `default-associations.xml` is the file for the Group Policy setting *Computer Configuration > Administrative Templates > Windows Components > File Explorer >

@@ -1267,10 +1267,10 @@ pub fn merge_report(
         }
     }
     for (scope, rows) in cat.scopes.iter_mut() {
-        // the glossary and our own converter, shell and plugin-host catalogs have no upstream to disappear from
+        // the glossary and our own converter, shell, plugin-host and setup catalogs have no upstream to disappear from
         if matches!(
             scope.as_str(),
-            "glossary" | "converter" | "shell" | "plugins"
+            "glossary" | "converter" | "shell" | "plugins" | "setup"
         ) {
             continue;
         }

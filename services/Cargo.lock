@@ -2779,6 +2779,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "suite-setup"
+version = "0.1.0"
+dependencies = [
+ "suite-core",
+ "sys-locale",
+ "toml 1.1.8+spec-1.1.0",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
 name = "suite-winsec"
 version = "0.1.0"
 dependencies = [
