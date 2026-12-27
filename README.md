@@ -143,6 +143,8 @@ Release notes and checksums: [suite 1.0.1](https://github.com/bakhodirovxz/Offic
 `docker load`; they are not in a registry yet. Server installation: [docs/ops/install.md](docs/ops/install.md). The Android app is not a public download.
 
 - The installers are not signed yet, so Windows SmartScreen warns: "More info" > "Run anyway". Check the download against `SHA256SUMS`.
+- For the same reason a PC with Smart App Control (Windows 11) or an application control policy can refuse them, with installer error 1625, 1722
+  or 1723. See the [1.0.1 notes](docs/release/1.0.1.md).
   See the [code signing policy](CODE-SIGNING-POLICY.md).
 - The add-in installs per user without admin rights and adds its own ribbon tab. With nothing selected, "Cyrillic to Latin"
   converts the whole file and rewrites 1995 Latin in the 2026 letters (English paragraphs keep their Latin).

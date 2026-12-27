@@ -310,6 +310,23 @@ virtual machines running, the script typed before the document was open (view) a
 
 Defect found in the build scripts, fixed (c12fec47): the image builds kept an old copy of the crates after `Cargo.lock` changed, so the image build stopped.
 
+## 16. PCs that block unsigned code (2026-12-27)
+
+Reported: keyboard installer error 1722 on a Surface Pro 10 with a Core Ultra 7 (an Intel x64 PC, so not the ARM question). Reproduced on
+the Windows 11 VM with an App Control policy made from Microsoft's own example `SmartAppControl.xml`, without the cloud reputation rule
+(so the result does not depend on what the service knows) and without the lockdown rule that Microsoft says to remove. Control: an unsigned
+test program ran before the policy, was blocked under it, and ran again after it was removed; a Windows program always ran.
+
+| Published package | No policy | Policy | Policy, the MSI file itself allowed |
+|---|---|---|---|
+| keyboard 0.4.1 x64 | installs | 1625 | **1722**: `Reg_x64`, `regsvr32` code 3, Code Integrity names `kbd.dll` |
+| Office add-in 0.2.2 | installs | 1625 | installs, but `UzTranslit.OfficeAddin.dll` and `uz_translit_ffi.dll` do not load (0x800711CF, 4559); both load without the policy |
+| suite 1.0.0 | installs (section 15) | not run | **1723**: `Machine_folder`, the custom action DLL is blocked |
+
+The third column gives the reported error exactly. **Not proven:** that this is what happened on the reported PC; that needs its
+Smart App Control state or its Code Integrity event 3077. The decision of the real Smart App Control cloud service about our files was not tested.
+Fix: sign every EXE, DLL and MSI with a certificate of a public CA (SignPath Foundation, P10-O3).
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
