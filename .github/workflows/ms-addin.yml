@@ -1,6 +1,7 @@
 # Microsoft Office add-in: built from source on a GitHub-hosted Windows runner, for SignPath Foundation signing
 # (docs/ms-addin/CODE-SIGNING-POLICY.md, docs/ms-addin/install.md).
-# `workflow_dispatch` only, and untested until the repository is public. This file is source: SignPath reviews it.
+# Runs on an `addin-v*` tag, on a push to branch `office-addin`, and by hand (`workflow_dispatch` only works once this file is on the
+# default branch). This file is source: SignPath reviews it.
 #
 # One job, so the signed DLLs go into the MSI without another artifact round trip:
 #   build + test -> upload the 3 DLLs unsigned -> [SignPath: sign the DLLs] -> MSI from the (signed) DLLs ->
@@ -12,6 +13,9 @@
 name: ms-addin
 
 on:
+  push:
+    tags: ["addin-v*"]
+    branches: [office-addin]
   workflow_dispatch:
     inputs:
       signpath_submit:
