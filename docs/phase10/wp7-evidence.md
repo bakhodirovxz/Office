@@ -327,10 +327,28 @@ The third column gives the reported error exactly. **Not proven:** that this is 
 Smart App Control state or its Code Integrity event 3077. The decision of the real Smart App Control cloud service about our files was not tested.
 Fix: sign every EXE, DLL and MSI with a certificate of a public CA (SignPath Foundation, P10-O3).
 
+## 17. The 1.0.1 candidate (2026-12-27, `phase-10` 51e9b9b3)
+
+Everything was rebuilt from 51e9b9b3 (later commits change documents only). Images `ef206137c160` (docserver) and `b849e6ceb1f5`
+(converter); MSI SHA-256 `c178d6de...79ee25`.
+
+**Images, Docker on the host:** `rehearse-generic.sh` 9 of 9 on https, http and behind nginx; `rehearse-dropin.sh` behind Traefik 67 of 67;
+upgrade 1.0.0 to 1.0.1 under two people passed. Trivy: 0 High or Critical with a fix available in either image.
+
+**CI jobs on this PC:** all passed (deny, brand, i18n, four web builds, tests, lints, notices, sizes, co-edit, shell, document server,
+plugins, web-smoke), except `convert-e2e` at the first run: in `tls.spec.ts` the "#token= flow" test waited 60 s on a target-format
+list that stayed disabled. **Cause not found**; the failure snapshot was overwritten by later runs. The test then passed 18 of 18, and the
+whole job passed when repeated. The converter page and service did not change since 1.0.0, so 1.0.1 did not bring it. The page asks for
+the format list once and does not ask again, so one lost answer would look like this (a reload helps); that is a guess, not a finding.
+
+**Windows 11 VM:** 1.0.0, then 1.0.1 over it: exit 0. Published 0.7.0, 1.0.1 over it, back to 0.7.0: 0 of 7 settings files changed by the
+upgrade, 11 of 11 user values kept at every step, 0.7.0 over 1.0.1 refused. `msi-test.ps1 -NoAlways`: 0 failed checks.
+Not repeated: Windows 10, the fresh-server VM of section 15, the ten-minute run with three editors. No APK: 1.0.0 stays.
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
-- An upgrade under people editing, other than two people in one docx (0.9.1 to 0.9.2, section 12; 0.9.2 to 1.0.0, section 15).
+- An upgrade under people editing, other than two people in one docx (0.9.1 to 0.9.2, section 12; 0.9.2 to 1.0.0, section 15; 1.0.0 to 1.0.1, section 17).
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).
