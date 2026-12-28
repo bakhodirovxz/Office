@@ -1,0 +1,415 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: cropped pictures in .odt, .rtf and .html
+
+What is cut off a picture is written to and read from .odt (fo:clip, in the size the picture has at its own resolution) and .rtf (piccrop, or the crop properties of a shape); .html gets only the part that shows. A cropped picture of an .rtf file gets its right size.
+---
+
+diff --git a/crates/formats/src/html.rs b/crates/formats/src/html.rs
+index 0d0a9410..032a0dc5 100644
+--- a/crates/formats/src/html.rs
++++ b/crates/formats/src/html.rs
+@@ -1559,6 +1559,7 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
+                 }
+             }
+             Inline::Image(img) => {
++                let img = img.cut();
+                 o.push_str(&format!(
+                     "<img src=\"data:{};base64,{}\" alt=\"{}\" width=\"{}\" height=\"{}\">",
+                     mime_of(&img.ext),
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index 3a761c6b..cc26afc8 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -118,6 +118,42 @@ pub struct Img {
+     pub w: f32,
+     pub h: f32,
+     pub alt: String,
++    /// What is cut off at the left, top, right and bottom, as parts of the whole picture; below zero
++    /// there is blank room.
++    pub crop: [f32; 4],
++}
++
++impl Img {
++    /// The size the whole picture has when what is left of it is `w` × `h`.
++    pub fn whole(&self) -> (f32, f32) {
++        let [l, t, r, b] = self.crop;
++        (self.w / (1.0 - l - r), self.h / (1.0 - t - b))
++    }
++
++    /// The picture with what is cut off gone, for formats that can't hide it.
++    // shortcut: blank room around it is left out and a metafile stays whole; both need a drawn picture.
++    pub fn cut(&self) -> std::borrow::Cow<'_, Img> {
++        let cut = || {
++            let whole = decode_bounded(&self.data)?;
++            let [l, t, r, b] = self.crop.map(|v| v.max(0.0));
++            let (w, h) = (whole.width() as f32, whole.height() as f32);
++            let px = |v: f32| v.round().max(0.0) as u32;
++            let part = whole.crop_imm(px(l * w), px(t * h), px((1.0 - l - r) * w).max(1), px((1.0 - t - b) * h).max(1));
++            let mut data = Vec::new();
++            part.write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::Png).ok()?;
++            Some(Img { data: Arc::new(data), ext: "png".into(), crop: [0.0; 4], ..self.clone() })
++        };
++        match (self.crop != [0.0; 4]).then(cut).flatten() {
++            Some(i) => std::borrow::Cow::Owned(i),
++            None => std::borrow::Cow::Borrowed(self),
++        }
++    }
++}
++
++/// A crop that leaves some of the picture; any other is none.
++pub fn sane_crop(c: [f32; 4]) -> [f32; 4] {
++    let ok = c.iter().all(|v| v.is_finite() && v.abs() <= 100.0) && c[0] + c[2] < 0.999 && c[1] + c[3] < 0.999;
++    if ok { c } else { [0.0; 4] }
+ }
+ 
+ /// Something drawn: a shape, a text box, a group, or a picture placed beside the text. Only formats
+@@ -849,7 +885,7 @@ impl<'a> Builder<'a> {
+         Some(match &d.what {
+             Drawn::Picture(img) => {
+                 let media = self.doc.add_media(img.data.to_vec(), &img.ext);
+-                InlineObject::Image { media, w: size(d.w, 1.0), h: size(d.h, 1.0), alt: img.alt.clone(), float, crop: [0.0; 4], ole: None }
++                InlineObject::Image { media, w: size(d.w, 1.0), h: size(d.h, 1.0), alt: img.alt.clone(), float, crop: img.crop, ole: None }
+             }
+             // The text of what is drawn in a box is in the box's own ([`spill`]).
+             _ if self.in_box => return None,
+@@ -959,7 +995,7 @@ impl<'a> Builder<'a> {
+                 Inline::Image(img) => {
+                     let key = self.doc.add_media(img.data.to_vec(), &img.ext);
+                     let (w, h) = (finite_or(img.w, 72.0).clamp(1.0, 1584.0), finite_or(img.h, 72.0).clamp(1.0, 1584.0));
+-                    let obj = InlineObject::Image { media: key, w, h, alt: img.alt.clone(), float: Default::default(), crop: [0.0; 4], ole: None };
++                    let obj = InlineObject::Image { media: key, w, h, alt: img.alt.clone(), float: Default::default(), crop: img.crop, ole: None };
+                     append(&mut out, "", &CharProps::default(), Some(obj));
+                 }
+                 Inline::Anchor(name) => {
+@@ -1374,9 +1410,9 @@ fn rev_marks(doc: &Document, cp: &CharProps) -> (Option<RevMark>, Option<RevMark
+ fn drawing_of(doc: &Document, looks: &Looks, part: Option<u32>, obj: &InlineObject, member: bool) -> Option<Drawing> {
+     let (w, h, float) = obj.frame()?;
+     let what = match obj {
+-        InlineObject::Image { media, alt, .. } if member || float.wrap != Wrap::Inline => {
++        InlineObject::Image { media, alt, crop, .. } if member || float.wrap != Wrap::Inline => {
+             let data = doc.media.get(media)?;
+-            Drawn::Picture(Img { data: data.clone(), ext: media_ext(media, data), w, h, alt: alt.clone() })
++            Drawn::Picture(Img { data: data.clone(), ext: media_ext(media, data), w, h, alt: alt.clone(), crop: sane_crop(*crop) })
+         }
+         // A text box has no text boxes in it.
+         InlineObject::Shape { .. } | InlineObject::Group { .. }
+@@ -1739,14 +1775,19 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) ->
+                     }
+                     out.inlines.extend(drawing.map(|d| Inline::Drawing(Box::new(d))));
+                 }
+-                Some(InlineObject::Image { media, w, h, alt, .. }) => {
++                Some(InlineObject::Image { media, w, h, alt, crop, .. }) => {
+                     if !buf.is_empty() {
+                         out.push_text(&std::mem::take(&mut buf), &f);
+                     }
+                     match doc.media.get(media) {
+-                        Some(data) => {
+-                            out.inlines.push(Inline::Image(Img { data: data.clone(), ext: media_ext(media, data), w: *w, h: *h, alt: alt.clone() }))
+-                        }
++                        Some(data) => out.inlines.push(Inline::Image(Img {
++                            data: data.clone(),
++                            ext: media_ext(media, data),
++                            w: *w,
++                            h: *h,
++                            alt: alt.clone(),
++                            crop: sane_crop(*crop),
++                        })),
+                         None if !alt.is_empty() => buf.push_str(alt),
+                         None => {}
+                     }
+@@ -1846,9 +1887,9 @@ fn drawn_blocks(ctx: &FlowCtx<'_>, p: &Paragraph, depth: usize, out: &mut Vec<FB
+                     out.extend(text);
+                 }
+             }
+-            InlineObject::Image { media, w, h, alt, .. } if member => {
++            InlineObject::Image { media, w, h, alt, crop, .. } if member => {
+                 if let Some(data) = ctx.doc.media.get(media) {
+-                    let img = Img { data: data.clone(), ext: media_ext(media, data), w: *w, h: *h, alt: alt.clone() };
++                    let img = Img { data: data.clone(), ext: media_ext(media, data), w: *w, h: *h, alt: alt.clone(), crop: sane_crop(*crop) };
+                     out.push(FBlock::Para(Para { inlines: vec![Inline::Image(img)], ..Default::default() }));
+                 }
+             }
+@@ -2200,6 +2241,41 @@ pub fn image_px(data: &[u8]) -> Option<(u32, u32)> {
+     image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_dimensions().ok()
+ }
+ 
++/// The size a picture has by itself, in points: its pixels at the resolution its file gives, 96 to the
++/// inch without one. `None` for a metafile.
++pub fn natural_size(data: &[u8]) -> Option<(f32, f32)> {
++    let (w, h) = image_px(data)?;
++    let num = |at: usize, n: usize| data.get(at..at + n).map(|b| b.iter().fold(0u32, |v, b| (v << 8) | u32::from(*b)));
++    let per_inch = |unit: u8, x: u32, y: u32| {
++        let k = match unit {
++            1 => 1.0,
++            2 => 2.54,
++            _ => 0.0254,
++        };
++        Some((x as f32 * k, y as f32 * k)).filter(|(x, y)| (1.0..=10_000.0).contains(x) && (1.0..=10_000.0).contains(y))
++    };
++    let density = || {
++        if data.get(6..11) == Some(b"JFIF\0") {
++            return per_inch(*data.get(13).filter(|u| matches!(u, 1 | 2))?, num(14, 2)?, num(16, 2)?);
++        }
++        if !data.starts_with(b"\x89PNG") {
++            return None;
++        }
++        // The chunks before the pixels.
++        let mut at = 8usize;
++        for _ in 0..64 {
++            match data.get(at + 4..at + 8)? {
++                b"pHYs" => return per_inch(0, num(at + 8, 4)?, num(at + 12, 4)?).filter(|_| data.get(at + 16) == Some(&1)),
++                b"IDAT" => return None,
++                _ => at = at.checked_add(num(at, 4)? as usize)?.checked_add(12)?,
++            }
++        }
++        None
++    };
++    let (dx, dy) = density().unwrap_or((96.0, 96.0));
++    Some((w as f32 * 72.0 / dx, h as f32 * 72.0 / dy))
++}
++
+ /// Largest allocation one decoded picture may make when it is re-encoded on export: the `image`
+ /// crate's default, stated here so the bound doesn't depend on a library default that may change.
+ const MAX_DECODE_ALLOC: u64 = 512 << 20;
+@@ -2236,7 +2312,7 @@ pub fn make_img(data: impl Into<Arc<Vec<u8>>>, w: Option<f32>, h: Option<f32>, a
+         h *= FIT_WIDTH / w;
+         w = FIT_WIDTH;
+     }
+-    Some(Img { data, ext: ext.to_string(), w: w.clamp(1.0, 1584.0), h: h.clamp(1.0, 1584.0), alt: alt.to_string() })
++    Some(Img { data, ext: ext.to_string(), w: w.clamp(1.0, 1584.0), h: h.clamp(1.0, 1584.0), alt: alt.to_string(), crop: [0.0; 4] })
+ }
+ 
+ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index 4c562599..800545d4 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -591,8 +591,12 @@ impl Writer {
+                 Inline::Image(img) => {
+                     let href = self.picture(img);
+                     let n = self.pictures.len();
++                    let style = match clip_prop(img) {
++                        c if c.is_empty() => c,
++                        c => format!(" draw:style-name=\"gr{}\"", index_of(&mut self.graphic_styles, c)),
++                    };
+                     out.push_str(&format!(
+-                        "<draw:frame draw:name=\"Image{n}\" text:anchor-type=\"as-char\" svg:width=\"{}\" svg:height=\"{}\" draw:z-index=\"0\"><draw:image xlink:href=\"{href}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>",
++                        "<draw:frame{style} draw:name=\"Image{n}\" text:anchor-type=\"as-char\" svg:width=\"{}\" svg:height=\"{}\" draw:z-index=\"0\"><draw:image xlink:href=\"{href}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>",
+                         pt(img.w),
+                         pt(img.h)
+                     ));
+@@ -705,6 +709,7 @@ impl Writer {
+             }
+             Drawn::Picture(img) => {
+                 let href = self.picture(img);
++                style.push_str(&clip_prop(img));
+                 let n = index_of(&mut self.graphic_styles, style);
+                 let alt = if img.alt.is_empty() { String::new() } else { format!("<svg:desc>{}</svg:desc>", x(&img.alt)) };
+                 out.push_str(&format!(
+@@ -2590,7 +2595,10 @@ impl DrawSt {
+         }
+         let (w, h) = (self.size.0, self.size.1);
+         if let Some(data) = self.image {
+-            let img = make_img(data, w, h, &alt)?;
++            let mut img = make_img(data, w, h, &alt)?;
++            if let Some((c, (nw, nh))) = prop("fo:clip").and_then(clip_of).zip(model::natural_size(&img.data)) {
++                img.crop = model::sane_crop([c[3] / nw, c[0] / nh, c[1] / nw, c[2] / nh]);
++            }
+             let (x, y, rot) = turned(&self.transform, self.place, img.w, img.h);
+             (float.x, float.y, float.rot) = (x, y, rot);
+             return Some((x, y, Drawing { w: img.w, h: img.h, float, what: Drawn::Picture(img) }));
+@@ -2734,6 +2742,24 @@ fn turned(t: &str, place: (f32, f32), w: f32, h: f32) -> (f32, f32, f32) {
+     (cx - w / 2.0, cy - h / 2.0, ((turn * 100.0).round() / 100.0).rem_euclid(360.0))
+ }
+ 
++/// `fo:clip` for a picture with parts cut off: the lengths at its top, right, bottom and left in the
++/// size it has by itself (measured in Word and LibreOffice).
++// shortcut: a metafile, which has no such size here, is shown whole; needs the size in its header.
++fn clip_prop(img: &model::Img) -> String {
++    let [l, t, r, b] = img.crop;
++    match model::natural_size(&img.data).filter(|_| img.crop != [0.0; 4]) {
++        Some((w, h)) => format!(" fo:clip=\"rect({}, {}, {}, {})\"", pt(t * h), pt(r * w), pt(b * h), pt(l * w)),
++        None => String::new(),
++    }
++}
++
++/// The four lengths of an `fo:clip`, points: top, right, bottom, left.
++fn clip_of(v: &str) -> Option<[f32; 4]> {
++    let inner = v.trim().strip_prefix("rect(")?.strip_suffix(')')?;
++    let mut parts = inner.split([',', ' ']).filter(|p| !p.is_empty()).map(|p| if p == "auto" { Some(0.0) } else { length(p) });
++    Some([parts.next()??, parts.next()??, parts.next()??, parts.next()??])
++}
++
+ /// What a `draw:custom-shape` is.
+ struct Custom {
+     kind: ShapeKind,
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index 174da050..25776b41 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -560,16 +560,20 @@ impl Writer {
+                 (buf, "\\pngblip")
+             }
+         };
++        // The size is the whole picture's, and what is cut off comes off it.
++        let (w, h) = img.whole();
+         // Pixels; of a metafile, hundredths of a millimetre.
+         let (pw, ph) = match img.ext.as_str() {
+-            "emf" | "wmf" => ((img.w * 2540.0 / 72.0).round() as u32, (img.h * 2540.0 / 72.0).round() as u32),
++            "emf" | "wmf" => ((w * 2540.0 / 72.0).round() as u32, (h * 2540.0 / 72.0).round() as u32),
+             _ => model::image_px(&data).unwrap_or((1, 1)),
+         };
+-        out.push_str(&format!(
+-            "{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}\n",
+-            (img.w * 20.0).round() as i64,
+-            (img.h * 20.0).round() as i64
+-        ));
++        let twips = |v: f32| (v * 20.0).round() as i64;
++        out.push_str(&format!("{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}", twips(w), twips(h)));
++        if img.crop != [0.0; 4] {
++            let [l, t, r, b] = img.crop;
++            out.push_str(&format!("\\piccropl{}\\piccropt{}\\piccropr{}\\piccropb{}", twips(l * w), twips(t * h), twips(r * w), twips(b * h)));
++        }
++        out.push('\n');
+         for chunk in data.chunks(64) {
+             for b in chunk {
+                 out.push_str(&format!("{b:02x}"));
+@@ -1054,7 +1058,10 @@ impl Writer {
+             Drawn::Picture(img) => {
+                 p.push_str(&sp("shapeType", 75));
+                 let mut pict = String::new();
+-                self.picture(img, &mut pict);
++                self.picture(&model::Img { crop: [0.0; 4], ..img.clone() }, &mut pict);
++                for (name, v) in CROP_PROPS.iter().zip(img.crop).filter(|(_, v)| *v != 0.0) {
++                    p.push_str(&sp(name, (v * 65_536.0).round() as i64));
++                }
+                 p.push_str(&(sp("pib", pict) + &sp("fLine", 0)));
+                 out.push_str(&p);
+             }
+@@ -1504,6 +1511,9 @@ struct ShapeSt {
+     children: Vec<(f32, f32, Drawing)>,
+ }
+ 
++/// The shape properties for what is cut off a picture at the left, top, right and bottom, in 65536ths.
++const CROP_PROPS: [&str; 4] = ["cropFromLeft", "cropFromTop", "cropFromRight", "cropFromBottom"];
++
+ impl ShapeSt {
+     fn num(&self, name: &str) -> Option<f32> {
+         self.props.get(name)?.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+@@ -1615,7 +1625,11 @@ impl ShapeSt {
+             }
+             return Some((x, y, Drawing { w, h, float, what: Drawn::Group { w, h, children } }));
+         }
++        let crop = CROP_PROPS.map(|n| self.num(n));
+         if let Some(mut img) = self.pict {
++            if crop.iter().any(Option::is_some) {
++                img.crop = model::sane_crop(crop.map(|v| v.unwrap_or(0.0) / 65_536.0));
++            }
+             img.alt = std::mem::take(&mut float.alt.text);
+             return Some((x, y, Drawing { w, h, float, what: Drawn::Picture(img) }));
+         }
+@@ -2016,6 +2030,8 @@ struct Reader {
+     /// It only holds the place of the drawing before it, which is in line with the text.
+     pict_stand_in: bool,
+     pict_w: Option<f32>,
++    /// What is cut off at the left, top, right and bottom, points before the scaling.
++    pict_crop: [f32; 4],
+     pict_h: Option<f32>,
+     pict_sx: f32,
+     pict_sy: f32,
+@@ -2669,9 +2685,18 @@ impl Reader {
+         }
+         let sx = if self.pict_sx > 0.0 { self.pict_sx / 100.0 } else { 1.0 };
+         let sy = if self.pict_sy > 0.0 { self.pict_sy / 100.0 } else { 1.0 };
+-        let w = self.pict_w.map(|v| v * sx);
+-        let h = self.pict_h.map(|v| v * sy);
+-        if let Some(img) = make_img(data, w, h, "") {
++        // The size is the whole picture's; what is cut off comes off it, before the scaling.
++        let natural = if self.pict_crop == [0.0; 4] { None } else { model::natural_size(&data) };
++        let (gw, gh) = (self.pict_w.or(natural.map(|n| n.0)), self.pict_h.or(natural.map(|n| n.1)));
++        let [l, t, r, b] = self.pict_crop;
++        let crop = match (gw, gh) {
++            (Some(w), Some(h)) => model::sane_crop([l / w, t / h, r / w, b / h]),
++            _ => [0.0; 4],
++        };
++        let w = gw.map(|v| v * sx * (1.0 - crop[0] - crop[2]));
++        let h = gh.map(|v| v * sy * (1.0 - crop[1] - crop[3]));
++        if let Some(mut img) = make_img(data, w, h, "") {
++            img.crop = crop;
+             if shape {
+                 if let Some(s) = self.shapes.last_mut().filter(|s| s.name == "pib") {
+                     s.pict = Some(img);
+@@ -3144,6 +3169,7 @@ impl Reader {
+                     self.pict_stand_in = false;
+                     self.pict_w = None;
+                     self.pict_h = None;
++                    self.pict_crop = [0.0; 4];
+                     self.pict_sx = 0.0;
+                     self.pict_sy = 0.0;
+                 }
+@@ -3307,6 +3333,10 @@ impl Reader {
+                     "emfblip" | "wmetafile" => self.pict_kind = 3,
+                     "picwgoal" => self.pict_w = Some(pv.clamp(1, 31_680) as f32 / 20.0),
+                     "pichgoal" => self.pict_h = Some(pv.clamp(1, 31_680) as f32 / 20.0),
++                    "piccropl" | "piccropt" | "piccropr" | "piccropb" => {
++                        let k = "ltrb".find(w.trim_start_matches("piccrop")).unwrap_or(0);
++                        self.pict_crop[k] = pv.clamp(-3_168_000, 3_168_000) as f32 / 20.0;
++                    }
+                     "picscalex" => self.pict_sx = pv.clamp(1, 1000) as f32,
+                     "picscaley" => self.pict_sy = pv.clamp(1, 1000) as f32,
+                     _ => {}
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index fca110cd..ad7db3f8 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -1079,6 +1079,48 @@ fn drawings_are_read_back() {
+     assert_eq!(all(&d).iter().map(|s| s.4.as_str()).collect::<Vec<_>>(), ["out|in"]);
+ }
+ 
++/// A picture with parts cut off, in the text and beside it, keeps them hidden; `.html` gets what shows.
++#[test]
++fn a_cropped_picture_stays_cropped() {
++    use wordcraft_doc::para::{Anchor, Float, InlineObject, Wrap};
++    // 200 dots to the inch: the size ODF counts what is cut off in.
++    let mut png = Vec::new();
++    image::DynamicImage::new_rgb8(100, 50).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
++    let mut chunk = b"pHYs".to_vec();
++    chunk.extend([0, 0, 0x1e, 0xc2, 0, 0, 0x1e, 0xc2, 1]);
++    let crc = chunk.iter().fold(!0u32, |c, b| (0..8).fold(c ^ u32::from(*b), |c, _| if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 }));
++    png.splice(33..33, [&9u32.to_be_bytes()[..], &chunk, &(!crc).to_be_bytes()].concat());
++    let size = crate::model::natural_size(&png).unwrap();
++    assert!((size.0 - 36.0).abs() < 0.01 && (size.1 - 18.0).abs() < 0.01, "{size:?}");
++    let mut doc = Document::from_text("body");
++    let media = doc.add_media(png, "png");
++    let beside = Float { wrap: Wrap::Square, h_rel: Anchor::Page, v_rel: Anchor::Paragraph, x: 30.0, y: 50.0, ..Default::default() };
++    let want = [([0.1f32, 0.2, 0.3, 0.05], beside), ([-0.1, 0.0, 0.0, -0.2], Float::default())];
++    for (crop, float) in want.clone() {
++        let pic = InlineObject::Image { media: media.clone(), w: 60.0, h: 40.0, alt: String::new(), float, crop, ole: None };
++        doc.insert_object(&wordcraft_doc::Pos::body(0, 0), pic, &Default::default()).unwrap();
++    }
++    let seen = |d: &Document| {
++        let wordcraft_doc::Block::Para(p) = &*d.body[0] else { panic!() };
++        let pics = p.objects.iter().filter_map(|o| if let InlineObject::Image { w, h, crop, .. } = o { Some((*w, *h, *crop)) } else { None });
++        pics.collect::<Vec<_>>()
++    };
++    for ext in ["rtf", "odt"] {
++        let got = seen(&import(ext, &export(ext, &doc).unwrap().unwrap()).unwrap().unwrap());
++        assert_eq!(got.len(), 2, "{ext}");
++        for (crop, _) in &want {
++            let near = |g: &(f32, f32, [f32; 4])| {
++                (g.0 - 60.0).abs() < 0.1 && (g.1 - 40.0).abs() < 0.1 && g.2.iter().zip(crop).all(|(a, b)| (a - b).abs() < 0.003)
++            };
++            assert!(got.iter().any(near), "{ext}: {crop:?} not in {got:?}");
++        }
++    }
++    let html = import("html", &export("html", &doc).unwrap().unwrap()).unwrap().unwrap();
++    let mut px: Vec<_> = html.media.values().map(|m| crate::model::image_px(m).unwrap()).collect();
++    px.sort_unstable();
++    assert_eq!(px, [(60, 38), (100, 50)]);
++}
++
+ /// A picture wider than a 6.5" column keeps the size its file gives it, and a metafile is one.
+ #[test]
+ fn a_wide_picture_keeps_its_size() {

@@ -560,16 +560,20 @@ impl Writer {
                 (buf, "\\pngblip")
             }
         };
+        // The size is the whole picture's, and what is cut off comes off it.
+        let (w, h) = img.whole();
         // Pixels; of a metafile, hundredths of a millimetre.
         let (pw, ph) = match img.ext.as_str() {
-            "emf" | "wmf" => ((img.w * 2540.0 / 72.0).round() as u32, (img.h * 2540.0 / 72.0).round() as u32),
+            "emf" | "wmf" => ((w * 2540.0 / 72.0).round() as u32, (h * 2540.0 / 72.0).round() as u32),
             _ => model::image_px(&data).unwrap_or((1, 1)),
         };
-        out.push_str(&format!(
-            "{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}\n",
-            (img.w * 20.0).round() as i64,
-            (img.h * 20.0).round() as i64
-        ));
+        let twips = |v: f32| (v * 20.0).round() as i64;
+        out.push_str(&format!("{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}", twips(w), twips(h)));
+        if img.crop != [0.0; 4] {
+            let [l, t, r, b] = img.crop;
+            out.push_str(&format!("\\piccropl{}\\piccropt{}\\piccropr{}\\piccropb{}", twips(l * w), twips(t * h), twips(r * w), twips(b * h)));
+        }
+        out.push('\n');
         for chunk in data.chunks(64) {
             for b in chunk {
                 out.push_str(&format!("{b:02x}"));
@@ -1054,7 +1058,10 @@ impl Writer {
             Drawn::Picture(img) => {
                 p.push_str(&sp("shapeType", 75));
                 let mut pict = String::new();
-                self.picture(img, &mut pict);
+                self.picture(&model::Img { crop: [0.0; 4], ..img.clone() }, &mut pict);
+                for (name, v) in CROP_PROPS.iter().zip(img.crop).filter(|(_, v)| *v != 0.0) {
+                    p.push_str(&sp(name, (v * 65_536.0).round() as i64));
+                }
                 p.push_str(&(sp("pib", pict) + &sp("fLine", 0)));
                 out.push_str(&p);
             }
@@ -1504,6 +1511,9 @@ struct ShapeSt {
     children: Vec<(f32, f32, Drawing)>,
 }
 
+/// The shape properties for what is cut off a picture at the left, top, right and bottom, in 65536ths.
+const CROP_PROPS: [&str; 4] = ["cropFromLeft", "cropFromTop", "cropFromRight", "cropFromBottom"];
+
 impl ShapeSt {
     fn num(&self, name: &str) -> Option<f32> {
         self.props.get(name)?.trim().parse::<f32>().ok().filter(|v| v.is_finite())
@@ -1615,7 +1625,11 @@ impl ShapeSt {
             }
             return Some((x, y, Drawing { w, h, float, what: Drawn::Group { w, h, children } }));
         }
+        let crop = CROP_PROPS.map(|n| self.num(n));
         if let Some(mut img) = self.pict {
+            if crop.iter().any(Option::is_some) {
+                img.crop = model::sane_crop(crop.map(|v| v.unwrap_or(0.0) / 65_536.0));
+            }
             img.alt = std::mem::take(&mut float.alt.text);
             return Some((x, y, Drawing { w, h, float, what: Drawn::Picture(img) }));
         }
@@ -2016,6 +2030,8 @@ struct Reader {
     /// It only holds the place of the drawing before it, which is in line with the text.
     pict_stand_in: bool,
     pict_w: Option<f32>,
+    /// What is cut off at the left, top, right and bottom, points before the scaling.
+    pict_crop: [f32; 4],
     pict_h: Option<f32>,
     pict_sx: f32,
     pict_sy: f32,
@@ -2669,9 +2685,18 @@ impl Reader {
         }
         let sx = if self.pict_sx > 0.0 { self.pict_sx / 100.0 } else { 1.0 };
         let sy = if self.pict_sy > 0.0 { self.pict_sy / 100.0 } else { 1.0 };
-        let w = self.pict_w.map(|v| v * sx);
-        let h = self.pict_h.map(|v| v * sy);
-        if let Some(img) = make_img(data, w, h, "") {
+        // The size is the whole picture's; what is cut off comes off it, before the scaling.
+        let natural = if self.pict_crop == [0.0; 4] { None } else { model::natural_size(&data) };
+        let (gw, gh) = (self.pict_w.or(natural.map(|n| n.0)), self.pict_h.or(natural.map(|n| n.1)));
+        let [l, t, r, b] = self.pict_crop;
+        let crop = match (gw, gh) {
+            (Some(w), Some(h)) => model::sane_crop([l / w, t / h, r / w, b / h]),
+            _ => [0.0; 4],
+        };
+        let w = gw.map(|v| v * sx * (1.0 - crop[0] - crop[2]));
+        let h = gh.map(|v| v * sy * (1.0 - crop[1] - crop[3]));
+        if let Some(mut img) = make_img(data, w, h, "") {
+            img.crop = crop;
             if shape {
                 if let Some(s) = self.shapes.last_mut().filter(|s| s.name == "pib") {
                     s.pict = Some(img);
@@ -3144,6 +3169,7 @@ impl Reader {
                     self.pict_stand_in = false;
                     self.pict_w = None;
                     self.pict_h = None;
+                    self.pict_crop = [0.0; 4];
                     self.pict_sx = 0.0;
                     self.pict_sy = 0.0;
                 }
@@ -3307,6 +3333,10 @@ impl Reader {
                     "emfblip" | "wmetafile" => self.pict_kind = 3,
                     "picwgoal" => self.pict_w = Some(pv.clamp(1, 31_680) as f32 / 20.0),
                     "pichgoal" => self.pict_h = Some(pv.clamp(1, 31_680) as f32 / 20.0),
+                    "piccropl" | "piccropt" | "piccropr" | "piccropb" => {
+                        let k = "ltrb".find(w.trim_start_matches("piccrop")).unwrap_or(0);
+                        self.pict_crop[k] = pv.clamp(-3_168_000, 3_168_000) as f32 / 20.0;
+                    }
                     "picscalex" => self.pict_sx = pv.clamp(1, 1000) as f32,
                     "picscaley" => self.pict_sy = pv.clamp(1, 1000) as f32,
                     _ => {}

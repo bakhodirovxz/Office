@@ -118,6 +118,42 @@ pub struct Img {
     pub w: f32,
     pub h: f32,
     pub alt: String,
+    /// What is cut off at the left, top, right and bottom, as parts of the whole picture; below zero
+    /// there is blank room.
+    pub crop: [f32; 4],
+}
+
+impl Img {
+    /// The size the whole picture has when what is left of it is `w` × `h`.
+    pub fn whole(&self) -> (f32, f32) {
+        let [l, t, r, b] = self.crop;
+        (self.w / (1.0 - l - r), self.h / (1.0 - t - b))
+    }
+
+    /// The picture with what is cut off gone, for formats that can't hide it.
+    // shortcut: blank room around it is left out and a metafile stays whole; both need a drawn picture.
+    pub fn cut(&self) -> std::borrow::Cow<'_, Img> {
+        let cut = || {
+            let whole = decode_bounded(&self.data)?;
+            let [l, t, r, b] = self.crop.map(|v| v.max(0.0));
+            let (w, h) = (whole.width() as f32, whole.height() as f32);
+            let px = |v: f32| v.round().max(0.0) as u32;
+            let part = whole.crop_imm(px(l * w), px(t * h), px((1.0 - l - r) * w).max(1), px((1.0 - t - b) * h).max(1));
+            let mut data = Vec::new();
+            part.write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::Png).ok()?;
+            Some(Img { data: Arc::new(data), ext: "png".into(), crop: [0.0; 4], ..self.clone() })
+        };
+        match (self.crop != [0.0; 4]).then(cut).flatten() {
+            Some(i) => std::borrow::Cow::Owned(i),
+            None => std::borrow::Cow::Borrowed(self),
+        }
+    }
+}
+
+/// A crop that leaves some of the picture; any other is none.
+pub fn sane_crop(c: [f32; 4]) -> [f32; 4] {
+    let ok = c.iter().all(|v| v.is_finite() && v.abs() <= 100.0) && c[0] + c[2] < 0.999 && c[1] + c[3] < 0.999;
+    if ok { c } else { [0.0; 4] }
 }
 
 /// Something drawn: a shape, a text box, a group, or a picture placed beside the text. Only formats
@@ -849,7 +885,7 @@ impl<'a> Builder<'a> {
         Some(match &d.what {
             Drawn::Picture(img) => {
                 let media = self.doc.add_media(img.data.to_vec(), &img.ext);
-                InlineObject::Image { media, w: size(d.w, 1.0), h: size(d.h, 1.0), alt: img.alt.clone(), float, crop: [0.0; 4], ole: None }
+                InlineObject::Image { media, w: size(d.w, 1.0), h: size(d.h, 1.0), alt: img.alt.clone(), float, crop: img.crop, ole: None }
             }
             // The text of what is drawn in a box is in the box's own ([`spill`]).
             _ if self.in_box => return None,
@@ -959,7 +995,7 @@ impl<'a> Builder<'a> {
                 Inline::Image(img) => {
                     let key = self.doc.add_media(img.data.to_vec(), &img.ext);
                     let (w, h) = (finite_or(img.w, 72.0).clamp(1.0, 1584.0), finite_or(img.h, 72.0).clamp(1.0, 1584.0));
-                    let obj = InlineObject::Image { media: key, w, h, alt: img.alt.clone(), float: Default::default(), crop: [0.0; 4], ole: None };
+                    let obj = InlineObject::Image { media: key, w, h, alt: img.alt.clone(), float: Default::default(), crop: img.crop, ole: None };
                     append(&mut out, "", &CharProps::default(), Some(obj));
                 }
                 Inline::Anchor(name) => {
@@ -1374,9 +1410,9 @@ fn rev_marks(doc: &Document, cp: &CharProps) -> (Option<RevMark>, Option<RevMark
 fn drawing_of(doc: &Document, looks: &Looks, part: Option<u32>, obj: &InlineObject, member: bool) -> Option<Drawing> {
     let (w, h, float) = obj.frame()?;
     let what = match obj {
-        InlineObject::Image { media, alt, .. } if member || float.wrap != Wrap::Inline => {
+        InlineObject::Image { media, alt, crop, .. } if member || float.wrap != Wrap::Inline => {
             let data = doc.media.get(media)?;
-            Drawn::Picture(Img { data: data.clone(), ext: media_ext(media, data), w, h, alt: alt.clone() })
+            Drawn::Picture(Img { data: data.clone(), ext: media_ext(media, data), w, h, alt: alt.clone(), crop: sane_crop(*crop) })
         }
         // A text box has no text boxes in it.
         InlineObject::Shape { .. } | InlineObject::Group { .. }
@@ -1739,14 +1775,19 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) -> 
                     }
                     out.inlines.extend(drawing.map(|d| Inline::Drawing(Box::new(d))));
                 }
-                Some(InlineObject::Image { media, w, h, alt, .. }) => {
+                Some(InlineObject::Image { media, w, h, alt, crop, .. }) => {
                     if !buf.is_empty() {
                         out.push_text(&std::mem::take(&mut buf), &f);
                     }
                     match doc.media.get(media) {
-                        Some(data) => {
-                            out.inlines.push(Inline::Image(Img { data: data.clone(), ext: media_ext(media, data), w: *w, h: *h, alt: alt.clone() }))
-                        }
+                        Some(data) => out.inlines.push(Inline::Image(Img {
+                            data: data.clone(),
+                            ext: media_ext(media, data),
+                            w: *w,
+                            h: *h,
+                            alt: alt.clone(),
+                            crop: sane_crop(*crop),
+                        })),
                         None if !alt.is_empty() => buf.push_str(alt),
                         None => {}
                     }
@@ -1846,9 +1887,9 @@ fn drawn_blocks(ctx: &FlowCtx<'_>, p: &Paragraph, depth: usize, out: &mut Vec<FB
                     out.extend(text);
                 }
             }
-            InlineObject::Image { media, w, h, alt, .. } if member => {
+            InlineObject::Image { media, w, h, alt, crop, .. } if member => {
                 if let Some(data) = ctx.doc.media.get(media) {
-                    let img = Img { data: data.clone(), ext: media_ext(media, data), w: *w, h: *h, alt: alt.clone() };
+                    let img = Img { data: data.clone(), ext: media_ext(media, data), w: *w, h: *h, alt: alt.clone(), crop: sane_crop(*crop) };
                     out.push(FBlock::Para(Para { inlines: vec![Inline::Image(img)], ..Default::default() }));
                 }
             }
@@ -2200,6 +2241,41 @@ pub fn image_px(data: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_dimensions().ok()
 }
 
+/// The size a picture has by itself, in points: its pixels at the resolution its file gives, 96 to the
+/// inch without one. `None` for a metafile.
+pub fn natural_size(data: &[u8]) -> Option<(f32, f32)> {
+    let (w, h) = image_px(data)?;
+    let num = |at: usize, n: usize| data.get(at..at + n).map(|b| b.iter().fold(0u32, |v, b| (v << 8) | u32::from(*b)));
+    let per_inch = |unit: u8, x: u32, y: u32| {
+        let k = match unit {
+            1 => 1.0,
+            2 => 2.54,
+            _ => 0.0254,
+        };
+        Some((x as f32 * k, y as f32 * k)).filter(|(x, y)| (1.0..=10_000.0).contains(x) && (1.0..=10_000.0).contains(y))
+    };
+    let density = || {
+        if data.get(6..11) == Some(b"JFIF\0") {
+            return per_inch(*data.get(13).filter(|u| matches!(u, 1 | 2))?, num(14, 2)?, num(16, 2)?);
+        }
+        if !data.starts_with(b"\x89PNG") {
+            return None;
+        }
+        // The chunks before the pixels.
+        let mut at = 8usize;
+        for _ in 0..64 {
+            match data.get(at + 4..at + 8)? {
+                b"pHYs" => return per_inch(0, num(at + 8, 4)?, num(at + 12, 4)?).filter(|_| data.get(at + 16) == Some(&1)),
+                b"IDAT" => return None,
+                _ => at = at.checked_add(num(at, 4)? as usize)?.checked_add(12)?,
+            }
+        }
+        None
+    };
+    let (dx, dy) = density().unwrap_or((96.0, 96.0));
+    Some((w as f32 * 72.0 / dx, h as f32 * 72.0 / dy))
+}
+
 /// Largest allocation one decoded picture may make when it is re-encoded on export: the `image`
 /// crate's default, stated here so the bound doesn't depend on a library default that may change.
 const MAX_DECODE_ALLOC: u64 = 512 << 20;
@@ -2236,7 +2312,7 @@ pub fn make_img(data: impl Into<Arc<Vec<u8>>>, w: Option<f32>, h: Option<f32>, a
         h *= FIT_WIDTH / w;
         w = FIT_WIDTH;
     }
-    Some(Img { data, ext: ext.to_string(), w: w.clamp(1.0, 1584.0), h: h.clamp(1.0, 1584.0), alt: alt.to_string() })
+    Some(Img { data, ext: ext.to_string(), w: w.clamp(1.0, 1584.0), h: h.clamp(1.0, 1584.0), alt: alt.to_string(), crop: [0.0; 4] })
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

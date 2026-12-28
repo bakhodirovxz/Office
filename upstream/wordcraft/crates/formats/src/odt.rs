@@ -591,8 +591,12 @@ impl Writer {
                 Inline::Image(img) => {
                     let href = self.picture(img);
                     let n = self.pictures.len();
+                    let style = match clip_prop(img) {
+                        c if c.is_empty() => c,
+                        c => format!(" draw:style-name=\"gr{}\"", index_of(&mut self.graphic_styles, c)),
+                    };
                     out.push_str(&format!(
-                        "<draw:frame draw:name=\"Image{n}\" text:anchor-type=\"as-char\" svg:width=\"{}\" svg:height=\"{}\" draw:z-index=\"0\"><draw:image xlink:href=\"{href}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>",
+                        "<draw:frame{style} draw:name=\"Image{n}\" text:anchor-type=\"as-char\" svg:width=\"{}\" svg:height=\"{}\" draw:z-index=\"0\"><draw:image xlink:href=\"{href}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>",
                         pt(img.w),
                         pt(img.h)
                     ));
@@ -705,6 +709,7 @@ impl Writer {
             }
             Drawn::Picture(img) => {
                 let href = self.picture(img);
+                style.push_str(&clip_prop(img));
                 let n = index_of(&mut self.graphic_styles, style);
                 let alt = if img.alt.is_empty() { String::new() } else { format!("<svg:desc>{}</svg:desc>", x(&img.alt)) };
                 out.push_str(&format!(
@@ -2590,7 +2595,10 @@ impl DrawSt {
         }
         let (w, h) = (self.size.0, self.size.1);
         if let Some(data) = self.image {
-            let img = make_img(data, w, h, &alt)?;
+            let mut img = make_img(data, w, h, &alt)?;
+            if let Some((c, (nw, nh))) = prop("fo:clip").and_then(clip_of).zip(model::natural_size(&img.data)) {
+                img.crop = model::sane_crop([c[3] / nw, c[0] / nh, c[1] / nw, c[2] / nh]);
+            }
             let (x, y, rot) = turned(&self.transform, self.place, img.w, img.h);
             (float.x, float.y, float.rot) = (x, y, rot);
             return Some((x, y, Drawing { w: img.w, h: img.h, float, what: Drawn::Picture(img) }));
@@ -2732,6 +2740,24 @@ fn turned(t: &str, place: (f32, f32), w: f32, h: f32) -> (f32, f32, f32) {
     }
     // Radians come rounded: a hundredth of a degree is as exact as they are.
     (cx - w / 2.0, cy - h / 2.0, ((turn * 100.0).round() / 100.0).rem_euclid(360.0))
+}
+
+/// `fo:clip` for a picture with parts cut off: the lengths at its top, right, bottom and left in the
+/// size it has by itself (measured in Word and LibreOffice).
+// shortcut: a metafile, which has no such size here, is shown whole; needs the size in its header.
+fn clip_prop(img: &model::Img) -> String {
+    let [l, t, r, b] = img.crop;
+    match model::natural_size(&img.data).filter(|_| img.crop != [0.0; 4]) {
+        Some((w, h)) => format!(" fo:clip=\"rect({}, {}, {}, {})\"", pt(t * h), pt(r * w), pt(b * h), pt(l * w)),
+        None => String::new(),
+    }
+}
+
+/// The four lengths of an `fo:clip`, points: top, right, bottom, left.
+fn clip_of(v: &str) -> Option<[f32; 4]> {
+    let inner = v.trim().strip_prefix("rect(")?.strip_suffix(')')?;
+    let mut parts = inner.split([',', ' ']).filter(|p| !p.is_empty()).map(|p| if p == "auto" { Some(0.0) } else { length(p) });
+    Some([parts.next()??, parts.next()??, parts.next()??, parts.next()??])
 }
 
 /// What a `draw:custom-shape` is.

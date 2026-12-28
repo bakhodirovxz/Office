@@ -1559,6 +1559,7 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
                 }
             }
             Inline::Image(img) => {
+                let img = img.cut();
                 o.push_str(&format!(
                     "<img src=\"data:{};base64,{}\" alt=\"{}\" width=\"{}\" height=\"{}\">",
                     mime_of(&img.ext),

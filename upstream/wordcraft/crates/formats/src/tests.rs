@@ -1079,6 +1079,48 @@ fn drawings_are_read_back() {
     assert_eq!(all(&d).iter().map(|s| s.4.as_str()).collect::<Vec<_>>(), ["out|in"]);
 }
 
+/// A picture with parts cut off, in the text and beside it, keeps them hidden; `.html` gets what shows.
+#[test]
+fn a_cropped_picture_stays_cropped() {
+    use wordcraft_doc::para::{Anchor, Float, InlineObject, Wrap};
+    // 200 dots to the inch: the size ODF counts what is cut off in.
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgb8(100, 50).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let mut chunk = b"pHYs".to_vec();
+    chunk.extend([0, 0, 0x1e, 0xc2, 0, 0, 0x1e, 0xc2, 1]);
+    let crc = chunk.iter().fold(!0u32, |c, b| (0..8).fold(c ^ u32::from(*b), |c, _| if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 }));
+    png.splice(33..33, [&9u32.to_be_bytes()[..], &chunk, &(!crc).to_be_bytes()].concat());
+    let size = crate::model::natural_size(&png).unwrap();
+    assert!((size.0 - 36.0).abs() < 0.01 && (size.1 - 18.0).abs() < 0.01, "{size:?}");
+    let mut doc = Document::from_text("body");
+    let media = doc.add_media(png, "png");
+    let beside = Float { wrap: Wrap::Square, h_rel: Anchor::Page, v_rel: Anchor::Paragraph, x: 30.0, y: 50.0, ..Default::default() };
+    let want = [([0.1f32, 0.2, 0.3, 0.05], beside), ([-0.1, 0.0, 0.0, -0.2], Float::default())];
+    for (crop, float) in want.clone() {
+        let pic = InlineObject::Image { media: media.clone(), w: 60.0, h: 40.0, alt: String::new(), float, crop, ole: None };
+        doc.insert_object(&wordcraft_doc::Pos::body(0, 0), pic, &Default::default()).unwrap();
+    }
+    let seen = |d: &Document| {
+        let wordcraft_doc::Block::Para(p) = &*d.body[0] else { panic!() };
+        let pics = p.objects.iter().filter_map(|o| if let InlineObject::Image { w, h, crop, .. } = o { Some((*w, *h, *crop)) } else { None });
+        pics.collect::<Vec<_>>()
+    };
+    for ext in ["rtf", "odt"] {
+        let got = seen(&import(ext, &export(ext, &doc).unwrap().unwrap()).unwrap().unwrap());
+        assert_eq!(got.len(), 2, "{ext}");
+        for (crop, _) in &want {
+            let near = |g: &(f32, f32, [f32; 4])| {
+                (g.0 - 60.0).abs() < 0.1 && (g.1 - 40.0).abs() < 0.1 && g.2.iter().zip(crop).all(|(a, b)| (a - b).abs() < 0.003)
+            };
+            assert!(got.iter().any(near), "{ext}: {crop:?} not in {got:?}");
+        }
+    }
+    let html = import("html", &export("html", &doc).unwrap().unwrap()).unwrap().unwrap();
+    let mut px: Vec<_> = html.media.values().map(|m| crate::model::image_px(m).unwrap()).collect();
+    px.sort_unstable();
+    assert_eq!(px, [(60, 38), (100, 50)]);
+}
+
 /// A picture wider than a 6.5" column keeps the size its file gives it, and a metafile is one.
 #[test]
 fn a_wide_picture_keeps_its_size() {
