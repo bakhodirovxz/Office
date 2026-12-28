@@ -53,6 +53,7 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained (no vulnerability); Linux-only AT-SPI accessibility chain eframe -> egui-winit -> accesskit_winit -> accesskit_unix; not built for Windows/web; replace when upstream egui moves (review at each sync)" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained (no vulnerability); same Linux-only accesskit_unix D-Bus chain as RUSTSEC-2026-0370" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained (no vulnerability); same Linux-only accesskit_unix D-Bus chain as RUSTSEC-2026-0370" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus below 6.9 stops reading a D-Bus connection after a message with an unknown header field (local denial of service, no data exposed). Linux only: the GUI, which we do not ship there, and pdfcraft-platform desktop_theme, which pdf-cli links but never calls; accesskit_unix and atspi need zbus 5, so no update yet; remove when upstream egui moves (found 2026-12-27, review at each sync)" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained (no vulnerability, no fixed version); upstream pdfcraft-engine, lopdf and the sigstore crates use it for dates; replace when upstream moves (found 2026-11-21)" },
 ]
 
