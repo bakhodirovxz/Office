@@ -11,9 +11,10 @@
 //!
 //! Export writes clean semantic HTML with inline CSS and pictures as `data:` URIs.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use wordcraft_doc::{Align, Document};
+use wordcraft_doc::{Align, Document, SectionProps};
 
 use crate::model::{
     self, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Meta, Para, base64_encode, data_uri, make_img, mime_of, parse_color,
@@ -553,6 +554,12 @@ struct Builder<'r> {
     title: Option<String>,
     /// The texts of notes read, by their anchor, and where they are in the body.
     notes: Vec<(String, std::ops::Range<usize>)>,
+    /// A whole file, not what is pasted: its notes and pages count.
+    file: bool,
+    page_rules: HashMap<String, PageRule>,
+    /// The page of the section being read, and what the caller gave.
+    page: SectionProps,
+    base: SectionProps,
 }
 
 fn is_void(n: &str) -> bool {
@@ -731,6 +738,81 @@ fn apply_style(css: &str, f: &mut Fmt, align: &mut Option<Align>, preserve: &mut
     }
 }
 
+/// What `@page` rules say of the page, by the class of the division they are for: Word's files have
+/// `@page WordSection1 {size:…; margin:…}` and `div.WordSection1 {page:WordSection1;}`. A rule no
+/// class names is not used, and neither is a paper given by name (as in Word).
+#[derive(Clone, Copy, Debug, Default)]
+struct PageRule {
+    size: Option<(f32, f32)>,
+    /// Top, right, bottom, left.
+    margins: [Option<f32>; 4],
+}
+
+impl PageRule {
+    fn read(css: &str) -> PageRule {
+        let mut r = PageRule::default();
+        for (name, value) in css.split(';').filter_map(|d| d.split_once(':')) {
+            let lens: Vec<Option<f32>> = value.split_whitespace().take(4).map(css_len_pt).collect();
+            match (name.trim().to_ascii_lowercase().as_str(), lens.as_slice()) {
+                ("size", [Some(w), Some(h)]) => r.size = Some((*w, *h)),
+                ("margin", [a]) => r.margins = [*a; 4],
+                ("margin", [v, h]) => r.margins = [*v, *h, *v, *h],
+                ("margin", [t, h, b]) => r.margins = [*t, *h, *b, *h],
+                ("margin", [t, r1, b, l]) => r.margins = [*t, *r1, *b, *l],
+                _ => {}
+            }
+        }
+        r
+    }
+
+    /// `base` with what the rule names, unless that leaves no room for text.
+    fn on(&self, base: &SectionProps) -> SectionProps {
+        let mut s = base.clone();
+        if let Some((w, h)) = self.size {
+            (s.page_w, s.page_h) = (w.clamp(72.0, 1584.0), h.clamp(72.0, 1584.0));
+            s.landscape = s.page_w > s.page_h;
+        }
+        for (to, m) in [&mut s.margin_top, &mut s.margin_right, &mut s.margin_bottom, &mut s.margin_left].into_iter().zip(self.margins) {
+            *to = m.map_or(*to, |m| m.clamp(0.0, 1584.0));
+        }
+        if s.page_w - s.margin_left - s.margin_right < 36.0 || s.page_h - s.margin_top - s.margin_bottom < 36.0 { base.clone() } else { s }
+    }
+
+    /// Adds the rules of a style sheet to `rules`, by class.
+    fn of_sheet(css: &str, rules: &mut HashMap<String, PageRule>) {
+        let mut plain = String::with_capacity(css.len());
+        let mut rest = css;
+        while let Some((before, comment)) = rest.split_once("/*") {
+            plain.push_str(before);
+            rest = comment.split_once("*/").map_or("", |(_, after)| after);
+        }
+        plain.push_str(rest);
+        let blocks = || plain.split('}').filter_map(|r| r.split_once('{')).map(|(sel, css)| (sel.trim().trim_start_matches("<!--").trim(), css));
+        let mut pages = HashMap::new();
+        for (sel, css) in blocks() {
+            if let Some(name) = sel.strip_prefix("@page").map(str::trim).filter(|n| !n.is_empty()) {
+                pages.insert(name, PageRule::read(css));
+            }
+        }
+        if pages.is_empty() {
+            return;
+        }
+        for (sel, css) in blocks() {
+            let page = css.split(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case("page"));
+            if let Some(rule) = page.and_then(|(_, name)| pages.get(name.trim())) {
+                rules.extend(sel.split(',').filter_map(|s| s.trim().rsplit_once('.')).map(|(_, class)| (class.to_string(), *rule)));
+            }
+        }
+    }
+}
+
+/// Whether `css` starts a new page.
+fn breaks_page(css: &str) -> bool {
+    let (mut before, mut after) = (false, false);
+    apply_style(css, &mut Fmt::default(), &mut None, &mut false, &mut before, &mut after);
+    before || after
+}
+
 fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
@@ -751,6 +833,10 @@ impl<'r> Builder<'r> {
             meta: Meta::default(),
             title: None,
             notes: Vec::new(),
+            file: false,
+            page_rules: HashMap::new(),
+            page: SectionProps::default(),
+            base: SectionProps::default(),
         }
     }
 
@@ -1110,6 +1196,20 @@ impl<'r> Builder<'r> {
         }
         // Element-specific work.
         match name {
+            // How Word writes a page break.
+            "br" if attr(attrs, "style").is_some_and(breaks_page) && !self.stack.iter().any(|e| e.kind == ElKind::Cell) => {
+                self.flush();
+                if self.file && self.containers.len() <= 1 && attr(attrs, "style").is_some_and(|s| s.contains("mso-break-type:section-break")) {
+                    let section = Some(Box::new(self.page.clone()));
+                    match self.container().last_mut() {
+                        Some(FBlock::Para(p)) if p.section.is_none() => p.section = section,
+                        _ => self.container().push(FBlock::Para(Para { section, ..Default::default() })),
+                    }
+                } else {
+                    self.pending_page_break = true;
+                }
+                return;
+            }
             "br" => {
                 if self.stack.iter().any(|e| e.kind == ElKind::Pre) {
                     self.start_para();
@@ -1286,6 +1386,12 @@ impl<'r> Builder<'r> {
             }
             _ => {}
         }
+        if name == "div"
+            && let Some(class) = attr(attrs, "class")
+            && let Some(rule) = self.page_rules.get(class.trim())
+        {
+            self.page = rule.on(&self.base);
+        }
         // Word's `<div id=ftn1>` and `<div id=edn1>`, which we write too.
         let note = attr(attrs, "id")
             .filter(|id| name == "div" && self.containers.len() <= 1 && model::note_anchor(&format!("_{id}")).is_some())
@@ -1313,8 +1419,8 @@ impl<'r> Builder<'r> {
         }
     }
 
-    /// The flow read; with `notes`, the texts of footnotes and endnotes back at their references.
-    fn finish(mut self, notes: bool) -> Flow {
+    /// The flow read, and the page of its last section.
+    fn finish(mut self) -> (Flow, SectionProps) {
         self.pop_to(0);
         self.flush();
         // Unclosed cells: fold remaining containers into the body.
@@ -1323,13 +1429,13 @@ impl<'r> Builder<'r> {
             self.container().extend(c);
         }
         let mut blocks = self.containers.pop().unwrap_or_default();
-        if notes {
+        if self.file {
             model::gather_notes(&mut blocks, self.notes);
         }
         if let Some(t) = self.title.take() {
             self.meta.title = t;
         }
-        Flow { blocks, meta: self.meta, ..Default::default() }
+        (Flow { blocks, meta: self.meta, ..Default::default() }, self.page)
     }
 }
 
@@ -1340,12 +1446,16 @@ pub fn parse(s: &str) -> Flow {
 
 /// [`parse`], loading pictures that aren't `data:` URIs through `images`.
 pub fn parse_with(s: &str, images: ImageLoader) -> Flow {
-    read(s, images, false)
+    read(s, images, None).0
 }
 
-fn read(s: &str, images: ImageLoader, notes: bool) -> Flow {
+/// With `page`, `s` is a whole file ([`Builder::file`]) that starts on it.
+fn read(s: &str, images: ImageLoader, page: Option<&SectionProps>) -> (Flow, SectionProps) {
     let mut lx = Lexer { s, pos: 0 };
     let mut b = Builder::new(images);
+    if let Some(page) = page {
+        (b.file, b.page, b.base) = (true, page.clone(), page.clone());
+    }
     let mut guard = 0usize;
     while let Some(t) = lx.next() {
         guard += 1;
@@ -1366,7 +1476,14 @@ fn read(s: &str, images: ImageLoader, notes: bool) -> Flow {
                     continue;
                 }
                 if matches!(name.as_str(), "script" | "style" | "noscript" | "template" | "textarea") && !self_close {
+                    let from = lx.pos;
                     lx.skip_past_end_tag(&name);
+                    if name == "style"
+                        && b.file
+                        && let Some(css) = s.get(from..lx.pos)
+                    {
+                        PageRule::of_sheet(css, &mut b.page_rules);
+                    }
                     continue;
                 }
                 b.start(&name, &attrs, self_close);
@@ -1374,7 +1491,7 @@ fn read(s: &str, images: ImageLoader, notes: bool) -> Flow {
             Tok::End(name) => b.end(&name),
         }
     }
-    b.finish(notes)
+    b.finish()
 }
 
 /// A `<math>` element (#816): its tokens up to the matching end tag, as a tree. Nesting and size
@@ -1469,9 +1586,10 @@ pub fn import_with(s: &str, images: ImageLoader) -> Document {
 
 /// An HTML file onto `page` (its size and margins), which tables size to: HTML gives no page
 /// size, so the caller picks it (the region's paper, #1381). Unlike what is pasted ([`import`]),
-/// its footnotes and endnotes are notes again.
-pub fn import_on(s: &str, images: ImageLoader, page: &wordcraft_doc::SectionProps) -> Document {
-    model::to_doc_in(&read(s, images, true), page.clone())
+/// its footnotes and endnotes are notes again, and it keeps the pages it names ([`PageRule`]).
+pub fn import_on(s: &str, images: ImageLoader, page: &SectionProps) -> Document {
+    let (flow, page) = read(s, images, Some(page));
+    model::to_doc_in(&flow, page)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2034,6 +2152,14 @@ mod tests {
         assert_eq!(paras2.len(), 2);
         assert!(!paras2[0].page_break);
         assert!(paras2[1].page_break);
+
+        // Word's own page break.
+        let f3 = parse(
+            "<p>one</p><span><br\nclear=all style='page-break-before:always'></span><p>two<br>three<br style='page-break-before:always'>four</p>",
+        );
+        let texts: Vec<(String, bool)> =
+            f3.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some((p.text(), p.page_break)) } else { None }).collect();
+        assert_eq!(texts, [("one".into(), false), ("two\nthree".into(), true), ("four".into(), true)]);
     }
 
     #[test]

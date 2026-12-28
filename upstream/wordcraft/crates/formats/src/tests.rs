@@ -1197,6 +1197,25 @@ fn html_notes_are_notes_again() {
     assert!(refs(&crate::html::import(&html)).is_empty());
 }
 
+/// The page of an HTML file, as Word reads it (14 files measured): `@page` by the class of a
+/// division in use, the last one for the whole file unless a section break comes between.
+#[test]
+fn html_files_keep_their_pages() {
+    let css = "<style><!-- /* Page Definitions */ @page A{size:400pt 600pt;margin:1in 2in 30pt 40pt;} @page B{size:842pt 595pt;margin:20pt;} @page C{size:A5;margin:36pt;}\ndiv.A\n\t{page:A;} div.B{page:B;} div.C{page:C;}--></style>";
+    let pages = |body: &str| -> Vec<[f32; 6]> {
+        let html = format!("<html><head>{css}</head><body>{body}</body></html>");
+        let d = import("html", html.as_bytes()).unwrap().unwrap();
+        d.sections().iter().map(|(_, s)| [s.page_w, s.page_h, s.margin_top, s.margin_right, s.margin_bottom, s.margin_left]).collect()
+    };
+    let (a, b) = ([400.0, 600.0, 72.0, 144.0, 30.0, 40.0], [842.0, 595.0, 20.0, 20.0, 20.0, 20.0]);
+    let def = pages("<p>x</p>");
+    let (one, two) = ("<div class=A><p>one</p></div>", "<div class=B><p>two</p></div>");
+    assert_eq!(pages(one), [a]);
+    assert_eq!(pages(&format!("{one}<br clear=all style='page-break-before:always'>{two}")), [b]);
+    assert_eq!(pages(&format!("{one}<br clear=all style='page-break-before:always;mso-break-type:section-break'>{two}")), [a, b]);
+    assert_eq!(pages("<div class=C><p>x</p></div>"), [[def[0][0], def[0][1], 36.0, 36.0, 36.0, 36.0]]);
+}
+
 /// A picture with parts cut off, in the text and beside it, keeps them hidden; `.html` gets what shows.
 #[test]
 fn a_cropped_picture_stays_cropped() {
