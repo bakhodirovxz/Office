@@ -4590,6 +4590,26 @@ fn a_page_anchored_floating_table_after_a_full_page_moves_to_the_next() {
     assert_eq!(page_of(&|p| p.0 == [25]), vec![1]);
 }
 
+/// A vertical alignment (`w:tblpYSpec`) says nothing of a table anchored to the text (as in Word).
+#[test]
+fn a_floating_table_in_the_text_is_not_aligned_to_it() {
+    use wordcraft_doc::para::{Anchor, FloatAlign};
+    use wordcraft_doc::props::TableFloat;
+    let top = |v_align| {
+        let mut d = Document::from_text("Before\nAfter");
+        let mut t = Table::new(2, 1, 100.0);
+        t.props.float = Some(TableFloat { v_rel: Anchor::Paragraph, v_align, ..Default::default() });
+        d.insert_block(StoryRef::Body, &Path::top(1), wordcraft_doc::Block::Table(t)).unwrap();
+        let l = lay(&d);
+        let y = l.pages[0].items.iter().find_map(|it| match it {
+            Placed::Lines { path, y, .. } if path.0.len() > 1 => Some(*y),
+            _ => None,
+        });
+        y.unwrap()
+    };
+    assert_eq!(top(Some(FloatAlign::Center)), top(None));
+}
+
 /// #534: a paragraph that starts with a page break right where the page is full keeps the break
 /// on that page: no blank page between the two tables around it.
 #[test]

@@ -175,3 +175,19 @@ fn rtl_tables_and_sections_round_trip() {
     assert_eq!(again, vec![true, false]);
     assert!(r.last_section.rtl && r.last_section.columns.count == 2);
 }
+
+/// Word leaves `w:vertAnchor` out of a floating table measured from the margin.
+#[test]
+fn a_floating_table_without_an_anchor_is_measured_from_the_margin() {
+    use wordcraft_doc::para::Anchor;
+    let read = |attrs: &str| {
+        let body = format!(
+            r#"<w:tbl><w:tblPr><w:tblpPr w:tblpY="20"{attrs}/></w:tblPr><w:tblGrid><w:gridCol w:w="999"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#
+        );
+        let d = wordcraft_docx::read(&docx(&body)).unwrap();
+        let f = d.body.iter().find_map(|b| b.as_table()).unwrap().props.float.unwrap();
+        (f.h_rel, f.v_rel)
+    };
+    assert_eq!(read(""), (Anchor::Column, Anchor::Margin));
+    assert_eq!(read(r#" w:vertAnchor="text" w:horzAnchor="page""#), (Anchor::Page, Anchor::Paragraph));
+}

@@ -765,7 +765,8 @@ fn table_float(e: &El) -> TableFloat {
     let align = |n: &str| e.attr(n).and_then(FloatAlign::from_ooxml);
     TableFloat {
         h_rel: rel("w:horzAnchor", Anchor::Column),
-        v_rel: rel("w:vertAnchor", Anchor::Paragraph),
+        // Word measures from the margin when it is not said from what.
+        v_rel: rel("w:vertAnchor", if e.attr("w:vertAnchor").is_some() { Anchor::Paragraph } else { Anchor::Margin }),
         x: pt("w:tblpX"),
         y: pt("w:tblpY"),
         h_align: align("w:tblpXSpec"),

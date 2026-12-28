@@ -1253,6 +1253,27 @@ fn html_files_keep_their_table_measures() {
     assert_eq!(t.rows.iter().map(|r| r.props.height).collect::<Vec<_>>(), [Some(30.0), Some(30.0), None]);
 }
 
+/// A table the text flows around in an HTML file stands where Word puts it.
+#[test]
+fn html_files_keep_their_floating_tables() {
+    use wordcraft_doc::para::{Anchor, FloatAlign};
+    let read = |attrs: &str| {
+        let html = format!("<table border=1 {attrs}><tr><td>a</td></tr></table><p>x</p>");
+        let d = import("html", html.as_bytes()).unwrap().unwrap();
+        let p = &d.body.iter().find_map(|b| b.as_table()).unwrap().props;
+        assert!(p.float.is_none() || (p.indent.is_none() && p.align.is_none()), "{attrs}");
+        p.float
+    };
+    let f = read("align=left style='margin-left:6.75pt;margin-right:6pt;margin-top:4pt'").unwrap();
+    assert_eq!((f.h_rel, f.v_rel, f.h_align, f.dist, f.overlap), (Anchor::Column, Anchor::Paragraph, None, [9.0, 4.0, 8.25, 0.0], true));
+    assert_eq!(read("align=right").unwrap().h_align, Some(FloatAlign::End));
+    let f = read("align=left style='mso-table-anchor-vertical:page;mso-table-anchor-horizontal:page;mso-table-left:200.0pt;mso-table-top:bottom;mso-table-overlap:never'").unwrap();
+    assert_eq!((f.h_rel, f.v_rel, f.x, f.h_align, f.v_align, f.overlap), (Anchor::Page, Anchor::Page, 200.0, None, Some(FloatAlign::End), false));
+    let f = read("align=right style='mso-table-anchor-horizontal:margin;mso-table-left:-20pt'").unwrap();
+    assert_eq!((f.h_rel, f.v_rel, f.x, f.h_align), (Anchor::Margin, Anchor::Margin, -20.0, None));
+    assert_eq!(read("align=center style='float:left'"), None);
+}
+
 /// The classes and heading rules of an HTML file's style sheet: Word's normal text and headings
 /// become the document's styles, other classes the paragraph's own formatting.
 #[test]

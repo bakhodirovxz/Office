@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] Floating tables: read from HTML files; measured from the margin when no anchor is named
+
+HTML files (not paste): a table with align=left/right, or with Word's mso-table-* placement, floats where Word puts it, with its distance from the text. DOCX: w:tblpPr without w:vertAnchor is measured from the top margin, as Word writes and reads it; it was placed at the text. Layout: w:tblpYSpec is ignored for a table anchored to the text.
+---
+
+diff --git a/crates/docx/src/read/props.rs b/crates/docx/src/read/props.rs
+index 69849727..9a58e228 100644
+--- a/crates/docx/src/read/props.rs
++++ b/crates/docx/src/read/props.rs
+@@ -765,7 +765,8 @@ fn table_float(e: &El) -> TableFloat {
+     let align = |n: &str| e.attr(n).and_then(FloatAlign::from_ooxml);
+     TableFloat {
+         h_rel: rel("w:horzAnchor", Anchor::Column),
+-        v_rel: rel("w:vertAnchor", Anchor::Paragraph),
++        // Word measures from the margin when it is not said from what.
++        v_rel: rel("w:vertAnchor", if e.attr("w:vertAnchor").is_some() { Anchor::Paragraph } else { Anchor::Margin }),
+         x: pt("w:tblpX"),
+         y: pt("w:tblpY"),
+         h_align: align("w:tblpXSpec"),
+diff --git a/crates/docx/tests/bidi.rs b/crates/docx/tests/bidi.rs
+index 68b008b4..e19c3815 100644
+--- a/crates/docx/tests/bidi.rs
++++ b/crates/docx/tests/bidi.rs
+@@ -175,3 +175,19 @@ fn rtl_tables_and_sections_round_trip() {
+     assert_eq!(again, vec![true, false]);
+     assert!(r.last_section.rtl && r.last_section.columns.count == 2);
+ }
++
++/// Word leaves `w:vertAnchor` out of a floating table measured from the margin.
++#[test]
++fn a_floating_table_without_an_anchor_is_measured_from_the_margin() {
++    use wordcraft_doc::para::Anchor;
++    let read = |attrs: &str| {
++        let body = format!(
++            r#"<w:tbl><w:tblPr><w:tblpPr w:tblpY="20"{attrs}/></w:tblPr><w:tblGrid><w:gridCol w:w="999"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#
++        );
++        let d = wordcraft_docx::read(&docx(&body)).unwrap();
++        let f = d.body.iter().find_map(|b| b.as_table()).unwrap().props.float.unwrap();
++        (f.h_rel, f.v_rel)
++    };
++    assert_eq!(read(""), (Anchor::Column, Anchor::Margin));
++    assert_eq!(read(r#" w:vertAnchor="text" w:horzAnchor="page""#), (Anchor::Page, Anchor::Paragraph));
++}
+diff --git a/crates/formats/src/html.rs b/crates/formats/src/html.rs
+index b1f8f605..65be32e4 100644
+--- a/crates/formats/src/html.rs
++++ b/crates/formats/src/html.rs
+@@ -14,7 +14,8 @@
+ use std::collections::HashMap;
+ use std::sync::Arc;
+ 
+-use wordcraft_doc::props::{LineSpacing, VAlign};
++use wordcraft_doc::para::{Anchor, FloatAlign};
++use wordcraft_doc::props::{LineSpacing, TableFloat, VAlign};
+ use wordcraft_doc::{Align, Document, SectionProps};
+ 
+ use crate::model::{
+@@ -522,6 +523,7 @@ struct TableB {
+     heights: Vec<Option<(f32, bool)>>,
+     indent: Option<f32>,
+     align: Option<Align>,
++    float: Option<TableFloat>,
+ }
+ 
+ impl TableB {
+@@ -815,6 +817,44 @@ fn css_sides(css: &str, name: &str) -> [Option<f32>; 4] {
+     out
+ }
+ 
++/// Where a table the text flows around stands: `align` left or right, or where Word's own properties
++/// put it (`mso-table-left:center`, `mso-table-anchor-vertical:page`…).
++fn table_float(side: &str, css: &str) -> Option<TableFloat> {
++    let get = |k: &str| css_value(css, k).map(str::to_ascii_lowercase);
++    let [left, top] = ["mso-table-left", "mso-table-top"].map(get);
++    let [across, down] = ["mso-table-anchor-horizontal", "mso-table-anchor-vertical"].map(get);
++    let placed = left.is_some() || top.is_some() || across.is_some() || down.is_some();
++    if !placed && !matches!(side, "left" | "right") {
++        return None;
++    }
++    // Word: when one anchor is named, the other is the margin.
++    let named = across.is_some() || down.is_some();
++    let rel = |v: Option<String>, text: Anchor| match v.as_deref() {
++        Some("page") => Anchor::Page,
++        Some("margin") => Anchor::Margin,
++        None if named => Anchor::Margin,
++        _ => text,
++    };
++    let at = |v: &Option<String>| {
++        let align = v.as_deref().and_then(FloatAlign::from_ooxml);
++        (align, v.as_deref().and_then(css_len_pt).map_or(0.0, |v| v.clamp(-1584.0, 1584.0)))
++    };
++    let ((h_align, x), (v_align, y)) = (at(&left), at(&top));
++    let margin = css_sides(css, "margin").map(|v| v.unwrap_or(0.0).clamp(0.0, 1584.0));
++    let space = |k: &str, or: f32| get(k).as_deref().and_then(css_len_pt).map_or(or, |v| v.clamp(0.0, 1584.0));
++    Some(TableFloat {
++        h_rel: rel(across, Anchor::Column),
++        v_rel: rel(down, Anchor::Paragraph),
++        x,
++        y,
++        h_align: h_align.or((left.is_none() && side == "right").then_some(FloatAlign::End)),
++        v_align,
++        // Word adds 2.25 pt at the sides (and writes its margins that much smaller).
++        dist: [margin[3] + 2.25, space("mso-table-tspace", margin[0]), margin[1] + 2.25, space("mso-table-bspace", margin[2])],
++        overlap: get("mso-table-overlap").as_deref() != Some("never"),
++    })
++}
++
+ /// What `@page` rules say of the page, by the class of the division they are for: Word's files have
+ /// `@page WordSection1 {size:…; margin:…}` and `div.WordSection1 {page:WordSection1;}`. A rule no
+ /// class names is not used, and neither is a paper given by name (as in Word).
+@@ -1264,7 +1304,8 @@ impl<'r> Builder<'r> {
+                     // Keep at most MAX_ROWS rows (the model drops the rest anyway): bounds the
+                     // O(rows × rowspan) work of `insert_covered` on a table of millions of `<tr>`.
+                     let rows: Vec<_> = t.rows.into_iter().take(wordcraft_doc::table::MAX_ROWS).collect();
+-                    let mut ft = FTable { rows, borderless, heights: t.heights, indent: t.indent, align: t.align, ..Default::default() };
++                    let mut ft =
++                        FTable { rows, borderless, heights: t.heights, indent: t.indent, align: t.align, float: t.float, ..Default::default() };
+                     if !ft.rows.is_empty() {
+                         ft.insert_covered();
+                         // A web page's table may be wider than ours: that one takes the text's width.
+@@ -1550,13 +1591,10 @@ impl<'r> Builder<'r> {
+         match kind {
+             ElKind::Table => {
+                 let side = attr(attrs, "align").filter(|_| self.file).unwrap_or("").to_ascii_lowercase();
+-                let align = match side.as_str() {
+-                    "center" => Some(Align::Center),
+-                    "right" => Some(Align::Right),
+-                    _ => None,
+-                };
++                let align = (side == "center").then_some(Align::Center);
++                let float = if self.file { table_float(&side, own) } else { None };
+                 // Of a table the text flows around, the margins are its distance from the text.
+-                let indent = css_sides(own, "margin")[3].filter(|v| self.file && side != "left" && v.abs() <= 1584.0);
++                let indent = css_sides(own, "margin")[3].filter(|v| self.file && float.is_none() && v.abs() <= 1584.0);
+                 self.tables.push(TableB {
+                     rows: Vec::new(),
+                     row: None,
+@@ -1567,6 +1605,7 @@ impl<'r> Builder<'r> {
+                     heights: Vec::new(),
+                     indent,
+                     align,
++                    float,
+                 })
+             }
+             ElKind::Tr => {
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index d8402516..534ad2d9 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -1253,6 +1253,27 @@ fn html_files_keep_their_table_measures() {
+     assert_eq!(t.rows.iter().map(|r| r.props.height).collect::<Vec<_>>(), [Some(30.0), Some(30.0), None]);
+ }
+ 
++/// A table the text flows around in an HTML file stands where Word puts it.
++#[test]
++fn html_files_keep_their_floating_tables() {
++    use wordcraft_doc::para::{Anchor, FloatAlign};
++    let read = |attrs: &str| {
++        let html = format!("<table border=1 {attrs}><tr><td>a</td></tr></table><p>x</p>");
++        let d = import("html", html.as_bytes()).unwrap().unwrap();
++        let p = &d.body.iter().find_map(|b| b.as_table()).unwrap().props;
++        assert!(p.float.is_none() || (p.indent.is_none() && p.align.is_none()), "{attrs}");
++        p.float
++    };
++    let f = read("align=left style='margin-left:6.75pt;margin-right:6pt;margin-top:4pt'").unwrap();
++    assert_eq!((f.h_rel, f.v_rel, f.h_align, f.dist, f.overlap), (Anchor::Column, Anchor::Paragraph, None, [9.0, 4.0, 8.25, 0.0], true));
++    assert_eq!(read("align=right").unwrap().h_align, Some(FloatAlign::End));
++    let f = read("align=left style='mso-table-anchor-vertical:page;mso-table-anchor-horizontal:page;mso-table-left:200.0pt;mso-table-top:bottom;mso-table-overlap:never'").unwrap();
++    assert_eq!((f.h_rel, f.v_rel, f.x, f.h_align, f.v_align, f.overlap), (Anchor::Page, Anchor::Page, 200.0, None, Some(FloatAlign::End), false));
++    let f = read("align=right style='mso-table-anchor-horizontal:margin;mso-table-left:-20pt'").unwrap();
++    assert_eq!((f.h_rel, f.v_rel, f.x, f.h_align), (Anchor::Margin, Anchor::Margin, -20.0, None));
++    assert_eq!(read("align=center style='float:left'"), None);
++}
++
+ /// The classes and heading rules of an HTML file's style sheet: Word's normal text and headings
+ /// become the document's styles, other classes the paragraph's own formatting.
+ #[test]
+diff --git a/crates/layout/src/lib.rs b/crates/layout/src/lib.rs
+index beda47eb..465f66be 100644
+--- a/crates/layout/src/lib.rs
++++ b/crates/layout/src/lib.rs
+@@ -4357,15 +4357,16 @@ fn place_floating_table(ctx: &mut Ctx, pb: &mut PageBuilder, tl: &table::TableLa
+         let s = pb.sect;
+         let h_area = float_table_h_area(pb, f, ctx.mirror);
+         // The text a table anchored to it stands in: where the next paragraph starts.
+-        let v_area = match f.v_rel {
+-            Anchor::Page => (0.0, s.page_h),
+-            Anchor::Margin => (s.margin_top, s.text_height()),
+-            _ => (pb.y, 0.0),
++        let (v_area, v_align) = match f.v_rel {
++            Anchor::Page => ((0.0, s.page_h), f.v_align),
++            Anchor::Margin => ((s.margin_top, s.text_height()), f.v_align),
++            // A table that stands in the text is not aligned to it.
++            _ => ((pb.y, 0.0), None),
+         };
+         let x = float_table_x(pb, w, f, legacy, ctx.mirror);
+         let mut obstacles = if f.overlap { Vec::new() } else { header_table_areas(ctx, pb) };
+         obstacles.extend_from_slice(&pb.float_tables);
+-        let r = clear_of_float_tables(Rect::new(x, align_in(v_area, f.y, h, f.v_align), w, h), f, legacy, h_area.0, &obstacles);
++        let r = clear_of_float_tables(Rect::new(x, align_in(v_area, f.y, h, v_align), w, h), f, legacy, h_area.0, &obstacles);
+         // Like Word, a table that doesn't fit below the text before it moves to the next page with
+         // its anchor: one placed relative to the paragraph when it would run off the page, one
+         // placed on the page or margin when it would also cover the text already on the page.
+diff --git a/crates/layout/src/tests.rs b/crates/layout/src/tests.rs
+index 7c373dc5..7875397f 100644
+--- a/crates/layout/src/tests.rs
++++ b/crates/layout/src/tests.rs
+@@ -4590,6 +4590,26 @@ fn a_page_anchored_floating_table_after_a_full_page_moves_to_the_next() {
+     assert_eq!(page_of(&|p| p.0 == [25]), vec![1]);
+ }
+ 
++/// A vertical alignment (`w:tblpYSpec`) says nothing of a table anchored to the text (as in Word).
++#[test]
++fn a_floating_table_in_the_text_is_not_aligned_to_it() {
++    use wordcraft_doc::para::{Anchor, FloatAlign};
++    use wordcraft_doc::props::TableFloat;
++    let top = |v_align| {
++        let mut d = Document::from_text("Before\nAfter");
++        let mut t = Table::new(2, 1, 100.0);
++        t.props.float = Some(TableFloat { v_rel: Anchor::Paragraph, v_align, ..Default::default() });
++        d.insert_block(StoryRef::Body, &Path::top(1), wordcraft_doc::Block::Table(t)).unwrap();
++        let l = lay(&d);
++        let y = l.pages[0].items.iter().find_map(|it| match it {
++            Placed::Lines { path, y, .. } if path.0.len() > 1 => Some(*y),
++            _ => None,
++        });
++        y.unwrap()
++    };
++    assert_eq!(top(Some(FloatAlign::Center)), top(None));
++}
++
+ /// #534: a paragraph that starts with a page break right where the page is full keeps the break
+ /// on that page: no blank page between the two tables around it.
+ #[test]

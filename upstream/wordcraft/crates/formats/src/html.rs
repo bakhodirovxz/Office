@@ -14,7 +14,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use wordcraft_doc::props::{LineSpacing, VAlign};
+use wordcraft_doc::para::{Anchor, FloatAlign};
+use wordcraft_doc::props::{LineSpacing, TableFloat, VAlign};
 use wordcraft_doc::{Align, Document, SectionProps};
 
 use crate::model::{
@@ -522,6 +523,7 @@ struct TableB {
     heights: Vec<Option<(f32, bool)>>,
     indent: Option<f32>,
     align: Option<Align>,
+    float: Option<TableFloat>,
 }
 
 impl TableB {
@@ -813,6 +815,44 @@ fn css_sides(css: &str, name: &str) -> [Option<f32>; 4] {
         }
     }
     out
+}
+
+/// Where a table the text flows around stands: `align` left or right, or where Word's own properties
+/// put it (`mso-table-left:center`, `mso-table-anchor-vertical:page`…).
+fn table_float(side: &str, css: &str) -> Option<TableFloat> {
+    let get = |k: &str| css_value(css, k).map(str::to_ascii_lowercase);
+    let [left, top] = ["mso-table-left", "mso-table-top"].map(get);
+    let [across, down] = ["mso-table-anchor-horizontal", "mso-table-anchor-vertical"].map(get);
+    let placed = left.is_some() || top.is_some() || across.is_some() || down.is_some();
+    if !placed && !matches!(side, "left" | "right") {
+        return None;
+    }
+    // Word: when one anchor is named, the other is the margin.
+    let named = across.is_some() || down.is_some();
+    let rel = |v: Option<String>, text: Anchor| match v.as_deref() {
+        Some("page") => Anchor::Page,
+        Some("margin") => Anchor::Margin,
+        None if named => Anchor::Margin,
+        _ => text,
+    };
+    let at = |v: &Option<String>| {
+        let align = v.as_deref().and_then(FloatAlign::from_ooxml);
+        (align, v.as_deref().and_then(css_len_pt).map_or(0.0, |v| v.clamp(-1584.0, 1584.0)))
+    };
+    let ((h_align, x), (v_align, y)) = (at(&left), at(&top));
+    let margin = css_sides(css, "margin").map(|v| v.unwrap_or(0.0).clamp(0.0, 1584.0));
+    let space = |k: &str, or: f32| get(k).as_deref().and_then(css_len_pt).map_or(or, |v| v.clamp(0.0, 1584.0));
+    Some(TableFloat {
+        h_rel: rel(across, Anchor::Column),
+        v_rel: rel(down, Anchor::Paragraph),
+        x,
+        y,
+        h_align: h_align.or((left.is_none() && side == "right").then_some(FloatAlign::End)),
+        v_align,
+        // Word adds 2.25 pt at the sides (and writes its margins that much smaller).
+        dist: [margin[3] + 2.25, space("mso-table-tspace", margin[0]), margin[1] + 2.25, space("mso-table-bspace", margin[2])],
+        overlap: get("mso-table-overlap").as_deref() != Some("never"),
+    })
 }
 
 /// What `@page` rules say of the page, by the class of the division they are for: Word's files have
@@ -1264,7 +1304,8 @@ impl<'r> Builder<'r> {
                     // Keep at most MAX_ROWS rows (the model drops the rest anyway): bounds the
                     // O(rows × rowspan) work of `insert_covered` on a table of millions of `<tr>`.
                     let rows: Vec<_> = t.rows.into_iter().take(wordcraft_doc::table::MAX_ROWS).collect();
-                    let mut ft = FTable { rows, borderless, heights: t.heights, indent: t.indent, align: t.align, ..Default::default() };
+                    let mut ft =
+                        FTable { rows, borderless, heights: t.heights, indent: t.indent, align: t.align, float: t.float, ..Default::default() };
                     if !ft.rows.is_empty() {
                         ft.insert_covered();
                         // A web page's table may be wider than ours: that one takes the text's width.
@@ -1550,13 +1591,10 @@ impl<'r> Builder<'r> {
         match kind {
             ElKind::Table => {
                 let side = attr(attrs, "align").filter(|_| self.file).unwrap_or("").to_ascii_lowercase();
-                let align = match side.as_str() {
-                    "center" => Some(Align::Center),
-                    "right" => Some(Align::Right),
-                    _ => None,
-                };
+                let align = (side == "center").then_some(Align::Center);
+                let float = if self.file { table_float(&side, own) } else { None };
                 // Of a table the text flows around, the margins are its distance from the text.
-                let indent = css_sides(own, "margin")[3].filter(|v| self.file && side != "left" && v.abs() <= 1584.0);
+                let indent = css_sides(own, "margin")[3].filter(|v| self.file && float.is_none() && v.abs() <= 1584.0);
                 self.tables.push(TableB {
                     rows: Vec::new(),
                     row: None,
@@ -1567,6 +1605,7 @@ impl<'r> Builder<'r> {
                     heights: Vec::new(),
                     indent,
                     align,
+                    float,
                 })
             }
             ElKind::Tr => {
