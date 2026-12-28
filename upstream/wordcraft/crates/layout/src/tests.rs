@@ -3992,6 +3992,54 @@ fn justified_lines_shrink_spaces_in_word_2013_mode() {
     }
 }
 
+/// Measured in Word (mode 15; Times New Roman, Arial and Calibri, 4 to 14 words): the spaces of a
+/// justified line give up to a quarter of their width, and the last line of a paragraph does too.
+#[test]
+fn justified_spaces_shrink_by_a_quarter() {
+    let text = "We tie the spend to a pipe and to the books";
+    let (_, ends) = justified_lines(text, 15, Align::Left);
+    let (_, one) = justified_lines("We", 15, Align::Left);
+    let (_, two) = justified_lines("We We", 15, Align::Left);
+    let start = one[0] * 2.0 - two[0]; // the margin less one space
+    let left = 72.0;
+    let spaces = (left - start) * text.matches(' ').count() as f32;
+    let lines = |share: f32| {
+        let mut d = Document::from_text(text);
+        d.settings.compat_mode = 15;
+        let right = 540.0 - ends[0] + share * spaces;
+        d.format_paragraphs(&Pos::body(0, 0), &Pos::body(0, 0), &|p| {
+            p.align = Some(Align::Justify);
+            p.indent_right = Some(right);
+        })
+        .unwrap();
+        lines_of(&lay(&d))
+    };
+    assert_eq!((lines(0.24), lines(0.26)), (1, 2));
+}
+
+/// Measured in Word: a short last word moves on when the spaces would have to stretch less than
+/// twice as much as they would shrink.
+#[test]
+fn a_short_word_is_not_squeezed_in() {
+    let lines = |last: &str, share: f32| {
+        let text = format!("the spend goes to a pipe and to the books of the firm so it is {last}");
+        let all = justified_lines(&text, 15, Align::Left).1[0];
+        let space = justified_lines("a a", 15, Align::Left).1[0] - 2.0 * justified_lines("a", 15, Align::Left).1[0] + 72.0;
+        let mut d = Document::from_text(&text);
+        d.settings.compat_mode = 15;
+        let right = 540.0 - all + share * space * text.matches(' ').count() as f32;
+        d.format_paragraphs(&Pos::body(0, 0), &Pos::body(0, 0), &|p| {
+            p.align = Some(Align::Justify);
+            p.indent_right = Some(right);
+        })
+        .unwrap();
+        lines_of(&lay(&d))
+    };
+    // "i" and its space are about 1.6 spaces wide, shared out over 14 spaces.
+    assert_eq!((lines("i", 0.02), lines("i", 0.08)), (1, 2));
+    assert_eq!(lines("everywhere", 0.24), 1);
+}
+
 #[test]
 fn space_shrinking_is_only_for_justified_text() {
     let text = "We tie the spend to a pipe and to the books, so it is in an ad hoc view of all of it. ".repeat(40);

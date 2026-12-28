@@ -2083,6 +2083,10 @@ fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, level: Optio
         let mut j = i;
         let mut pending_tab: Option<(usize, TabStop, f32)> = None; // tab cluster, stop, x where tab started
         let mut space_w = 0.0f32; // width of the spaces so far on this line
+        // Where the line's text ends and the width of the spaces before that; the same at the last
+        // break where all of it fits.
+        let mut text = (line_start_x, 0.0f32);
+        let mut roomy: Option<(f32, f32)> = None;
         let mut has_tab = false;
         while j < n {
             let Some(c) = pl.clusters.get(j).cloned() else { break };
@@ -2223,6 +2227,8 @@ fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, level: Optio
             x += c.adv;
             if c.kind == ClKind::Space {
                 space_w += c.adv;
+            } else if c.kind != ClKind::Marker {
+                text = (x, space_w);
             }
             // Decimal/center/right tab: shift pending text as it grows.
             if let Some((tj, stop, tx)) = pending_tab {
@@ -2277,8 +2283,13 @@ fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, level: Optio
             if c.break_after {
                 let hyph = pl.hyph_after.binary_search(&(j as u32)).is_ok();
                 if !hyph {
-                    last_break = Some(j);
-                    last_plain = Some((j, x));
+                    if has_tab || worth_shrinking(text, roomy, right_edge) {
+                        last_break = Some(j);
+                        last_plain = Some((j, x));
+                    }
+                    if text.0 <= right_edge + 0.01 {
+                        roomy = Some(text);
+                    }
                 } else if hyph_ok
                     && !pl.clusters.get(j + 1).is_some_and(|n| n.kind == ClKind::Text && n.g1 <= n.g0)
                     && x + hyphen_glyph(pl, c.style, &mut hcache).2 <= right_edge + shrink + 0.01
@@ -2287,6 +2298,19 @@ fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, level: Optio
                 }
             }
             j += 1;
+        }
+        // The paragraph or a manual break ends the line with a word that shrinks it too much.
+        if shrink_spaces
+            && !has_tab
+            && !skip
+            && end != LineEnd::Wrap
+            && !worth_shrinking(text, roomy, right_edge)
+            && let Some(bk) = last_break.filter(|bk| *bk >= c0 && bk + 1 < j)
+        {
+            xs.truncate(bk + 1 - c0);
+            j = bk + 1;
+            x = xs.last().copied().unwrap_or(line_start_x) + pl.clusters.get(bk).map(|c| c.adv).unwrap_or(0.0);
+            end = LineEnd::Wrap;
         }
         if skip {
             skipped += 1;
@@ -2744,9 +2768,20 @@ fn row_spans(exclusions: &[Exclusion], top: f32, h: f32, lo: f32, hi: f32) -> Re
 /// Word's default hyphenation zone (0.25"), points.
 const HYPHENATION_ZONE: f32 = wordcraft_doc::DEFAULT_HYPHENATION_ZONE;
 
+/// Whether a justified line takes its last word by shrinking its spaces. `text` is the end of the
+/// line's text with it and the width of the spaces inside, `roomy` the same for the last break
+/// that needs no shrinking. Measured in Word (6 to 15 words, last words of 1 to 17 letters): the
+/// spaces would otherwise have to stretch at least twice as much, each as a share of its width.
+fn worth_shrinking(text: (f32, f32), roomy: Option<(f32, f32)>, right_edge: f32) -> bool {
+    let over = text.0 - right_edge;
+    let Some((end, spaces)) = roomy.filter(|_| over > 0.01) else { return true };
+    // `over / text.1 * 2 <= (right_edge - end) / spaces`; a line of one word can't stretch.
+    over * 2.0 * spaces <= (right_edge - end) * text.1
+}
+
 /// How much of their width the spaces of a justified line may give up to fit more text (Word
-/// 2013+, compatibility mode 15).
-const MAX_SPACE_SHRINK: f32 = 0.2;
+/// 2013+, compatibility mode 15; measured).
+const MAX_SPACE_SHRINK: f32 = 0.25;
 
 /// Take `-slack` (an overflow) out of the line's inner spaces, in proportion to their widths and
 /// never more than [`MAX_SPACE_SHRINK`] of them. Trailing spaces hang and are left alone.

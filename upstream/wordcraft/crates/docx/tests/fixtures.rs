@@ -49,15 +49,15 @@ fn read_body(body: &str) -> Document {
 
 #[test]
 fn paragraph_default_presence_survives_repeated_saves() {
-    // Omission leaves paragraph defaults application-defined (ISO 29500 pPrDefault).
+    // Omission leaves paragraph defaults application-defined (ISO 29500 pPrDefault): Word's own.
     // An explicitly empty container must therefore remain distinct from omission.
-    for (defaults, present, after) in [
-        ("", false, None),
-        ("<w:docDefaults/>", false, None),
-        ("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>", false, None),
-        ("<w:docDefaults><w:pPrDefault/></w:docDefaults>", true, None),
-        ("<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>", true, None),
-        ("<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after=\"160\"/></w:pPr></w:pPrDefault></w:docDefaults>", true, Some(8.0)),
+    for (defaults, after) in [
+        ("", Some(8.0)),
+        ("<w:docDefaults/>", Some(8.0)),
+        ("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>", Some(8.0)),
+        ("<w:docDefaults><w:pPrDefault/></w:docDefaults>", None),
+        ("<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>", None),
+        ("<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after=\"160\"/></w:pPr></w:pPrDefault></w:docDefaults>", Some(8.0)),
     ] {
         let styles = format!(
             r#"<w:styles {W_NS}>{defaults}<w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style></w:styles>"#
@@ -71,7 +71,7 @@ fn paragraph_default_presence_survives_repeated_saves() {
         for _ in 0..2 {
             let bytes = wordcraft_docx::write(&d).unwrap();
             let xml = text(&unzip(&bytes), "word/styles.xml");
-            assert_eq!(xml.contains("<w:pPrDefault>"), present, "{defaults}");
+            assert!(xml.contains("<w:pPrDefault>"), "{defaults}");
             d = wordcraft_docx::read(&bytes).unwrap();
             assert_eq!(d.styles.default_para.space_after, after);
             assert_eq!(paras(&d).iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
@@ -79,12 +79,31 @@ fn paragraph_default_presence_survives_repeated_saves() {
     }
 }
 
+/// Measured in Word: a file without defaults, theme or styles gets Word's own.
+#[test]
+fn defaults_a_file_does_not_state_are_words() {
+    let normal = r#"<w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style>"#;
+    let read = |styles: Option<&str>| {
+        let xml = styles.map(|s| format!("<w:styles {W_NS}>{s}{normal}</w:styles>"));
+        let rels: &[_] = if xml.is_some() { &[("rId1", "styles", "styles.xml")] } else { &[] };
+        let parts: Vec<(&str, &str)> = xml.iter().map(|x| ("word/styles.xml", x.as_str())).collect();
+        let d = wordcraft_docx::read(&docx("<w:p/>", rels, &parts)).unwrap();
+        let s = d.styles;
+        (s.default_chr.font, s.default_chr.size, s.default_chr.kern, s.default_para.space_after, s.default_para.line_spacing)
+    };
+    let line = Some(wordcraft_doc::props::LineSpacing::Multiple(278.0 / 240.0));
+    let own = (Some("Calibri".to_string()), Some(12.0), Some(1.0), Some(8.0), line);
+    assert_eq!(read(None), own);
+    assert_eq!(read(Some("")), own);
+    assert_eq!(read(Some("<w:docDefaults><w:rPrDefault/></w:docDefaults>")), (None, Some(10.0), None, Some(8.0), line));
+    assert_eq!(read(Some("<w:docDefaults><w:pPrDefault/></w:docDefaults>")), (own.0.clone(), own.1, own.2, None, None));
+}
+
 #[test]
 fn omitted_paragraph_defaults_can_be_edited() {
     let styles =
         format!(r#"<w:styles {W_NS}><w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style></w:styles>"#);
     let mut d = wordcraft_docx::read(&docx("<w:p/>", &[("rId1", "styles", "styles.xml")], &[("word/styles.xml", &styles)])).unwrap();
-    assert!(!d.styles.default_para_present);
     d.styles.default_para.space_after = Some(12.0);
     let again = wordcraft_docx::read(&wordcraft_docx::write(&d).unwrap()).unwrap();
     assert!(again.styles.default_para_present);

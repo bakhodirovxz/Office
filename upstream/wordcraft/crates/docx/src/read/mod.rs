@@ -20,8 +20,8 @@ use wordcraft_doc::graphic::{Graphic, GraphicKind};
 use wordcraft_doc::numbering::{AbstractNum, Level, LevelSuffix, Num};
 use wordcraft_doc::para::NoteKind;
 use wordcraft_doc::para::OBJ;
-use wordcraft_doc::props::Rgb;
 use wordcraft_doc::props::VAlign;
+use wordcraft_doc::props::{CharProps, LineSpacing, ParaProps, Rgb};
 use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::styles::{PartFormat, Style, StyleKind, StyleSheet, TablePart, TableStyleParts};
 use wordcraft_doc::{
@@ -169,6 +169,11 @@ pub(crate) fn read_opened(pkg: &Package) -> Result<Document, DocxError> {
         r.keep_part_tree(&p);
         r.read_font_families(&p);
     }
+    // Without a theme Word's theme fonts are these (measured).
+    r.pc.major_font = "Calibri Light".into();
+    r.pc.minor_font = "Calibri".into();
+    r.doc.settings.major_font.clone_from(&r.pc.major_font);
+    r.doc.settings.minor_font.clone_from(&r.pc.minor_font);
     if let Some(p) = part(rt::THEME) {
         r.read_theme(&p);
     }
@@ -184,6 +189,9 @@ pub(crate) fn read_opened(pkg: &Package) -> Result<Document, DocxError> {
     }
     if let Some(p) = part(rt::STYLES) {
         lenient("styles", r.read_styles(&p));
+    } else {
+        r.doc.styles.default_chr = r.word_chr_defaults();
+        r.doc.styles.default_para = word_para_defaults();
     }
     if let Some(p) = part(rt::NUMBERING) {
         lenient("numbering", r.read_numbering(&p));
@@ -309,6 +317,11 @@ pub(crate) struct MoveCtx {
     seen: HashMap<String, u8>,
     /// The range of each kind that ended last in the paragraph being read (for its mark).
     pub closed_here: [Option<String>; 2],
+}
+
+/// The paragraph formatting Word gives a document that states no `w:pPrDefault` (measured).
+fn word_para_defaults() -> ParaProps {
+    ParaProps { space_after: Some(8.0), line_spacing: Some(LineSpacing::Multiple(278.0 / 240.0)), ..Default::default() }
 }
 
 impl Reader<'_> {
@@ -775,6 +788,11 @@ impl Reader<'_> {
         self.pc.color_map = Some(map);
     }
 
+    /// The text formatting Word gives a document that states no `w:rPrDefault` (measured).
+    fn word_chr_defaults(&self) -> CharProps {
+        CharProps { font: Some(self.pc.minor_font.clone()), size: Some(12.0), kern: Some(1.0), ..Default::default() }
+    }
+
     fn read_styles(&mut self, path: &str) -> Result<(), DocxError> {
         /// Largest `w:latentStyles` kept (Word's has ~380 exceptions, ~40 KB).
         const MAX_LATENT_STYLES_XML: usize = 1 << 20;
@@ -790,15 +808,16 @@ impl Reader<'_> {
             self.pc.alias.insert(id.to_string(), "Normal".into());
         }
         let mut sheet = StyleSheet::empty();
-        sheet.default_para_present = root.child("w:docDefaults").and_then(|dd| dd.child("w:pPrDefault")).is_some();
-        if let Some(dd) = root.child("w:docDefaults") {
-            if let Some(r) = dd.child("w:rPrDefault").and_then(|d| d.child("w:rPr")) {
-                sheet.default_chr = self.pc.rpr(r);
-            }
-            if let Some(p) = dd.child("w:pPrDefault").and_then(|d| d.child("w:pPr")) {
-                sheet.default_para = self.pc.ppr(p).0;
-            }
-        }
+        // Defaults the file does not state are Word's own; an empty element states there are none.
+        let default = |n: &str| root.child("w:docDefaults").and_then(|dd| dd.child(n));
+        sheet.default_chr = match default("w:rPrDefault") {
+            Some(d) => d.child("w:rPr").map(|r| self.pc.rpr(r)).unwrap_or_default(),
+            None => self.word_chr_defaults(),
+        };
+        sheet.default_para = match default("w:pPrDefault") {
+            Some(d) => d.child("w:pPr").map(|p| self.pc.ppr(p).0).unwrap_or_default(),
+            None => word_para_defaults(),
+        };
         if sheet.default_chr.size.is_none() {
             sheet.default_chr.size = Some(10.0);
         }

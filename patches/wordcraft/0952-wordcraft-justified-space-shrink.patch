@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] layout: justified lines squeeze a word in when Word does
+
+Compatibility mode 15, measured in Word: the spaces give up to a quarter of their
+width, and only when leaving the word out would stretch them at least twice as much.
+---
+
+diff --git a/crates/layout/src/para.rs b/crates/layout/src/para.rs
+index 6fdb28ac..e3132b02 100644
+--- a/crates/layout/src/para.rs
++++ b/crates/layout/src/para.rs
+@@ -2083,6 +2083,10 @@ fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, level: Optio
+         let mut j = i;
+         let mut pending_tab: Option<(usize, TabStop, f32)> = None; // tab cluster, stop, x where tab started
+         let mut space_w = 0.0f32; // width of the spaces so far on this line
++        // Where the line's text ends and the width of the spaces before that; the same at the last
++        // break where all of it fits.
++        let mut text = (line_start_x, 0.0f32);
++        let mut roomy: Option<(f32, f32)> = None;
+         let mut has_tab = false;
+         while j < n {
+             let Some(c) = pl.clusters.get(j).cloned() else { break };
+@@ -2223,6 +2227,8 @@ fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, level: Optio
+             x += c.adv;
+             if c.kind == ClKind::Space {
+                 space_w += c.adv;
++            } else if c.kind != ClKind::Marker {
++                text = (x, space_w);
+             }
+             // Decimal/center/right tab: shift pending text as it grows.
+             if let Some((tj, stop, tx)) = pending_tab {
+@@ -2277,8 +2283,13 @@ fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, level: Optio
+             if c.break_after {
+                 let hyph = pl.hyph_after.binary_search(&(j as u32)).is_ok();
+                 if !hyph {
+-                    last_break = Some(j);
+-                    last_plain = Some((j, x));
++                    if has_tab || worth_shrinking(text, roomy, right_edge) {
++                        last_break = Some(j);
++                        last_plain = Some((j, x));
++                    }
++                    if text.0 <= right_edge + 0.01 {
++                        roomy = Some(text);
++                    }
+                 } else if hyph_ok
+                     && !pl.clusters.get(j + 1).is_some_and(|n| n.kind == ClKind::Text && n.g1 <= n.g0)
+                     && x + hyphen_glyph(pl, c.style, &mut hcache).2 <= right_edge + shrink + 0.01
+@@ -2288,6 +2299,19 @@ fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, level: Optio
+             }
+             j += 1;
+         }
++        // The paragraph or a manual break ends the line with a word that shrinks it too much.
++        if shrink_spaces
++            && !has_tab
++            && !skip
++            && end != LineEnd::Wrap
++            && !worth_shrinking(text, roomy, right_edge)
++            && let Some(bk) = last_break.filter(|bk| *bk >= c0 && bk + 1 < j)
++        {
++            xs.truncate(bk + 1 - c0);
++            j = bk + 1;
++            x = xs.last().copied().unwrap_or(line_start_x) + pl.clusters.get(bk).map(|c| c.adv).unwrap_or(0.0);
++            end = LineEnd::Wrap;
++        }
+         if skip {
+             skipped += 1;
+             if row_rest.is_empty() {
+@@ -2744,9 +2768,20 @@ fn row_spans(exclusions: &[Exclusion], top: f32, h: f32, lo: f32, hi: f32) -> Re
+ /// Word's default hyphenation zone (0.25"), points.
+ const HYPHENATION_ZONE: f32 = wordcraft_doc::DEFAULT_HYPHENATION_ZONE;
+ 
++/// Whether a justified line takes its last word by shrinking its spaces. `text` is the end of the
++/// line's text with it and the width of the spaces inside, `roomy` the same for the last break
++/// that needs no shrinking. Measured in Word (6 to 15 words, last words of 1 to 17 letters): the
++/// spaces would otherwise have to stretch at least twice as much, each as a share of its width.
++fn worth_shrinking(text: (f32, f32), roomy: Option<(f32, f32)>, right_edge: f32) -> bool {
++    let over = text.0 - right_edge;
++    let Some((end, spaces)) = roomy.filter(|_| over > 0.01) else { return true };
++    // `over / text.1 * 2 <= (right_edge - end) / spaces`; a line of one word can't stretch.
++    over * 2.0 * spaces <= (right_edge - end) * text.1
++}
++
+ /// How much of their width the spaces of a justified line may give up to fit more text (Word
+-/// 2013+, compatibility mode 15).
+-const MAX_SPACE_SHRINK: f32 = 0.2;
++/// 2013+, compatibility mode 15; measured).
++const MAX_SPACE_SHRINK: f32 = 0.25;
+ 
+ /// Take `-slack` (an overflow) out of the line's inner spaces, in proportion to their widths and
+ /// never more than [`MAX_SPACE_SHRINK`] of them. Trailing spaces hang and are left alone.
+diff --git a/crates/layout/src/tests.rs b/crates/layout/src/tests.rs
+index ac4bb7a5..7e2c45fb 100644
+--- a/crates/layout/src/tests.rs
++++ b/crates/layout/src/tests.rs
+@@ -3992,6 +3992,54 @@ fn justified_lines_shrink_spaces_in_word_2013_mode() {
+     }
+ }
+ 
++/// Measured in Word (mode 15; Times New Roman, Arial and Calibri, 4 to 14 words): the spaces of a
++/// justified line give up to a quarter of their width, and the last line of a paragraph does too.
++#[test]
++fn justified_spaces_shrink_by_a_quarter() {
++    let text = "We tie the spend to a pipe and to the books";
++    let (_, ends) = justified_lines(text, 15, Align::Left);
++    let (_, one) = justified_lines("We", 15, Align::Left);
++    let (_, two) = justified_lines("We We", 15, Align::Left);
++    let start = one[0] * 2.0 - two[0]; // the margin less one space
++    let left = 72.0;
++    let spaces = (left - start) * text.matches(' ').count() as f32;
++    let lines = |share: f32| {
++        let mut d = Document::from_text(text);
++        d.settings.compat_mode = 15;
++        let right = 540.0 - ends[0] + share * spaces;
++        d.format_paragraphs(&Pos::body(0, 0), &Pos::body(0, 0), &|p| {
++            p.align = Some(Align::Justify);
++            p.indent_right = Some(right);
++        })
++        .unwrap();
++        lines_of(&lay(&d))
++    };
++    assert_eq!((lines(0.24), lines(0.26)), (1, 2));
++}
++
++/// Measured in Word: a short last word moves on when the spaces would have to stretch less than
++/// twice as much as they would shrink.
++#[test]
++fn a_short_word_is_not_squeezed_in() {
++    let lines = |last: &str, share: f32| {
++        let text = format!("the spend goes to a pipe and to the books of the firm so it is {last}");
++        let all = justified_lines(&text, 15, Align::Left).1[0];
++        let space = justified_lines("a a", 15, Align::Left).1[0] - 2.0 * justified_lines("a", 15, Align::Left).1[0] + 72.0;
++        let mut d = Document::from_text(&text);
++        d.settings.compat_mode = 15;
++        let right = 540.0 - all + share * space * text.matches(' ').count() as f32;
++        d.format_paragraphs(&Pos::body(0, 0), &Pos::body(0, 0), &|p| {
++            p.align = Some(Align::Justify);
++            p.indent_right = Some(right);
++        })
++        .unwrap();
++        lines_of(&lay(&d))
++    };
++    // "i" and its space are about 1.6 spaces wide, shared out over 14 spaces.
++    assert_eq!((lines("i", 0.02), lines("i", 0.08)), (1, 2));
++    assert_eq!(lines("everywhere", 0.24), 1);
++}
++
+ #[test]
+ fn space_shrinking_is_only_for_justified_text() {
+     let text = "We tie the spend to a pipe and to the books, so it is in an ad hoc view of all of it. ".repeat(40);

@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] docx: a file that states no defaults gets Word's own
+
+Without w:rPrDefault: the theme's body font at 12 pt, kerned from 1 pt. Without
+w:pPrDefault: 8 pt after, 278/240 line spacing. Without a theme: Calibri and
+Calibri Light. Measured in Word 16; a Word 2003 XML file keeps having none.
+---
+
+diff --git a/crates/docx/src/read/mod.rs b/crates/docx/src/read/mod.rs
+index 540d5c28..05e4dfe2 100644
+--- a/crates/docx/src/read/mod.rs
++++ b/crates/docx/src/read/mod.rs
+@@ -20,8 +20,8 @@ use wordcraft_doc::graphic::{Graphic, GraphicKind};
+ use wordcraft_doc::numbering::{AbstractNum, Level, LevelSuffix, Num};
+ use wordcraft_doc::para::NoteKind;
+ use wordcraft_doc::para::OBJ;
+-use wordcraft_doc::props::Rgb;
+ use wordcraft_doc::props::VAlign;
++use wordcraft_doc::props::{CharProps, LineSpacing, ParaProps, Rgb};
+ use wordcraft_doc::section::NumFormat;
+ use wordcraft_doc::styles::{PartFormat, Style, StyleKind, StyleSheet, TablePart, TableStyleParts};
+ use wordcraft_doc::{
+@@ -169,6 +169,11 @@ pub(crate) fn read_opened(pkg: &Package) -> Result<Document, DocxError> {
+         r.keep_part_tree(&p);
+         r.read_font_families(&p);
+     }
++    // Without a theme Word's theme fonts are these (measured).
++    r.pc.major_font = "Calibri Light".into();
++    r.pc.minor_font = "Calibri".into();
++    r.doc.settings.major_font.clone_from(&r.pc.major_font);
++    r.doc.settings.minor_font.clone_from(&r.pc.minor_font);
+     if let Some(p) = part(rt::THEME) {
+         r.read_theme(&p);
+     }
+@@ -184,6 +189,9 @@ pub(crate) fn read_opened(pkg: &Package) -> Result<Document, DocxError> {
+     }
+     if let Some(p) = part(rt::STYLES) {
+         lenient("styles", r.read_styles(&p));
++    } else {
++        r.doc.styles.default_chr = r.word_chr_defaults();
++        r.doc.styles.default_para = word_para_defaults();
+     }
+     if let Some(p) = part(rt::NUMBERING) {
+         lenient("numbering", r.read_numbering(&p));
+@@ -311,6 +319,11 @@ pub(crate) struct MoveCtx {
+     pub closed_here: [Option<String>; 2],
+ }
+ 
++/// The paragraph formatting Word gives a document that states no `w:pPrDefault` (measured).
++fn word_para_defaults() -> ParaProps {
++    ParaProps { space_after: Some(8.0), line_spacing: Some(LineSpacing::Multiple(278.0 / 240.0)), ..Default::default() }
++}
++
+ impl Reader<'_> {
+     /// A `w:moveFromRangeStart/End` or `w:moveToRangeStart/End`.
+     pub fn move_range(&mut self, e: &El) {
+@@ -775,6 +788,11 @@ impl Reader<'_> {
+         self.pc.color_map = Some(map);
+     }
+ 
++    /// The text formatting Word gives a document that states no `w:rPrDefault` (measured).
++    fn word_chr_defaults(&self) -> CharProps {
++        CharProps { font: Some(self.pc.minor_font.clone()), size: Some(12.0), kern: Some(1.0), ..Default::default() }
++    }
++
+     fn read_styles(&mut self, path: &str) -> Result<(), DocxError> {
+         /// Largest `w:latentStyles` kept (Word's has ~380 exceptions, ~40 KB).
+         const MAX_LATENT_STYLES_XML: usize = 1 << 20;
+@@ -790,15 +808,16 @@ impl Reader<'_> {
+             self.pc.alias.insert(id.to_string(), "Normal".into());
+         }
+         let mut sheet = StyleSheet::empty();
+-        sheet.default_para_present = root.child("w:docDefaults").and_then(|dd| dd.child("w:pPrDefault")).is_some();
+-        if let Some(dd) = root.child("w:docDefaults") {
+-            if let Some(r) = dd.child("w:rPrDefault").and_then(|d| d.child("w:rPr")) {
+-                sheet.default_chr = self.pc.rpr(r);
+-            }
+-            if let Some(p) = dd.child("w:pPrDefault").and_then(|d| d.child("w:pPr")) {
+-                sheet.default_para = self.pc.ppr(p).0;
+-            }
+-        }
++        // Defaults the file does not state are Word's own; an empty element states there are none.
++        let default = |n: &str| root.child("w:docDefaults").and_then(|dd| dd.child(n));
++        sheet.default_chr = match default("w:rPrDefault") {
++            Some(d) => d.child("w:rPr").map(|r| self.pc.rpr(r)).unwrap_or_default(),
++            None => self.word_chr_defaults(),
++        };
++        sheet.default_para = match default("w:pPrDefault") {
++            Some(d) => d.child("w:pPr").map(|p| self.pc.ppr(p).0).unwrap_or_default(),
++            None => word_para_defaults(),
++        };
+         if sheet.default_chr.size.is_none() {
+             sheet.default_chr.size = Some(10.0);
+         }
+diff --git a/crates/docx/src/wordml2003.rs b/crates/docx/src/wordml2003.rs
+index e876ef9f..0ccdb3f7 100644
+--- a/crates/docx/src/wordml2003.rs
++++ b/crates/docx/src/wordml2003.rs
+@@ -370,12 +370,15 @@ impl Conv {
+     /// `w:styles` → `styles.xml`, with the document's default fonts (`w:fonts/w:defaultFonts`).
+     fn styles(&mut self, root: &El) -> El {
+         let mut kids = Vec::new();
++        // Word 2003 had no paragraph defaults.
++        let mut defaults = vec![Node::El(El { name: "w:pPrDefault".into(), attrs: Vec::new(), kids: Vec::new() })];
+         if let Some(f) = root.child("w:fonts").and_then(|f| f.child("w:defaultFonts")) {
+             let fonts = El { name: "w:rFonts".into(), attrs: attrs(f), kids: Vec::new() };
+             let rpr = El { name: "w:rPr".into(), attrs: Vec::new(), kids: vec![Node::El(fonts)] };
+             let rpr_default = El { name: "w:rPrDefault".into(), attrs: Vec::new(), kids: vec![Node::El(rpr)] };
+-            kids.push(Node::El(El { name: "w:docDefaults".into(), attrs: Vec::new(), kids: vec![Node::El(rpr_default)] }));
++            defaults.insert(0, Node::El(rpr_default));
+         }
++        kids.push(Node::El(El { name: "w:docDefaults".into(), attrs: Vec::new(), kids: defaults }));
+         if let Some(s) = root.child("w:styles") {
+             for st in s.children("w:style") {
+                 kids.extend(self.node(st, DOC, 2));
+diff --git a/crates/docx/tests/fixtures.rs b/crates/docx/tests/fixtures.rs
+index 87d58d06..946a96c9 100644
+--- a/crates/docx/tests/fixtures.rs
++++ b/crates/docx/tests/fixtures.rs
+@@ -49,15 +49,15 @@ fn read_body(body: &str) -> Document {
+ 
+ #[test]
+ fn paragraph_default_presence_survives_repeated_saves() {
+-    // Omission leaves paragraph defaults application-defined (ISO 29500 pPrDefault).
++    // Omission leaves paragraph defaults application-defined (ISO 29500 pPrDefault): Word's own.
+     // An explicitly empty container must therefore remain distinct from omission.
+-    for (defaults, present, after) in [
+-        ("", false, None),
+-        ("<w:docDefaults/>", false, None),
+-        ("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>", false, None),
+-        ("<w:docDefaults><w:pPrDefault/></w:docDefaults>", true, None),
+-        ("<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>", true, None),
+-        ("<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after=\"160\"/></w:pPr></w:pPrDefault></w:docDefaults>", true, Some(8.0)),
++    for (defaults, after) in [
++        ("", Some(8.0)),
++        ("<w:docDefaults/>", Some(8.0)),
++        ("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>", Some(8.0)),
++        ("<w:docDefaults><w:pPrDefault/></w:docDefaults>", None),
++        ("<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>", None),
++        ("<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after=\"160\"/></w:pPr></w:pPrDefault></w:docDefaults>", Some(8.0)),
+     ] {
+         let styles = format!(
+             r#"<w:styles {W_NS}>{defaults}<w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style></w:styles>"#
+@@ -71,7 +71,7 @@ fn paragraph_default_presence_survives_repeated_saves() {
+         for _ in 0..2 {
+             let bytes = wordcraft_docx::write(&d).unwrap();
+             let xml = text(&unzip(&bytes), "word/styles.xml");
+-            assert_eq!(xml.contains("<w:pPrDefault>"), present, "{defaults}");
++            assert!(xml.contains("<w:pPrDefault>"), "{defaults}");
+             d = wordcraft_docx::read(&bytes).unwrap();
+             assert_eq!(d.styles.default_para.space_after, after);
+             assert_eq!(paras(&d).iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
+@@ -79,12 +79,31 @@ fn paragraph_default_presence_survives_repeated_saves() {
+     }
+ }
+ 
++/// Measured in Word: a file without defaults, theme or styles gets Word's own.
++#[test]
++fn defaults_a_file_does_not_state_are_words() {
++    let normal = r#"<w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style>"#;
++    let read = |styles: Option<&str>| {
++        let xml = styles.map(|s| format!("<w:styles {W_NS}>{s}{normal}</w:styles>"));
++        let rels: &[_] = if xml.is_some() { &[("rId1", "styles", "styles.xml")] } else { &[] };
++        let parts: Vec<(&str, &str)> = xml.iter().map(|x| ("word/styles.xml", x.as_str())).collect();
++        let d = wordcraft_docx::read(&docx("<w:p/>", rels, &parts)).unwrap();
++        let s = d.styles;
++        (s.default_chr.font, s.default_chr.size, s.default_chr.kern, s.default_para.space_after, s.default_para.line_spacing)
++    };
++    let line = Some(wordcraft_doc::props::LineSpacing::Multiple(278.0 / 240.0));
++    let own = (Some("Calibri".to_string()), Some(12.0), Some(1.0), Some(8.0), line);
++    assert_eq!(read(None), own);
++    assert_eq!(read(Some("")), own);
++    assert_eq!(read(Some("<w:docDefaults><w:rPrDefault/></w:docDefaults>")), (None, Some(10.0), None, Some(8.0), line));
++    assert_eq!(read(Some("<w:docDefaults><w:pPrDefault/></w:docDefaults>")), (own.0.clone(), own.1, own.2, None, None));
++}
++
+ #[test]
+ fn omitted_paragraph_defaults_can_be_edited() {
+     let styles =
+         format!(r#"<w:styles {W_NS}><w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style></w:styles>"#);
+     let mut d = wordcraft_docx::read(&docx("<w:p/>", &[("rId1", "styles", "styles.xml")], &[("word/styles.xml", &styles)])).unwrap();
+-    assert!(!d.styles.default_para_present);
+     d.styles.default_para.space_after = Some(12.0);
+     let again = wordcraft_docx::read(&wordcraft_docx::write(&d).unwrap()).unwrap();
+     assert!(again.styles.default_para_present);

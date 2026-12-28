@@ -370,12 +370,15 @@ impl Conv {
     /// `w:styles` → `styles.xml`, with the document's default fonts (`w:fonts/w:defaultFonts`).
     fn styles(&mut self, root: &El) -> El {
         let mut kids = Vec::new();
+        // Word 2003 had no paragraph defaults.
+        let mut defaults = vec![Node::El(El { name: "w:pPrDefault".into(), attrs: Vec::new(), kids: Vec::new() })];
         if let Some(f) = root.child("w:fonts").and_then(|f| f.child("w:defaultFonts")) {
             let fonts = El { name: "w:rFonts".into(), attrs: attrs(f), kids: Vec::new() };
             let rpr = El { name: "w:rPr".into(), attrs: Vec::new(), kids: vec![Node::El(fonts)] };
             let rpr_default = El { name: "w:rPrDefault".into(), attrs: Vec::new(), kids: vec![Node::El(rpr)] };
-            kids.push(Node::El(El { name: "w:docDefaults".into(), attrs: Vec::new(), kids: vec![Node::El(rpr_default)] }));
+            defaults.insert(0, Node::El(rpr_default));
         }
+        kids.push(Node::El(El { name: "w:docDefaults".into(), attrs: Vec::new(), kids: defaults }));
         if let Some(s) = root.child("w:styles") {
             for st in s.children("w:style") {
                 kids.extend(self.node(st, DOC, 2));
