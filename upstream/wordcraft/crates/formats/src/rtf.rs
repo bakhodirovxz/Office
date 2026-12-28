@@ -1486,6 +1486,8 @@ const MAX_SHAPE_DEPTH: usize = 16;
 struct ShapeSt {
     depth: usize,
     group: bool,
+    /// The properties of a picture in the text (`\picprop`), not a drawing.
+    of_pict: bool,
     /// Left, top, right, bottom, twips.
     rect: [i32; 4],
     wrap: i32,
@@ -2011,6 +2013,8 @@ struct Reader {
     pict_hex: Vec<u8>,
     pict_half: Option<u8>,
     pict_kind: u8,
+    /// It only holds the place of the drawing before it, which is in line with the text.
+    pict_stand_in: bool,
     pict_w: Option<f32>,
     pict_h: Option<f32>,
     pict_sx: f32,
@@ -2126,6 +2130,10 @@ impl Reader {
     fn end_shape(&mut self) {
         self.end_shape_text();
         let Some(s) = self.shapes.pop() else { return };
+        if s.of_pict {
+            self.pict_stand_in = s.on("fPseudoInline", false);
+            return;
+        }
         // A group with no text open is what this one is a member of.
         let group = self.shapes.last_mut().filter(|p| p.held.is_none());
         let Some((x, y, d)) = s.finish(group.is_some()) else { return };
@@ -2656,7 +2664,7 @@ impl Reader {
             // Odd hex digit count: drop the dangling nibble.
         }
         let data = std::mem::take(&mut self.pict_hex);
-        if self.pict_kind == 0 || data.is_empty() {
+        if self.pict_kind == 0 || self.pict_stand_in || data.is_empty() {
             return;
         }
         let sx = if self.pict_sx > 0.0 { self.pict_sx / 100.0 } else { 1.0 };
@@ -3048,6 +3056,13 @@ impl Reader {
                 return;
             }
             "shp" | "shpgrp" => Some(Dest::Skip),
+            "picprop" if self.st.dest == Dest::Pict && self.shapes.len() < MAX_SHAPE_DEPTH => {
+                self.start_shape(false);
+                if let Some(s) = self.shapes.last_mut() {
+                    s.of_pict = true;
+                }
+                return;
+            }
             "shpinst" | "sp" if in_shape => return,
             "shptxt" if in_shape && self.shapes.last().is_some_and(|s| !s.group && s.text.is_none()) => {
                 self.start_shape_text();
@@ -3126,6 +3141,7 @@ impl Reader {
                     self.pict_hex.clear();
                     self.pict_half = None;
                     self.pict_kind = 0;
+                    self.pict_stand_in = false;
                     self.pict_w = None;
                     self.pict_h = None;
                     self.pict_sx = 0.0;
@@ -3288,6 +3304,7 @@ impl Reader {
                 match w {
                     "pngblip" => self.pict_kind = 1,
                     "jpegblip" => self.pict_kind = 2,
+                    "emfblip" | "wmetafile" => self.pict_kind = 3,
                     "picwgoal" => self.pict_w = Some(pv.clamp(1, 31_680) as f32 / 20.0),
                     "pichgoal" => self.pict_h = Some(pv.clamp(1, 31_680) as f32 / 20.0),
                     "picscalex" => self.pict_sx = pv.clamp(1, 1000) as f32,

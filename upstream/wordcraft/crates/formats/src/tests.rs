@@ -1054,20 +1054,30 @@ fn drawings_are_read_back() {
             assert_eq!(all(&d), want, "{ext}, round {round}");
         }
     }
+    // Word's stand-in for a drawing in line with the text is no picture.
+    let hex: String = [&[1u8, 0, 9, 0, 0, 3][..], &[0; 30]].concat().iter().map(|b| format!("{b:02x}")).collect();
+    for (value, pictures) in [(1, 0), (0, 1)] {
+        let rtf = format!(
+            "{{\\rtf1 a{{\\pict{{\\*\\picprop{{\\sp{{\\sn fPseudoInline}}{{\\sv {value}}}}}}}\\wmetafile8\\picwgoal200\\pichgoal200 {hex}}}b\\par}}"
+        );
+        assert_eq!(import("rtf", rtf.as_bytes()).unwrap().unwrap().media.len(), pictures);
+    }
     let nested = br"{\rtf1 a{\shp{\*\shpinst\shpright2000\shpbottom900{\sp{\sn shapeType}{\sv 202}}{\shptxt out{\shp{\*\shpinst{\shptxt in\par}}{\shprslt old}}\par}}{\shprslt old}}b\par}";
     let d = import("rtf", nested).unwrap().unwrap();
     assert_eq!(all(&d).iter().map(|s| s.4.as_str()).collect::<Vec<_>>(), ["out|in"]);
 }
 
-/// A picture wider than a 6.5" column keeps the size its file gives it.
+/// A picture wider than a 6.5" column keeps the size its file gives it, and a metafile is one.
 #[test]
 fn a_wide_picture_keeps_its_size() {
     let mut doc = Document::from_text("body");
+    let wmf: Vec<u8> = [&[1u8, 0, 9, 0, 0, 3][..], &[0; 30]].concat();
     let mut png = Vec::new();
     image::RgbaImage::new(2, 1).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     doc.media.insert("m.png".into(), std::sync::Arc::new(png));
-    let pic = wordcraft_doc::para::InlineObject::Image {
-        media: "m.png".into(),
+    doc.media.insert("m.wmf".into(), std::sync::Arc::new(wmf));
+    let pic = |media: &str| wordcraft_doc::para::InlineObject::Image {
+        media: media.into(),
         w: 524.0,
         h: 288.0,
         alt: String::new(),
@@ -1075,10 +1085,13 @@ fn a_wide_picture_keeps_its_size() {
         crop: [0.0; 4],
         ole: None,
     };
-    doc.insert_object(&wordcraft_doc::Pos::body(0, 0), pic, &Default::default()).unwrap();
+    for media in ["m.wmf", "m.png"] {
+        doc.insert_object(&wordcraft_doc::Pos::body(0, 0), pic(media), &Default::default()).unwrap();
+    }
     for ext in ["rtf", "odt"] {
         let d = import(ext, &export(ext, &doc).unwrap().unwrap()).unwrap().unwrap();
         let wordcraft_doc::Block::Para(p) = &*d.body[0] else { panic!("no paragraph") };
-        assert_eq!(p.objects[0].frame().map(|(w, h, _)| (w, h)), Some((524.0, 288.0)), "{ext}");
+        assert_eq!(p.objects.iter().filter_map(|o| o.frame()).map(|(w, h, _)| (w, h)).collect::<Vec<_>>(), [(524.0, 288.0); 2], "{ext}");
+        assert!(d.media.values().any(|m| m.starts_with(&[1, 0, 9, 0, 0, 3])), "{ext}");
     }
 }

@@ -2073,6 +2073,13 @@ fn split_breaks(mut p: Para) -> Vec<Para> {
 
 /// Image extension from bytes, if it's a format we can display.
 pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
+    // The start of an EMF ([MS-EMF] 2.3.4.2), a WMF with a place and one without ([MS-WMF] 2.3.2).
+    if data.starts_with(&[1, 0, 0, 0]) && data.get(40..44) == Some(b" EMF") {
+        return Some("emf");
+    }
+    if data.starts_with(&[0xd7, 0xcd, 0xc6, 0x9a]) || (data.len() >= 18 && matches!(data.get(..6), Some([1 | 2, 0, 9, 0, 0, 1 | 3]))) {
+        return Some("wmf");
+    }
     match image::guess_format(data).ok()? {
         image::ImageFormat::Png => Some("png"),
         image::ImageFormat::Jpeg => Some("jpeg"),

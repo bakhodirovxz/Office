@@ -1,0 +1,315 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: metafile pictures, header heights and first pages in .odt and .rtf
+
+EMF and WMF pictures of .odt and .rtf files are recognised, and the stand-in picture Word writes after a canvas in .rtf is skipped. The height of a header or footer in .odt has the gap to the text in it, as LibreOffice and Word lay it out, and counts with nothing in it. A first page whose page style has a layout of its own (every LibreOffice file) no longer costs the other pages their headers.
+---
+
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index c190fec8..df1cd972 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -2073,6 +2073,13 @@ fn split_breaks(mut p: Para) -> Vec<Para> {
+ 
+ /// Image extension from bytes, if it's a format we can display.
+ pub fn sniff_image(data: &[u8]) -> Option<&'static str> {
++    // The start of an EMF ([MS-EMF] 2.3.4.2), a WMF with a place and one without ([MS-WMF] 2.3.2).
++    if data.starts_with(&[1, 0, 0, 0]) && data.get(40..44) == Some(b" EMF") {
++        return Some("emf");
++    }
++    if data.starts_with(&[0xd7, 0xcd, 0xc6, 0x9a]) || (data.len() >= 18 && matches!(data.get(..6), Some([1 | 2, 0, 9, 0, 0, 1 | 3]))) {
++        return Some("wmf");
++    }
+     match image::guess_format(data).ok()? {
+         image::ImageFormat::Png => Some("png"),
+         image::ImageFormat::Jpeg => Some("jpeg"),
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index f4b81882..ef61138e 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -4294,7 +4294,10 @@ fn read_pages(xml: &[u8]) -> Pages {
+                         let len = |k: &str| get(&a, k).and_then(length).filter(|v| *v >= 0.0);
+                         let gap = len(if k == 0 { "fo:margin-bottom" } else { "fo:margin-top" }).unwrap_or(0.0);
+                         let height = len("svg:height").or_else(|| len("fo:min-height")).unwrap_or(0.0);
+-                        *slot = Some(height.max(HEADER_LINE) + gap);
++                        // The height has the gap to the text in it (measured in LibreOffice; Word writes
++                        // no gap). A dynamic gap gives way to the header's text, a fixed one stays.
++                        let eaten = get(&a, "style:dynamic-spacing") == Some("true");
++                        *slot = Some(if eaten { height } else { height.max(HEADER_LINE + gap) });
+                     }
+                 }
+                 "columns" if q.starts_with("style:") => {
+@@ -4339,25 +4342,32 @@ fn read_pages(xml: &[u8]) -> Pages {
+     pages.even = masters.iter().any(|(.., p)| p.iter().any(|s| s[2].is_some()));
+     let by_name: HashMap<String, (String, [[Option<u32>; 3]; 2])> = masters.iter().map(|(n, l, _, p)| (n.clone(), (l.clone(), *p))).collect();
+     for (name, layout, next, mut parts) in masters {
+-        let Some(l) = layouts.get(&layout) else { continue };
+-        let mut sec = SectionProps::default();
+-        apply_layout(&l.attrs, &mut sec);
+-        // A one-column layout keeps the default columns (and their gap).
+-        if let Some(c) = l.cols.as_ref().filter(|c| c.count > 1) {
+-            sec.columns = c.clone();
+-        }
++        let Some(mut sec) = layouts.get(&layout).map(page_of) else { continue };
+         sec.title_page = parts.iter().any(|p| p[1].is_some());
+-        // A page style that another one of the same layout follows is that one's first page (how
++        // A page style that another one of the same paper follows is that one's first page (how
+         // Word and LibreOffice give a first page headers of its own).
+-        let follows = next.filter(|n| *n != name).and_then(|n| by_name.get(&n)).filter(|(l, p)| *l == layout && *p != parts);
++        let follows = next.filter(|n| *n != name).and_then(|n| by_name.get(&n)).filter(|(_, p)| *p != parts).and_then(|(l, p)| {
++            let page = page_of(layouts.get(l)?);
++            let near = |a: f32, b: f32| (a - b).abs() < 1.0;
++            let paper = near(page.page_w, sec.page_w)
++                && near(page.page_h, sec.page_h)
++                && near(page.margin_left, sec.margin_left)
++                && near(page.margin_right, sec.margin_right)
++                && page.columns == sec.columns;
++            // shortcut: a first page with a text height of its own gets the other pages' one, as a
++            // section has one; the alternative is losing their headers.
++            let text = near(page.margin_top, sec.margin_top) && near(page.margin_bottom, sec.margin_bottom);
++            (paper && (text || p.iter().flatten().any(|s| s.is_some()))).then_some((page, p))
++        });
+         let own_first = !sec.title_page && follows.is_some();
+-        if let Some((_, rest)) = follows.filter(|_| own_first) {
++        if let Some((page, rest)) = follows.filter(|_| own_first) {
++            sec = page;
+             for (p, r) in parts.iter_mut().zip(rest) {
+                 *p = [r[0], p[0], r[2]];
+             }
+             sec.title_page = true;
+         }
+-        for (k, p) in parts.iter_mut().enumerate() {
++        for p in &mut parts {
+             // Pages with nothing of their own have what the others do.
+             if sec.title_page && !own_first {
+                 p[1] = p[1].or(p[0]);
+@@ -4365,16 +4375,6 @@ fn read_pages(xml: &[u8]) -> Pages {
+             if pages.even {
+                 p[2] = p[2].or(p[0]);
+             }
+-            if p.iter().all(Option::is_none) {
+-                continue;
+-            }
+-            // The page's margin is the header's distance; the text starts after the header. Without
+-            // an area the margin is the text's, as Word has it.
+-            let Some(area) = l.areas.get(k).copied().flatten() else { continue };
+-            let most = sec.page_w.max(sec.page_h);
+-            let (margin, at) = if k == 0 { (&mut sec.margin_top, &mut sec.header) } else { (&mut sec.margin_bottom, &mut sec.footer) };
+-            *at = *margin;
+-            *margin = (*margin + area).min(most);
+         }
+         let set = |p: [Option<u32>; 3]| HeaderSet { default: p[0], first: p[1], even: p[2] };
+         (sec.headers, sec.footers) = (set(parts[0]), set(parts[1]));
+@@ -4439,6 +4439,26 @@ fn apply_page_layout(xml: &[u8], sec: &mut SectionProps) {
+     }
+ }
+ 
++/// The page a layout gives: size, margins, columns, and where headers and footers are.
++fn page_of(l: &Layout) -> SectionProps {
++    let mut sec = SectionProps::default();
++    apply_layout(&l.attrs, &mut sec);
++    // A one-column layout keeps the default columns (and their gap).
++    if let Some(c) = l.cols.as_ref().filter(|c| c.count > 1) {
++        sec.columns = c.clone();
++    }
++    let most = sec.page_w.max(sec.page_h);
++    for (k, area) in l.areas.iter().enumerate() {
++        // The page's margin is the header's distance; the text starts after the header, even one
++        // with nothing in it. Without an area the margin is the text's, as Word has it.
++        let Some(area) = area else { continue };
++        let (margin, at) = if k == 0 { (&mut sec.margin_top, &mut sec.header) } else { (&mut sec.margin_bottom, &mut sec.footer) };
++        *at = *margin;
++        *margin = (*margin + area).min(most);
++    }
++    sec
++}
++
+ /// A `style:page-layout-properties` element's page size, orientation and margins into `sec`.
+ fn apply_layout(a: &Attrs, sec: &mut SectionProps) {
+     let len = |k: &str| get(a, k).and_then(length).filter(|v| *v >= 0.0);
+@@ -4474,7 +4494,7 @@ mod tests {
+     /// A document with a header, footnote and comment, read back from `format`.
+     fn stories(write: fn(&Document) -> Vec<u8>, read: fn(&[u8]) -> Document) {
+         let styles = format!(
+-            r#"<office:document-styles {NS_T}><office:automatic-styles><style:style style:name="B" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties fo:min-height="20pt" fo:margin-bottom="4pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="M" style:page-layout-name="L"><style:header><text:p>Every <text:span text:style-name="B">page </text:span><text:page-number>7</text:page-number>/<text:page-count>9</text:page-count></text:p></style:header><style:header-left><text:p>Even</text:p></style:header-left><style:header-first><text:p>First</text:p></style:header-first><style:footer style:display="false"><text:p>Off</text:p></style:footer></style:master-page></office:master-styles></office:document-styles>"#
++            r#"<office:document-styles {NS_T}><office:automatic-styles><style:style style:name="B" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties fo:min-height="24pt" fo:margin-bottom="4pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="M" style:page-layout-name="L"><style:header><text:p>Every <text:span text:style-name="B">page </text:span><text:page-number>7</text:page-number>/<text:page-count>9</text:page-count></text:p></style:header><style:header-left><text:p>Even</text:p></style:header-left><style:header-first><text:p>First</text:p></style:header-first><style:footer style:display="false"><text:p>Off</text:p></style:footer></style:master-page></office:master-styles></office:document-styles>"#
+         );
+         let content = format!(
+             r#"<office:document-content {NS_T}><office:body><office:text><text:p>One<text:note text:note-class="footnote" text:id="n1"><text:note-citation>1</text:note-citation><text:note-body><text:p>Foot text</text:p></text:note-body></text:note> two <office:annotation office:name="c"><dc:creator>Ann</dc:creator><dc:date>2026-01-02T03:04:00</dc:date><text:p>Why?</text:p><text:p>Really</text:p></office:annotation>three<office:annotation-end office:name="c"/> four<text:note text:note-class="endnote" text:id="n2"><text:note-citation text:label="*">*</text:note-citation><text:note-body><text:p>End text</text:p></text:note-body></text:note>.</text:p><text:p>Next</text:p></office:text></office:body></office:document-content>"#
+@@ -4511,7 +4531,7 @@ mod tests {
+     #[test]
+     fn a_first_page_of_its_own_is_a_page_style_the_usual_one_follows() {
+         let styles = format!(
+-            r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt"/><style:header-style><style:header-footer-properties fo:min-height="24pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Rest" style:page-layout-name="L"><style:header><text:p>Usual</text:p></style:header></style:master-page><style:master-page style:name="Title" style:next-style-name="Rest" style:page-layout-name="L"/></office:master-styles></office:document-styles>"#
++            r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties fo:min-height="24pt"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="20pt"/></style:footer-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Rest" style:page-layout-name="L"><style:header><text:p>Usual</text:p></style:header></style:master-page><style:master-page style:name="Title" style:next-style-name="Rest" style:page-layout-name="L"/></office:master-styles></office:document-styles>"#
+         );
+         let content = format!(
+             r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P" style:family="paragraph" style:master-page-name="Title"/></office:automatic-styles><office:body><office:text><text:p text:style-name="P">One</text:p></office:text></office:body></office:document-content>"#
+@@ -4525,6 +4545,8 @@ mod tests {
+             assert!(sec.title_page, "round {round}");
+             assert_eq!((text(sec.headers.default).as_str(), text(sec.headers.first).as_str()), ("Usual", ""), "round {round}");
+             assert!((sec.header - 36.0).abs() < 0.1 && (sec.margin_top - 60.0).abs() < 0.1, "round {round}: {} {}", sec.header, sec.margin_top);
++            // The footer's area holds the text up with nothing in it.
++            assert!((sec.margin_bottom - 50.0).abs() < 0.1, "round {round}: {}", sec.margin_bottom);
+             let file = export(&doc).unwrap();
+             let xml = |n: &str| String::from_utf8(read_entry(&mut archive(&file), n).unwrap()).unwrap();
+             let (content, styles) = (xml("content.xml"), xml("styles.xml"));
+@@ -4534,6 +4556,31 @@ mod tests {
+         }
+     }
+ 
++    /// LibreOffice's files: the header's height has the gap in it, and the first page has a layout of its own.
++    #[test]
++    fn a_first_page_with_a_layout_of_its_own() {
++        let page = |first_top: u32, height: &str| {
++            let styles = format!(
++                r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties {height}/></style:header-style></style:page-layout><style:page-layout style:name="F"><style:page-layout-properties fo:margin-top="{first_top}pt" fo:margin-bottom="30pt"/><style:header-style/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Rest" style:page-layout-name="L"><style:header><text:p>Usual</text:p></style:header></style:master-page><style:master-page style:name="Title" style:next-style-name="Rest" style:page-layout-name="F"/></office:master-styles></office:document-styles>"#
++            );
++            let content = format!(
++                r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P" style:family="paragraph" style:master-page-name="Title"/></office:automatic-styles><office:body><office:text><text:p text:style-name="P">One</text:p></office:text></office:body></office:document-content>"#
++            );
++            let sec = import(&package(&content, Some(&styles))).unwrap().last_section;
++            assert!(sec.title_page && sec.headers.default.is_some() && sec.headers.first.is_none(), "{first_top} {height}");
++            assert!((sec.header - 36.0).abs() < 0.1, "{first_top} {height}: {}", sec.header);
++            sec.margin_top
++        };
++        for (first_top, height, top) in [
++            (60, r#"fo:min-height="24pt" fo:margin-bottom="20pt" style:dynamic-spacing="true""#, 60.0),
++            (90, r#"fo:min-height="24pt" fo:margin-bottom="4pt""#, 60.0),
++            (60, r#"fo:min-height="0pt" fo:margin-bottom="20pt""#, 36.0 + HEADER_LINE + 20.0),
++        ] {
++            let got = page(first_top, height);
++            assert!((got - top).abs() < 0.1, "{height}: {got}");
++        }
++    }
++
+     #[test]
+     fn headers_notes_and_comments_go_both_ways() {
+         stories(|d| export(d).unwrap(), |b| import(b).unwrap());
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index 06b6afa0..174da050 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -1486,6 +1486,8 @@ const MAX_SHAPE_DEPTH: usize = 16;
+ struct ShapeSt {
+     depth: usize,
+     group: bool,
++    /// The properties of a picture in the text (`\picprop`), not a drawing.
++    of_pict: bool,
+     /// Left, top, right, bottom, twips.
+     rect: [i32; 4],
+     wrap: i32,
+@@ -2011,6 +2013,8 @@ struct Reader {
+     pict_hex: Vec<u8>,
+     pict_half: Option<u8>,
+     pict_kind: u8,
++    /// It only holds the place of the drawing before it, which is in line with the text.
++    pict_stand_in: bool,
+     pict_w: Option<f32>,
+     pict_h: Option<f32>,
+     pict_sx: f32,
+@@ -2126,6 +2130,10 @@ impl Reader {
+     fn end_shape(&mut self) {
+         self.end_shape_text();
+         let Some(s) = self.shapes.pop() else { return };
++        if s.of_pict {
++            self.pict_stand_in = s.on("fPseudoInline", false);
++            return;
++        }
+         // A group with no text open is what this one is a member of.
+         let group = self.shapes.last_mut().filter(|p| p.held.is_none());
+         let Some((x, y, d)) = s.finish(group.is_some()) else { return };
+@@ -2656,7 +2664,7 @@ impl Reader {
+             // Odd hex digit count: drop the dangling nibble.
+         }
+         let data = std::mem::take(&mut self.pict_hex);
+-        if self.pict_kind == 0 || data.is_empty() {
++        if self.pict_kind == 0 || self.pict_stand_in || data.is_empty() {
+             return;
+         }
+         let sx = if self.pict_sx > 0.0 { self.pict_sx / 100.0 } else { 1.0 };
+@@ -3048,6 +3056,13 @@ impl Reader {
+                 return;
+             }
+             "shp" | "shpgrp" => Some(Dest::Skip),
++            "picprop" if self.st.dest == Dest::Pict && self.shapes.len() < MAX_SHAPE_DEPTH => {
++                self.start_shape(false);
++                if let Some(s) = self.shapes.last_mut() {
++                    s.of_pict = true;
++                }
++                return;
++            }
+             "shpinst" | "sp" if in_shape => return,
+             "shptxt" if in_shape && self.shapes.last().is_some_and(|s| !s.group && s.text.is_none()) => {
+                 self.start_shape_text();
+@@ -3126,6 +3141,7 @@ impl Reader {
+                     self.pict_hex.clear();
+                     self.pict_half = None;
+                     self.pict_kind = 0;
++                    self.pict_stand_in = false;
+                     self.pict_w = None;
+                     self.pict_h = None;
+                     self.pict_sx = 0.0;
+@@ -3288,6 +3304,7 @@ impl Reader {
+                 match w {
+                     "pngblip" => self.pict_kind = 1,
+                     "jpegblip" => self.pict_kind = 2,
++                    "emfblip" | "wmetafile" => self.pict_kind = 3,
+                     "picwgoal" => self.pict_w = Some(pv.clamp(1, 31_680) as f32 / 20.0),
+                     "pichgoal" => self.pict_h = Some(pv.clamp(1, 31_680) as f32 / 20.0),
+                     "picscalex" => self.pict_sx = pv.clamp(1, 1000) as f32,
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index 68802c42..8665331a 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -1054,20 +1054,30 @@ fn drawings_are_read_back() {
+             assert_eq!(all(&d), want, "{ext}, round {round}");
+         }
+     }
++    // Word's stand-in for a drawing in line with the text is no picture.
++    let hex: String = [&[1u8, 0, 9, 0, 0, 3][..], &[0; 30]].concat().iter().map(|b| format!("{b:02x}")).collect();
++    for (value, pictures) in [(1, 0), (0, 1)] {
++        let rtf = format!(
++            "{{\\rtf1 a{{\\pict{{\\*\\picprop{{\\sp{{\\sn fPseudoInline}}{{\\sv {value}}}}}}}\\wmetafile8\\picwgoal200\\pichgoal200 {hex}}}b\\par}}"
++        );
++        assert_eq!(import("rtf", rtf.as_bytes()).unwrap().unwrap().media.len(), pictures);
++    }
+     let nested = br"{\rtf1 a{\shp{\*\shpinst\shpright2000\shpbottom900{\sp{\sn shapeType}{\sv 202}}{\shptxt out{\shp{\*\shpinst{\shptxt in\par}}{\shprslt old}}\par}}{\shprslt old}}b\par}";
+     let d = import("rtf", nested).unwrap().unwrap();
+     assert_eq!(all(&d).iter().map(|s| s.4.as_str()).collect::<Vec<_>>(), ["out|in"]);
+ }
+ 
+-/// A picture wider than a 6.5" column keeps the size its file gives it.
++/// A picture wider than a 6.5" column keeps the size its file gives it, and a metafile is one.
+ #[test]
+ fn a_wide_picture_keeps_its_size() {
+     let mut doc = Document::from_text("body");
++    let wmf: Vec<u8> = [&[1u8, 0, 9, 0, 0, 3][..], &[0; 30]].concat();
+     let mut png = Vec::new();
+     image::RgbaImage::new(2, 1).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+     doc.media.insert("m.png".into(), std::sync::Arc::new(png));
+-    let pic = wordcraft_doc::para::InlineObject::Image {
+-        media: "m.png".into(),
++    doc.media.insert("m.wmf".into(), std::sync::Arc::new(wmf));
++    let pic = |media: &str| wordcraft_doc::para::InlineObject::Image {
++        media: media.into(),
+         w: 524.0,
+         h: 288.0,
+         alt: String::new(),
+@@ -1075,10 +1085,13 @@ fn a_wide_picture_keeps_its_size() {
+         crop: [0.0; 4],
+         ole: None,
+     };
+-    doc.insert_object(&wordcraft_doc::Pos::body(0, 0), pic, &Default::default()).unwrap();
++    for media in ["m.wmf", "m.png"] {
++        doc.insert_object(&wordcraft_doc::Pos::body(0, 0), pic(media), &Default::default()).unwrap();
++    }
+     for ext in ["rtf", "odt"] {
+         let d = import(ext, &export(ext, &doc).unwrap().unwrap()).unwrap().unwrap();
+         let wordcraft_doc::Block::Para(p) = &*d.body[0] else { panic!("no paragraph") };
+-        assert_eq!(p.objects[0].frame().map(|(w, h, _)| (w, h)), Some((524.0, 288.0)), "{ext}");
++        assert_eq!(p.objects.iter().filter_map(|o| o.frame()).map(|(w, h, _)| (w, h)).collect::<Vec<_>>(), [(524.0, 288.0); 2], "{ext}");
++        assert!(d.media.values().any(|m| m.starts_with(&[1, 0, 9, 0, 0, 3])), "{ext}");
+     }
+ }

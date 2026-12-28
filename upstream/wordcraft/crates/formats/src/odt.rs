@@ -4294,7 +4294,10 @@ fn read_pages(xml: &[u8]) -> Pages {
                         let len = |k: &str| get(&a, k).and_then(length).filter(|v| *v >= 0.0);
                         let gap = len(if k == 0 { "fo:margin-bottom" } else { "fo:margin-top" }).unwrap_or(0.0);
                         let height = len("svg:height").or_else(|| len("fo:min-height")).unwrap_or(0.0);
-                        *slot = Some(height.max(HEADER_LINE) + gap);
+                        // The height has the gap to the text in it (measured in LibreOffice; Word writes
+                        // no gap). A dynamic gap gives way to the header's text, a fixed one stays.
+                        let eaten = get(&a, "style:dynamic-spacing") == Some("true");
+                        *slot = Some(if eaten { height } else { height.max(HEADER_LINE + gap) });
                     }
                 }
                 "columns" if q.starts_with("style:") => {
@@ -4339,25 +4342,32 @@ fn read_pages(xml: &[u8]) -> Pages {
     pages.even = masters.iter().any(|(.., p)| p.iter().any(|s| s[2].is_some()));
     let by_name: HashMap<String, (String, [[Option<u32>; 3]; 2])> = masters.iter().map(|(n, l, _, p)| (n.clone(), (l.clone(), *p))).collect();
     for (name, layout, next, mut parts) in masters {
-        let Some(l) = layouts.get(&layout) else { continue };
-        let mut sec = SectionProps::default();
-        apply_layout(&l.attrs, &mut sec);
-        // A one-column layout keeps the default columns (and their gap).
-        if let Some(c) = l.cols.as_ref().filter(|c| c.count > 1) {
-            sec.columns = c.clone();
-        }
+        let Some(mut sec) = layouts.get(&layout).map(page_of) else { continue };
         sec.title_page = parts.iter().any(|p| p[1].is_some());
-        // A page style that another one of the same layout follows is that one's first page (how
+        // A page style that another one of the same paper follows is that one's first page (how
         // Word and LibreOffice give a first page headers of its own).
-        let follows = next.filter(|n| *n != name).and_then(|n| by_name.get(&n)).filter(|(l, p)| *l == layout && *p != parts);
+        let follows = next.filter(|n| *n != name).and_then(|n| by_name.get(&n)).filter(|(_, p)| *p != parts).and_then(|(l, p)| {
+            let page = page_of(layouts.get(l)?);
+            let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+            let paper = near(page.page_w, sec.page_w)
+                && near(page.page_h, sec.page_h)
+                && near(page.margin_left, sec.margin_left)
+                && near(page.margin_right, sec.margin_right)
+                && page.columns == sec.columns;
+            // shortcut: a first page with a text height of its own gets the other pages' one, as a
+            // section has one; the alternative is losing their headers.
+            let text = near(page.margin_top, sec.margin_top) && near(page.margin_bottom, sec.margin_bottom);
+            (paper && (text || p.iter().flatten().any(|s| s.is_some()))).then_some((page, p))
+        });
         let own_first = !sec.title_page && follows.is_some();
-        if let Some((_, rest)) = follows.filter(|_| own_first) {
+        if let Some((page, rest)) = follows.filter(|_| own_first) {
+            sec = page;
             for (p, r) in parts.iter_mut().zip(rest) {
                 *p = [r[0], p[0], r[2]];
             }
             sec.title_page = true;
         }
-        for (k, p) in parts.iter_mut().enumerate() {
+        for p in &mut parts {
             // Pages with nothing of their own have what the others do.
             if sec.title_page && !own_first {
                 p[1] = p[1].or(p[0]);
@@ -4365,16 +4375,6 @@ fn read_pages(xml: &[u8]) -> Pages {
             if pages.even {
                 p[2] = p[2].or(p[0]);
             }
-            if p.iter().all(Option::is_none) {
-                continue;
-            }
-            // The page's margin is the header's distance; the text starts after the header. Without
-            // an area the margin is the text's, as Word has it.
-            let Some(area) = l.areas.get(k).copied().flatten() else { continue };
-            let most = sec.page_w.max(sec.page_h);
-            let (margin, at) = if k == 0 { (&mut sec.margin_top, &mut sec.header) } else { (&mut sec.margin_bottom, &mut sec.footer) };
-            *at = *margin;
-            *margin = (*margin + area).min(most);
         }
         let set = |p: [Option<u32>; 3]| HeaderSet { default: p[0], first: p[1], even: p[2] };
         (sec.headers, sec.footers) = (set(parts[0]), set(parts[1]));
@@ -4439,6 +4439,26 @@ fn apply_page_layout(xml: &[u8], sec: &mut SectionProps) {
     }
 }
 
+/// The page a layout gives: size, margins, columns, and where headers and footers are.
+fn page_of(l: &Layout) -> SectionProps {
+    let mut sec = SectionProps::default();
+    apply_layout(&l.attrs, &mut sec);
+    // A one-column layout keeps the default columns (and their gap).
+    if let Some(c) = l.cols.as_ref().filter(|c| c.count > 1) {
+        sec.columns = c.clone();
+    }
+    let most = sec.page_w.max(sec.page_h);
+    for (k, area) in l.areas.iter().enumerate() {
+        // The page's margin is the header's distance; the text starts after the header, even one
+        // with nothing in it. Without an area the margin is the text's, as Word has it.
+        let Some(area) = area else { continue };
+        let (margin, at) = if k == 0 { (&mut sec.margin_top, &mut sec.header) } else { (&mut sec.margin_bottom, &mut sec.footer) };
+        *at = *margin;
+        *margin = (*margin + area).min(most);
+    }
+    sec
+}
+
 /// A `style:page-layout-properties` element's page size, orientation and margins into `sec`.
 fn apply_layout(a: &Attrs, sec: &mut SectionProps) {
     let len = |k: &str| get(a, k).and_then(length).filter(|v| *v >= 0.0);
@@ -4474,7 +4494,7 @@ mod tests {
     /// A document with a header, footnote and comment, read back from `format`.
     fn stories(write: fn(&Document) -> Vec<u8>, read: fn(&[u8]) -> Document) {
         let styles = format!(
-            r#"<office:document-styles {NS_T}><office:automatic-styles><style:style style:name="B" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties fo:min-height="20pt" fo:margin-bottom="4pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="M" style:page-layout-name="L"><style:header><text:p>Every <text:span text:style-name="B">page </text:span><text:page-number>7</text:page-number>/<text:page-count>9</text:page-count></text:p></style:header><style:header-left><text:p>Even</text:p></style:header-left><style:header-first><text:p>First</text:p></style:header-first><style:footer style:display="false"><text:p>Off</text:p></style:footer></style:master-page></office:master-styles></office:document-styles>"#
+            r#"<office:document-styles {NS_T}><office:automatic-styles><style:style style:name="B" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties fo:min-height="24pt" fo:margin-bottom="4pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="M" style:page-layout-name="L"><style:header><text:p>Every <text:span text:style-name="B">page </text:span><text:page-number>7</text:page-number>/<text:page-count>9</text:page-count></text:p></style:header><style:header-left><text:p>Even</text:p></style:header-left><style:header-first><text:p>First</text:p></style:header-first><style:footer style:display="false"><text:p>Off</text:p></style:footer></style:master-page></office:master-styles></office:document-styles>"#
         );
         let content = format!(
             r#"<office:document-content {NS_T}><office:body><office:text><text:p>One<text:note text:note-class="footnote" text:id="n1"><text:note-citation>1</text:note-citation><text:note-body><text:p>Foot text</text:p></text:note-body></text:note> two <office:annotation office:name="c"><dc:creator>Ann</dc:creator><dc:date>2026-01-02T03:04:00</dc:date><text:p>Why?</text:p><text:p>Really</text:p></office:annotation>three<office:annotation-end office:name="c"/> four<text:note text:note-class="endnote" text:id="n2"><text:note-citation text:label="*">*</text:note-citation><text:note-body><text:p>End text</text:p></text:note-body></text:note>.</text:p><text:p>Next</text:p></office:text></office:body></office:document-content>"#
@@ -4511,7 +4531,7 @@ mod tests {
     #[test]
     fn a_first_page_of_its_own_is_a_page_style_the_usual_one_follows() {
         let styles = format!(
-            r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt"/><style:header-style><style:header-footer-properties fo:min-height="24pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Rest" style:page-layout-name="L"><style:header><text:p>Usual</text:p></style:header></style:master-page><style:master-page style:name="Title" style:next-style-name="Rest" style:page-layout-name="L"/></office:master-styles></office:document-styles>"#
+            r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties fo:min-height="24pt"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="20pt"/></style:footer-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Rest" style:page-layout-name="L"><style:header><text:p>Usual</text:p></style:header></style:master-page><style:master-page style:name="Title" style:next-style-name="Rest" style:page-layout-name="L"/></office:master-styles></office:document-styles>"#
         );
         let content = format!(
             r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P" style:family="paragraph" style:master-page-name="Title"/></office:automatic-styles><office:body><office:text><text:p text:style-name="P">One</text:p></office:text></office:body></office:document-content>"#
@@ -4525,12 +4545,39 @@ mod tests {
             assert!(sec.title_page, "round {round}");
             assert_eq!((text(sec.headers.default).as_str(), text(sec.headers.first).as_str()), ("Usual", ""), "round {round}");
             assert!((sec.header - 36.0).abs() < 0.1 && (sec.margin_top - 60.0).abs() < 0.1, "round {round}: {} {}", sec.header, sec.margin_top);
+            // The footer's area holds the text up with nothing in it.
+            assert!((sec.margin_bottom - 50.0).abs() < 0.1, "round {round}: {}", sec.margin_bottom);
             let file = export(&doc).unwrap();
             let xml = |n: &str| String::from_utf8(read_entry(&mut archive(&file), n).unwrap()).unwrap();
             let (content, styles) = (xml("content.xml"), xml("styles.xml"));
             assert!(!styles.contains("header-first") && styles.contains("style:next-style-name=\"StandardNext\""), "round {round}: {styles}");
             assert!(content.contains("style:master-page-name=\"Standard\""), "round {round}");
             doc = import(&file).unwrap();
+        }
+    }
+
+    /// LibreOffice's files: the header's height has the gap in it, and the first page has a layout of its own.
+    #[test]
+    fn a_first_page_with_a_layout_of_its_own() {
+        let page = |first_top: u32, height: &str| {
+            let styles = format!(
+                r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties {height}/></style:header-style></style:page-layout><style:page-layout style:name="F"><style:page-layout-properties fo:margin-top="{first_top}pt" fo:margin-bottom="30pt"/><style:header-style/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Rest" style:page-layout-name="L"><style:header><text:p>Usual</text:p></style:header></style:master-page><style:master-page style:name="Title" style:next-style-name="Rest" style:page-layout-name="F"/></office:master-styles></office:document-styles>"#
+            );
+            let content = format!(
+                r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P" style:family="paragraph" style:master-page-name="Title"/></office:automatic-styles><office:body><office:text><text:p text:style-name="P">One</text:p></office:text></office:body></office:document-content>"#
+            );
+            let sec = import(&package(&content, Some(&styles))).unwrap().last_section;
+            assert!(sec.title_page && sec.headers.default.is_some() && sec.headers.first.is_none(), "{first_top} {height}");
+            assert!((sec.header - 36.0).abs() < 0.1, "{first_top} {height}: {}", sec.header);
+            sec.margin_top
+        };
+        for (first_top, height, top) in [
+            (60, r#"fo:min-height="24pt" fo:margin-bottom="20pt" style:dynamic-spacing="true""#, 60.0),
+            (90, r#"fo:min-height="24pt" fo:margin-bottom="4pt""#, 60.0),
+            (60, r#"fo:min-height="0pt" fo:margin-bottom="20pt""#, 36.0 + HEADER_LINE + 20.0),
+        ] {
+            let got = page(first_top, height);
+            assert!((got - top).abs() < 0.1, "{height}: {got}");
         }
     }
 
