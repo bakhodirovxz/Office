@@ -408,10 +408,15 @@ pub fn layout_table(ctx: &mut Ctx, story: StoryRef, t: &Table, path: &[u32], ava
     if !t.props.fixed {
         // Measuring lays paragraphs out once more; it mustn't count their equations twice.
         let eq_count = ctx.eq_count;
-        let content = column_content(ctx, t, style.as_ref(), depth, Some(&grid));
+        let unmeasured = is_unmeasured(t, &grid);
+        let content = column_content(ctx, t, style.as_ref(), depth, (!unmeasured).then_some(&grid[..]));
         ctx.eq_count = eq_count;
         if let Some(content) = content {
-            autofit(&mut grid, &content, t, room);
+            if unmeasured {
+                share_columns(&mut grid, &content, t, target, room);
+            } else {
+                autofit(&mut grid, &content, t, room);
+            }
             // Never wider than the room it had, however long an unbreakable word.
             let fitted: f32 = grid.iter().sum();
             let cap = room.max(total);
@@ -1260,6 +1265,59 @@ fn is_automatic(t: &Table) -> bool {
     t.props.width.is_none()
         && t.props.width_pct.is_none()
         && t.rows.iter().all(|r| r.cells.iter().all(|c| c.props.width.is_none() && c.props.width_pct.is_none()))
+}
+
+/// Whether `grid` was never measured: all its columns are alike, as programs that leave the work to
+/// Word write them, and some have no width of their own in points. Word fits such columns to their
+/// content (it does so with any grid; one it wrote itself is the better measure).
+fn is_unmeasured(t: &Table, grid: &[f32]) -> bool {
+    !t.props.fixed
+        && grid.len() > 1
+        && grid.iter().all(|w| (w - grid[0]).abs() < 0.1)
+        && !is_automatic(t)
+        && t.rows.iter().any(|r| r.cells.iter().any(|c| c.span() == 1 && (c.props.width.is_none() || c.props.width_pct.is_some())))
+}
+
+/// Share out the width of a table whose grid [`is_unmeasured`]: columns with a width get it (a
+/// percentage is of the table), the others the rest in proportion to their widest content.
+fn share_columns(grid: &mut [f32], content: &[(f32, f32)], t: &Table, target: Option<f32>, avail: f32) {
+    if grid.len() != content.len() {
+        return;
+    }
+    let mut own: Vec<Option<f32>> = vec![None; grid.len()];
+    for row in &t.rows {
+        let mut g = 0;
+        for c in &row.cells {
+            let width = c.props.width_pct.map(|p| target.unwrap_or(avail) * p / 100.0).or(c.props.width);
+            if let (1, Some(col), Some(w)) = (c.span(), own.get_mut(g), width.filter(|w| w.is_finite() && *w > 0.0)) {
+                *col = Some(col.unwrap_or(0.0).max(w));
+            }
+            g += c.span();
+        }
+    }
+    let (mut set, mut lo, mut hi) = (0.0f32, 0.0f32, 0.0f32);
+    for (w, c) in own.iter_mut().zip(content) {
+        match w {
+            Some(w) => {
+                *w = w.max(c.0);
+                set += *w;
+            }
+            None => (lo, hi) = (lo + c.0, hi + c.1.max(c.0)),
+        }
+    }
+    let goal = target.unwrap_or((set + hi).min(avail));
+    let rest = (goal - set).max(0.0);
+    for ((w, own), c) in grid.iter_mut().zip(&own).zip(content) {
+        let most = c.1.max(c.0);
+        *w = match own {
+            Some(w) if hi > 0.0 || target.is_none() => *w,
+            Some(w) => w * goal / set.max(1.0),
+            None if hi <= rest => most * rest / hi.max(1.0),
+            None if lo >= rest => c.0,
+            None => c.0 + (most - c.0) * (rest - lo) / (hi - lo),
+        }
+        .max(4.0);
+    }
 }
 
 /// Consistent cell widths replace a stale grid without changing the table's total width.

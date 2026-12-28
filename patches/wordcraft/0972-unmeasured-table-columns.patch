@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] table columns that were never measured share the width by their content
+
+A table whose grid columns are all alike and that has cells without a width in points (programs that write DOCX leave the fitting to Word) got equal columns. Now, as in Word: a column with a width gets it, a percentage is of the table, the others share the rest in proportion to their widest content.
+---
+
+diff --git a/crates/layout/src/table.rs b/crates/layout/src/table.rs
+index d6ed9830..5c41ed25 100644
+--- a/crates/layout/src/table.rs
++++ b/crates/layout/src/table.rs
+@@ -408,10 +408,15 @@ pub fn layout_table(ctx: &mut Ctx, story: StoryRef, t: &Table, path: &[u32], ava
+     if !t.props.fixed {
+         // Measuring lays paragraphs out once more; it mustn't count their equations twice.
+         let eq_count = ctx.eq_count;
+-        let content = column_content(ctx, t, style.as_ref(), depth, Some(&grid));
++        let unmeasured = is_unmeasured(t, &grid);
++        let content = column_content(ctx, t, style.as_ref(), depth, (!unmeasured).then_some(&grid[..]));
+         ctx.eq_count = eq_count;
+         if let Some(content) = content {
+-            autofit(&mut grid, &content, t, room);
++            if unmeasured {
++                share_columns(&mut grid, &content, t, target, room);
++            } else {
++                autofit(&mut grid, &content, t, room);
++            }
+             // Never wider than the room it had, however long an unbreakable word.
+             let fitted: f32 = grid.iter().sum();
+             let cap = room.max(total);
+@@ -1262,6 +1267,59 @@ fn is_automatic(t: &Table) -> bool {
+         && t.rows.iter().all(|r| r.cells.iter().all(|c| c.props.width.is_none() && c.props.width_pct.is_none()))
+ }
+ 
++/// Whether `grid` was never measured: all its columns are alike, as programs that leave the work to
++/// Word write them, and some have no width of their own in points. Word fits such columns to their
++/// content (it does so with any grid; one it wrote itself is the better measure).
++fn is_unmeasured(t: &Table, grid: &[f32]) -> bool {
++    !t.props.fixed
++        && grid.len() > 1
++        && grid.iter().all(|w| (w - grid[0]).abs() < 0.1)
++        && !is_automatic(t)
++        && t.rows.iter().any(|r| r.cells.iter().any(|c| c.span() == 1 && (c.props.width.is_none() || c.props.width_pct.is_some())))
++}
++
++/// Share out the width of a table whose grid [`is_unmeasured`]: columns with a width get it (a
++/// percentage is of the table), the others the rest in proportion to their widest content.
++fn share_columns(grid: &mut [f32], content: &[(f32, f32)], t: &Table, target: Option<f32>, avail: f32) {
++    if grid.len() != content.len() {
++        return;
++    }
++    let mut own: Vec<Option<f32>> = vec![None; grid.len()];
++    for row in &t.rows {
++        let mut g = 0;
++        for c in &row.cells {
++            let width = c.props.width_pct.map(|p| target.unwrap_or(avail) * p / 100.0).or(c.props.width);
++            if let (1, Some(col), Some(w)) = (c.span(), own.get_mut(g), width.filter(|w| w.is_finite() && *w > 0.0)) {
++                *col = Some(col.unwrap_or(0.0).max(w));
++            }
++            g += c.span();
++        }
++    }
++    let (mut set, mut lo, mut hi) = (0.0f32, 0.0f32, 0.0f32);
++    for (w, c) in own.iter_mut().zip(content) {
++        match w {
++            Some(w) => {
++                *w = w.max(c.0);
++                set += *w;
++            }
++            None => (lo, hi) = (lo + c.0, hi + c.1.max(c.0)),
++        }
++    }
++    let goal = target.unwrap_or((set + hi).min(avail));
++    let rest = (goal - set).max(0.0);
++    for ((w, own), c) in grid.iter_mut().zip(&own).zip(content) {
++        let most = c.1.max(c.0);
++        *w = match own {
++            Some(w) if hi > 0.0 || target.is_none() => *w,
++            Some(w) => w * goal / set.max(1.0),
++            None if hi <= rest => most * rest / hi.max(1.0),
++            None if lo >= rest => c.0,
++            None => c.0 + (most - c.0) * (rest - lo) / (hi - lo),
++        }
++        .max(4.0);
++    }
++}
++
+ /// Consistent cell widths replace a stale grid without changing the table's total width.
+ /// Conflicting widths, spans and percentages need the full shared-grid algorithm.
+ fn apply_cell_widths(t: &Table, grid: &mut [f32]) {
+diff --git a/crates/layout/src/tests.rs b/crates/layout/src/tests.rs
+index 7875397f..246aedf5 100644
+--- a/crates/layout/src/tests.rs
++++ b/crates/layout/src/tests.rs
+@@ -5207,6 +5207,38 @@ fn autofit_sizes_columns_by_their_content() {
+     assert_eq!(n, 1, "the word is broken over {n} lines");
+ }
+ 
++/// Columns all alike with no widths of their own were never measured: Word gives them the table's
++/// width in proportion to their content, and those with a width that width.
++#[test]
++fn unmeasured_columns_share_the_width_by_their_content() {
++    let columns = |table: Option<f32>, own: [(Option<f32>, Option<f32>); 3], grid: [f32; 3]| {
++        let mut t = Table::new(1, 3, 300.0);
++        t.grid = grid.to_vec();
++        t.props.width = table;
++        for (c, (text, (width, pct))) in t.rows[0].cells.iter_mut().zip(["one", "two words here", "three"].into_iter().zip(own)) {
++            c.blocks = vec![wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(text, Default::default()))];
++            (c.props.width, c.props.width_pct) = (width, pct);
++        }
++        let mut d = Document::from_text("After");
++        d.insert_block(StoryRef::Body, &Path::top(0), wordcraft_doc::Block::Table(t)).unwrap();
++        let l = lay(&d);
++        let x: Vec<f32> = (0..3).map(|c| para_at(&l, &[0, 0, c, 0])[0].0).collect();
++        [x[1] - x[0], x[2] - x[1]]
++    };
++    let (even, none) = ([100.0; 3], (None, None));
++    let [a, b] = columns(Some(300.0), [none; 3], even);
++    let [c, d] = columns(Some(450.0), [none; 3], [150.0; 3]);
++    assert!(a < 80.0 && b > 130.0 && (c / a - 1.5).abs() < 0.02 && (d / b - 1.5).abs() < 0.02, "{a} {b} {c} {d}");
++    let [a, b] = columns(Some(300.0), [(Some(40.0), None), none, none], even);
++    assert!((a - 40.0).abs() < 0.1 && b > 150.0, "{a} {b}");
++    let pct = |p| (None, Some(p));
++    let [a, b] = columns(Some(300.0), [pct(20.0), pct(50.0), pct(30.0)], even);
++    assert!((a - 60.0).abs() < 0.1 && (b - 150.0).abs() < 0.1, "{a} {b}");
++    // A grid that says something stands.
++    let [a, b] = columns(Some(300.0), [none; 3], [110.0, 90.0, 100.0]);
++    assert!((a - 110.0).abs() < 0.1 && (b - 90.0).abs() < 0.1, "{a} {b}");
++}
++
+ #[test]
+ fn autofit_handles_spanning_cells_long_words_and_empty_tables() {
+     let text = |s: &str| wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(s, Default::default()));

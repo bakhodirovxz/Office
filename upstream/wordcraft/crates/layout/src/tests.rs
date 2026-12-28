@@ -5207,6 +5207,38 @@ fn autofit_sizes_columns_by_their_content() {
     assert_eq!(n, 1, "the word is broken over {n} lines");
 }
 
+/// Columns all alike with no widths of their own were never measured: Word gives them the table's
+/// width in proportion to their content, and those with a width that width.
+#[test]
+fn unmeasured_columns_share_the_width_by_their_content() {
+    let columns = |table: Option<f32>, own: [(Option<f32>, Option<f32>); 3], grid: [f32; 3]| {
+        let mut t = Table::new(1, 3, 300.0);
+        t.grid = grid.to_vec();
+        t.props.width = table;
+        for (c, (text, (width, pct))) in t.rows[0].cells.iter_mut().zip(["one", "two words here", "three"].into_iter().zip(own)) {
+            c.blocks = vec![wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(text, Default::default()))];
+            (c.props.width, c.props.width_pct) = (width, pct);
+        }
+        let mut d = Document::from_text("After");
+        d.insert_block(StoryRef::Body, &Path::top(0), wordcraft_doc::Block::Table(t)).unwrap();
+        let l = lay(&d);
+        let x: Vec<f32> = (0..3).map(|c| para_at(&l, &[0, 0, c, 0])[0].0).collect();
+        [x[1] - x[0], x[2] - x[1]]
+    };
+    let (even, none) = ([100.0; 3], (None, None));
+    let [a, b] = columns(Some(300.0), [none; 3], even);
+    let [c, d] = columns(Some(450.0), [none; 3], [150.0; 3]);
+    assert!(a < 80.0 && b > 130.0 && (c / a - 1.5).abs() < 0.02 && (d / b - 1.5).abs() < 0.02, "{a} {b} {c} {d}");
+    let [a, b] = columns(Some(300.0), [(Some(40.0), None), none, none], even);
+    assert!((a - 40.0).abs() < 0.1 && b > 150.0, "{a} {b}");
+    let pct = |p| (None, Some(p));
+    let [a, b] = columns(Some(300.0), [pct(20.0), pct(50.0), pct(30.0)], even);
+    assert!((a - 60.0).abs() < 0.1 && (b - 150.0).abs() < 0.1, "{a} {b}");
+    // A grid that says something stands.
+    let [a, b] = columns(Some(300.0), [none; 3], [110.0, 90.0, 100.0]);
+    assert!((a - 110.0).abs() < 0.1 && (b - 90.0).abs() < 0.1, "{a} {b}");
+}
+
 #[test]
 fn autofit_handles_spanning_cells_long_words_and_empty_tables() {
     let text = |s: &str| wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(s, Default::default()));
