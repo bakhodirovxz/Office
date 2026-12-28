@@ -1,0 +1,407 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] xlsx: a saved chart carries the look it is drawn with
+
+Excel shows a chart that names no look with small black titles and black gridlines, so every
+chart made in Sheets looked different in Excel. Titles, gridlines, axis lines, text size and
+border are now written; a chart whose own file named none (Chart::plain) is saved without them.
+---
+
+diff --git a/crates/chart/src/tests.rs b/crates/chart/src/tests.rs
+index 01f1aac4..ee83c5b6 100644
+--- a/crates/chart/src/tests.rs
++++ b/crates/chart/src/tests.rs
+@@ -49,6 +49,7 @@ fn chart(kind: ChartKind) -> Chart {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     }
+ }
+ 
+diff --git a/crates/engine/src/cmd/forecast.rs b/crates/engine/src/cmd/forecast.rs
+index 071ab646..09a5b322 100644
+--- a/crates/engine/src/cmd/forecast.rs
++++ b/crates/engine/src/cmd/forecast.rs
+@@ -430,6 +430,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
+             source: None,
+             by_rows: false,
+             pivot: None,
++            plain: false,
+         });
+         cx.wb.sheets.insert(at, Arc::new(sheet));
+         for nm in cx.wb.names.iter_mut() {
+diff --git a/crates/engine/src/cmd/insert.rs b/crates/engine/src/cmd/insert.rs
+index a4446093..612369d9 100644
+--- a/crates/engine/src/cmd/insert.rs
++++ b/crates/engine/src/cmd/insert.rs
+@@ -766,6 +766,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
+         source: Some(format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), r.a1())),
+         by_rows,
+         pivot: None,
++        plain: false,
+     };
+     Ok((sheet, chart))
+ }
+diff --git a/crates/engine/src/cmd/pivot.rs b/crates/engine/src/cmd/pivot.rs
+index 06050f7e..6fcf20e7 100644
+--- a/crates/engine/src/cmd/pivot.rs
++++ b/crates/engine/src/cmd/pivot.rs
+@@ -1451,6 +1451,7 @@ fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
+         source: None,
+         by_rows: false,
+         pivot: Some(link),
++        plain: false,
+     };
+     edit(s, |cx| {
+         cx.sheet_mut(si)?.charts.push(chart);
+diff --git a/crates/model/src/features.rs b/crates/model/src/features.rs
+index 7da7eda5..cd09192c 100644
+--- a/crates/model/src/features.rs
++++ b/crates/model/src/features.rs
+@@ -502,6 +502,10 @@ pub struct Chart {
+     /// whenever the PivotTable is refreshed or its layout changes.
+     #[serde(default)]
+     pub pivot: Option<String>,
++    /// The file the chart came from gives it no look of its own (fills, lines, text sizes), so
++    /// Excel draws it with its plain defaults; saving must not add one.
++    #[serde(default)]
++    pub plain: bool,
+ }
+ 
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+diff --git a/crates/xlsx/src/chart.rs b/crates/xlsx/src/chart.rs
+index dee33c83..1acf7f5f 100644
+--- a/crates/xlsx/src/chart.rs
++++ b/crates/xlsx/src/chart.rs
+@@ -237,6 +237,7 @@ pub fn read_chart(root: &El) -> Option<Chart> {
+         source: None,
+         by_rows: false,
+         pivot: root.path(&["pivotSource", "name"]).map(|n| n.text.trim().to_string()).filter(|n| !n.is_empty()),
++        plain: root.child("spPr").is_none() && root.child("txPr").is_none(),
+     })
+ }
+ 
+@@ -562,10 +563,26 @@ fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb
+     }
+ }
+ 
+-fn title_xml(t: &str) -> String {
++/// The look the chart is drawn with on screen (`gridcraft-chart`'s colours and sizes): Excel's own
++/// defaults for a file that says nothing are small black titles and black gridlines.
++const TEXT_FILL: &str = "<a:solidFill><a:srgbClr val=\"595959\"/></a:solidFill>";
++const GRID_LINE: &str = "<c:spPr><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"D9D9D9\"/></a:solidFill></a:ln></c:spPr>";
++const AXIS_LINE: &str = "<c:spPr><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"BFBFBF\"/></a:solidFill></a:ln></c:spPr>";
++const NO_LINE: &str = "<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>";
++
++/// A title; `size` is in hundredths of a point, not written for a `plain` chart.
++fn title_xml(t: &str, size: u32, plain: bool) -> String {
+     let mut s = String::from("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>");
+     for line in t.split('\n') {
+-        let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
++        if plain {
++            let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
++            continue;
++        }
++        let _ = write!(
++            s,
++            "<a:p><a:pPr><a:defRPr sz=\"{size}\" b=\"0\">{TEXT_FILL}</a:defRPr></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"{size}\" b=\"0\">{TEXT_FILL}</a:rPr><a:t>{}</a:t></a:r></a:p>",
++            esc(line)
++        );
+     }
+     s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/></c:title>");
+     s
+@@ -582,7 +599,7 @@ struct Ax<'a> {
+     crosses_max: bool,
+ }
+ 
+-fn axis_xml(a: &Ax<'_>) -> String {
++fn axis_xml(a: &Ax<'_>, plain: bool) -> String {
+     let mut s = format!(
+         "<c:{0}><c:axId val=\"{1}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"{2}\"/><c:axPos val=\"{3}\"/>",
+         if a.cat { "catAx" } else { "valAx" },
+@@ -591,14 +608,20 @@ fn axis_xml(a: &Ax<'_>) -> String {
+         a.pos
+     );
+     if a.grid {
+-        s.push_str("<c:majorGridlines/>");
++        let _ = write!(s, "<c:majorGridlines>{}</c:majorGridlines>", if plain { "" } else { GRID_LINE });
+     }
+     if let Some(t) = a.title {
+-        s.push_str(&title_xml(t));
++        s.push_str(&title_xml(t, 1000, plain));
+     }
++    // Only the first axis (categories, or the x of a scatter chart) has a line.
++    let (tick, line) = match (plain, a.id) {
++        (true, _) => ("out", ""),
++        (_, 1) => ("none", AXIS_LINE),
++        _ => ("none", NO_LINE),
++    };
+     let _ = write!(
+         s,
+-        "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"out\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>",
++        "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"{tick}\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>{line}<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>",
+         a.cross,
+         if a.crosses_max { "max" } else { "autoZero" }
+     );
+@@ -625,7 +648,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
+     s.push_str("<c:chart>");
+     match &ch.title {
+         Some(t) if !t.is_empty() => {
+-            s.push_str(&title_xml(t));
++            s.push_str(&title_xml(t, 1400, ch.plain));
+             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
+         }
+         _ => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
+@@ -667,75 +690,39 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
+     match primary_g {
+         G::Pie | G::Doughnut => {}
+         G::Scatter { .. } | G::Bubble => {
+-            s.push_str(&axis_xml(&Ax {
+-                cat: false,
+-                id: 1,
+-                cross: 2,
+-                pos: "b",
+-                delete: false,
+-                grid: false,
+-                title: ch.x_title.as_deref(),
+-                crosses_max: false,
+-            }));
+-            s.push_str(&axis_xml(&Ax {
+-                cat: false,
+-                id: 2,
+-                cross: 1,
+-                pos: "l",
+-                delete: false,
+-                grid: ch.gridlines,
+-                title: ch.y_title.as_deref(),
+-                crosses_max: false,
+-            }));
++            s.push_str(&axis_xml(
++                &Ax { cat: false, id: 1, cross: 2, pos: "b", delete: false, grid: false, title: ch.x_title.as_deref(), crosses_max: false },
++                ch.plain,
++            ));
++            s.push_str(&axis_xml(
++                &Ax { cat: false, id: 2, cross: 1, pos: "l", delete: false, grid: ch.gridlines, title: ch.y_title.as_deref(), crosses_max: false },
++                ch.plain,
++            ));
+         }
+         G::Bar { bar: true, .. } => {
+-            s.push_str(&axis_xml(&Ax {
+-                cat: true,
+-                id: 1,
+-                cross: 2,
+-                pos: "l",
+-                delete: false,
+-                grid: false,
+-                title: ch.x_title.as_deref(),
+-                crosses_max: false,
+-            }));
+-            s.push_str(&axis_xml(&Ax {
+-                cat: false,
+-                id: 2,
+-                cross: 1,
+-                pos: "b",
+-                delete: false,
+-                grid: ch.gridlines,
+-                title: ch.y_title.as_deref(),
+-                crosses_max: false,
+-            }));
++            s.push_str(&axis_xml(
++                &Ax { cat: true, id: 1, cross: 2, pos: "l", delete: false, grid: false, title: ch.x_title.as_deref(), crosses_max: false },
++                ch.plain,
++            ));
++            s.push_str(&axis_xml(
++                &Ax { cat: false, id: 2, cross: 1, pos: "b", delete: false, grid: ch.gridlines, title: ch.y_title.as_deref(), crosses_max: false },
++                ch.plain,
++            ));
+         }
+         _ => {
+-            s.push_str(&axis_xml(&Ax {
+-                cat: true,
+-                id: 1,
+-                cross: 2,
+-                pos: "b",
+-                delete: false,
+-                grid: false,
+-                title: ch.x_title.as_deref(),
+-                crosses_max: false,
+-            }));
+-            s.push_str(&axis_xml(&Ax {
+-                cat: false,
+-                id: 2,
+-                cross: 1,
+-                pos: "l",
+-                delete: false,
+-                grid: ch.gridlines,
+-                title: ch.y_title.as_deref(),
+-                crosses_max: false,
+-            }));
++            s.push_str(&axis_xml(
++                &Ax { cat: true, id: 1, cross: 2, pos: "b", delete: false, grid: false, title: ch.x_title.as_deref(), crosses_max: false },
++                ch.plain,
++            ));
++            s.push_str(&axis_xml(
++                &Ax { cat: false, id: 2, cross: 1, pos: "l", delete: false, grid: ch.gridlines, title: ch.y_title.as_deref(), crosses_max: false },
++                ch.plain,
++            ));
+         }
+     }
+     if secondary.is_some() {
+-        s.push_str(&axis_xml(&Ax { cat: true, id: 3, cross: 4, pos: "b", delete: true, grid: false, title: None, crosses_max: false }));
+-        s.push_str(&axis_xml(&Ax { cat: false, id: 4, cross: 3, pos: "r", delete: false, grid: false, title: None, crosses_max: true }));
++        s.push_str(&axis_xml(&Ax { cat: true, id: 3, cross: 4, pos: "b", delete: true, grid: false, title: None, crosses_max: false }, ch.plain));
++        s.push_str(&axis_xml(&Ax { cat: false, id: 4, cross: 3, pos: "r", delete: false, grid: false, title: None, crosses_max: true }, ch.plain));
+     }
+     s.push_str("</c:plotArea>");
+     let pos = match ch.legend {
+@@ -748,6 +735,13 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
+     if let Some(p) = pos {
+         let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/></c:legend>");
+     }
+-    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>");
++    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
++    if !ch.plain {
++        let _ = write!(
++            s,
++            "<c:spPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"D9D9D9\"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"900\">{TEXT_FILL}</a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr>"
++        );
++    }
++    s.push_str("</c:chartSpace>");
+     s
+ }
+diff --git a/crates/xlsx/src/chartex.rs b/crates/xlsx/src/chartex.rs
+index 2ab8c221..ebbf466e 100644
+--- a/crates/xlsx/src/chartex.rs
++++ b/crates/xlsx/src/chartex.rs
+@@ -135,6 +135,7 @@ pub fn read_chartex(root: &El) -> Option<Chart> {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     })
+ }
+ 
+diff --git a/crates/xlsx/src/ods_chart.rs b/crates/xlsx/src/ods_chart.rs
+index 21e6e53f..de8ef577 100644
+--- a/crates/xlsx/src/ods_chart.rs
++++ b/crates/xlsx/src/ods_chart.rs
+@@ -87,6 +87,7 @@ pub(crate) fn chart(part: &[u8]) -> Option<Chart> {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     })
+ }
+ 
+diff --git a/crates/xlsx/src/tests/fixtures.rs b/crates/xlsx/src/tests/fixtures.rs
+index 8cbe51c5..e1cbf32a 100644
+--- a/crates/xlsx/src/tests/fixtures.rs
++++ b/crates/xlsx/src/tests/fixtures.rs
+@@ -482,6 +482,7 @@ fn chartex_parts_as_excel_expects_them() {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     });
+     wb.sheets = vec![std::sync::Arc::new(sheet)];
+     let bytes = crate::write_xlsx(&wb).unwrap();
+diff --git a/crates/xlsx/src/tests/literal_category_roundtrip.rs b/crates/xlsx/src/tests/literal_category_roundtrip.rs
+index c818de22..7df5d880 100644
+--- a/crates/xlsx/src/tests/literal_category_roundtrip.rs
++++ b/crates/xlsx/src/tests/literal_category_roundtrip.rs
+@@ -47,6 +47,7 @@ fn literal_category_with_separators_survives_save() {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     });
+     wb.sheets = vec![Arc::new(s)];
+     let bytes = write_xlsx(&wb).unwrap();
+diff --git a/crates/xlsx/src/tests/roundtrip.rs b/crates/xlsx/src/tests/roundtrip.rs
+index 0fbc9fdb..637c6083 100644
+--- a/crates/xlsx/src/tests/roundtrip.rs
++++ b/crates/xlsx/src/tests/roundtrip.rs
+@@ -393,6 +393,7 @@ fn sample() -> Workbook {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     };
+     for kind in [
+         ChartKind::ColumnClustered,
+diff --git a/crates/xlsx/src/tests/smooth_roundtrip.rs b/crates/xlsx/src/tests/smooth_roundtrip.rs
+index 5a4f68fb..4f6a14c6 100644
+--- a/crates/xlsx/src/tests/smooth_roundtrip.rs
++++ b/crates/xlsx/src/tests/smooth_roundtrip.rs
+@@ -35,6 +35,7 @@ fn smooth_line_setting_round_trips() {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     });
+     let mut smooth_series = base_series.clone();
+     smooth_series.smooth = true;
+@@ -53,6 +54,7 @@ fn smooth_line_setting_round_trips() {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     });
+     wb.sheets = vec![Arc::new(s)];
+     let bytes = write_xlsx(&wb).unwrap();
+diff --git a/crates/xlsx/src/tests/trendline_roundtrip.rs b/crates/xlsx/src/tests/trendline_roundtrip.rs
+index b3259fdc..b7cc7a74 100644
+--- a/crates/xlsx/src/tests/trendline_roundtrip.rs
++++ b/crates/xlsx/src/tests/trendline_roundtrip.rs
+@@ -59,6 +59,7 @@ fn chart(id: u32, kind: ChartKind, trendlines: Vec<Trendline>) -> Chart {
+         source: None,
+         by_rows: false,
+         pivot: None,
++        plain: false,
+     }
+ }
+ 
+@@ -169,3 +170,29 @@ fn excel_style_trendlines_are_read() {
+     assert_eq!(t[0].color, Some(Color::Theme(5, 0)));
+     assert_eq!(t[1].kind, TrendlineKind::MovingAverage(2), "period clamps to 2..255");
+ }
++
++/// Excel's defaults for a chart that says nothing are 10-point titles and black gridlines: the
++/// file says what the screen shows.
++#[test]
++fn a_chart_is_written_with_the_look_it_is_drawn_with() {
++    let mut c = chart(1, ChartKind::ColumnClustered, vec![]);
++    (c.title, c.y_title, c.gridlines) = (Some("Sales & costs".into()), Some("UZS".into()), true);
++    let mut wb = Workbook::new();
++    wb.sheet_mut(0).unwrap().charts.push(c);
++    let bytes = write_xlsx(&wb).unwrap();
++    let xml = chart_parts(&bytes).join("");
++    assert!(xml.contains(r#"<a:rPr lang="en-US" sz="1400" b="0">"#) && xml.contains(r#"<a:rPr lang="en-US" sz="1000" b="0">"#));
++    assert!(xml.contains(r#"<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/>"#));
++    assert!(xml.contains(r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900">"#));
++    let back = &read_xlsx(&bytes).unwrap().0.sheets[0].charts[0];
++    assert_eq!((back.title.as_deref(), back.y_title.as_deref(), back.gridlines), (Some("Sales & costs"), Some("UZS"), true));
++    assert!(!back.plain);
++    // A file whose chart names no look is saved without one: Excel's plain defaults are its look.
++    let mut plain = back.clone();
++    plain.plain = true;
++    wb.sheet_mut(0).unwrap().charts = vec![plain];
++    let bytes = write_xlsx(&wb).unwrap();
++    let xml = chart_parts(&bytes).join("");
++    assert!(xml.contains("<c:majorGridlines></c:majorGridlines>") && !xml.contains("D9D9D9") && !xml.contains("595959"));
++    assert!(read_xlsx(&bytes).unwrap().0.sheets[0].charts[0].plain);
++}
+diff --git a/crates/xlsx/src/xls/draw.rs b/crates/xlsx/src/xls/draw.rs
+index 6a33f779..7c07efc9 100644
+--- a/crates/xlsx/src/xls/draw.rs
++++ b/crates/xlsx/src/xls/draw.rs
+@@ -395,6 +395,7 @@ impl<'a> Reader<'a> {
+             source: None,
+             by_rows: false,
+             pivot: None,
++            plain: true,
+         })
+     }
+ }

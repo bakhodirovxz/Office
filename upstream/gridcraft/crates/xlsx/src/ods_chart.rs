@@ -87,6 +87,7 @@ pub(crate) fn chart(part: &[u8]) -> Option<Chart> {
         source: None,
         by_rows: false,
         pivot: None,
+        plain: false,
     })
 }
 

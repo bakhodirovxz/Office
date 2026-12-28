@@ -502,6 +502,10 @@ pub struct Chart {
     /// whenever the PivotTable is refreshed or its layout changes.
     #[serde(default)]
     pub pivot: Option<String>,
+    /// The file the chart came from gives it no look of its own (fills, lines, text sizes), so
+    /// Excel draws it with its plain defaults; saving must not add one.
+    #[serde(default)]
+    pub plain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

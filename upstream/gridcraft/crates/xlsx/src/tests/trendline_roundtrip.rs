@@ -59,6 +59,7 @@ fn chart(id: u32, kind: ChartKind, trendlines: Vec<Trendline>) -> Chart {
         source: None,
         by_rows: false,
         pivot: None,
+        plain: false,
     }
 }
 
@@ -168,4 +169,30 @@ fn excel_style_trendlines_are_read() {
     assert_eq!((t[0].width, t[0].dash), (Some(1.5), Some(LineDash::SysDot)));
     assert_eq!(t[0].color, Some(Color::Theme(5, 0)));
     assert_eq!(t[1].kind, TrendlineKind::MovingAverage(2), "period clamps to 2..255");
+}
+
+/// Excel's defaults for a chart that says nothing are 10-point titles and black gridlines: the
+/// file says what the screen shows.
+#[test]
+fn a_chart_is_written_with_the_look_it_is_drawn_with() {
+    let mut c = chart(1, ChartKind::ColumnClustered, vec![]);
+    (c.title, c.y_title, c.gridlines) = (Some("Sales & costs".into()), Some("UZS".into()), true);
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().charts.push(c);
+    let bytes = write_xlsx(&wb).unwrap();
+    let xml = chart_parts(&bytes).join("");
+    assert!(xml.contains(r#"<a:rPr lang="en-US" sz="1400" b="0">"#) && xml.contains(r#"<a:rPr lang="en-US" sz="1000" b="0">"#));
+    assert!(xml.contains(r#"<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/>"#));
+    assert!(xml.contains(r#"<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900">"#));
+    let back = &read_xlsx(&bytes).unwrap().0.sheets[0].charts[0];
+    assert_eq!((back.title.as_deref(), back.y_title.as_deref(), back.gridlines), (Some("Sales & costs"), Some("UZS"), true));
+    assert!(!back.plain);
+    // A file whose chart names no look is saved without one: Excel's plain defaults are its look.
+    let mut plain = back.clone();
+    plain.plain = true;
+    wb.sheet_mut(0).unwrap().charts = vec![plain];
+    let bytes = write_xlsx(&wb).unwrap();
+    let xml = chart_parts(&bytes).join("");
+    assert!(xml.contains("<c:majorGridlines></c:majorGridlines>") && !xml.contains("D9D9D9") && !xml.contains("595959"));
+    assert!(read_xlsx(&bytes).unwrap().0.sheets[0].charts[0].plain);
 }

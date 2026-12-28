@@ -395,6 +395,7 @@ impl<'a> Reader<'a> {
             source: None,
             by_rows: false,
             pivot: None,
+            plain: true,
         })
     }
 }

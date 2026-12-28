@@ -237,6 +237,7 @@ pub fn read_chart(root: &El) -> Option<Chart> {
         source: None,
         by_rows: false,
         pivot: root.path(&["pivotSource", "name"]).map(|n| n.text.trim().to_string()).filter(|n| !n.is_empty()),
+        plain: root.child("spPr").is_none() && root.child("txPr").is_none(),
     })
 }
 
@@ -562,10 +563,26 @@ fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb
     }
 }
 
-fn title_xml(t: &str) -> String {
+/// The look the chart is drawn with on screen (`gridcraft-chart`'s colours and sizes): Excel's own
+/// defaults for a file that says nothing are small black titles and black gridlines.
+const TEXT_FILL: &str = "<a:solidFill><a:srgbClr val=\"595959\"/></a:solidFill>";
+const GRID_LINE: &str = "<c:spPr><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"D9D9D9\"/></a:solidFill></a:ln></c:spPr>";
+const AXIS_LINE: &str = "<c:spPr><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"BFBFBF\"/></a:solidFill></a:ln></c:spPr>";
+const NO_LINE: &str = "<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>";
+
+/// A title; `size` is in hundredths of a point, not written for a `plain` chart.
+fn title_xml(t: &str, size: u32, plain: bool) -> String {
     let mut s = String::from("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>");
     for line in t.split('\n') {
-        let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
+        if plain {
+            let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
+            continue;
+        }
+        let _ = write!(
+            s,
+            "<a:p><a:pPr><a:defRPr sz=\"{size}\" b=\"0\">{TEXT_FILL}</a:defRPr></a:pPr><a:r><a:rPr lang=\"en-US\" sz=\"{size}\" b=\"0\">{TEXT_FILL}</a:rPr><a:t>{}</a:t></a:r></a:p>",
+            esc(line)
+        );
     }
     s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/></c:title>");
     s
@@ -582,7 +599,7 @@ struct Ax<'a> {
     crosses_max: bool,
 }
 
-fn axis_xml(a: &Ax<'_>) -> String {
+fn axis_xml(a: &Ax<'_>, plain: bool) -> String {
     let mut s = format!(
         "<c:{0}><c:axId val=\"{1}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"{2}\"/><c:axPos val=\"{3}\"/>",
         if a.cat { "catAx" } else { "valAx" },
@@ -591,14 +608,20 @@ fn axis_xml(a: &Ax<'_>) -> String {
         a.pos
     );
     if a.grid {
-        s.push_str("<c:majorGridlines/>");
+        let _ = write!(s, "<c:majorGridlines>{}</c:majorGridlines>", if plain { "" } else { GRID_LINE });
     }
     if let Some(t) = a.title {
-        s.push_str(&title_xml(t));
+        s.push_str(&title_xml(t, 1000, plain));
     }
+    // Only the first axis (categories, or the x of a scatter chart) has a line.
+    let (tick, line) = match (plain, a.id) {
+        (true, _) => ("out", ""),
+        (_, 1) => ("none", AXIS_LINE),
+        _ => ("none", NO_LINE),
+    };
     let _ = write!(
         s,
-        "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"out\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>",
+        "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"{tick}\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>{line}<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>",
         a.cross,
         if a.crosses_max { "max" } else { "autoZero" }
     );
@@ -625,7 +648,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
     s.push_str("<c:chart>");
     match &ch.title {
         Some(t) if !t.is_empty() => {
-            s.push_str(&title_xml(t));
+            s.push_str(&title_xml(t, 1400, ch.plain));
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
         _ => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
@@ -667,75 +690,39 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
     match primary_g {
         G::Pie | G::Doughnut => {}
         G::Scatter { .. } | G::Bubble => {
-            s.push_str(&axis_xml(&Ax {
-                cat: false,
-                id: 1,
-                cross: 2,
-                pos: "b",
-                delete: false,
-                grid: false,
-                title: ch.x_title.as_deref(),
-                crosses_max: false,
-            }));
-            s.push_str(&axis_xml(&Ax {
-                cat: false,
-                id: 2,
-                cross: 1,
-                pos: "l",
-                delete: false,
-                grid: ch.gridlines,
-                title: ch.y_title.as_deref(),
-                crosses_max: false,
-            }));
+            s.push_str(&axis_xml(
+                &Ax { cat: false, id: 1, cross: 2, pos: "b", delete: false, grid: false, title: ch.x_title.as_deref(), crosses_max: false },
+                ch.plain,
+            ));
+            s.push_str(&axis_xml(
+                &Ax { cat: false, id: 2, cross: 1, pos: "l", delete: false, grid: ch.gridlines, title: ch.y_title.as_deref(), crosses_max: false },
+                ch.plain,
+            ));
         }
         G::Bar { bar: true, .. } => {
-            s.push_str(&axis_xml(&Ax {
-                cat: true,
-                id: 1,
-                cross: 2,
-                pos: "l",
-                delete: false,
-                grid: false,
-                title: ch.x_title.as_deref(),
-                crosses_max: false,
-            }));
-            s.push_str(&axis_xml(&Ax {
-                cat: false,
-                id: 2,
-                cross: 1,
-                pos: "b",
-                delete: false,
-                grid: ch.gridlines,
-                title: ch.y_title.as_deref(),
-                crosses_max: false,
-            }));
+            s.push_str(&axis_xml(
+                &Ax { cat: true, id: 1, cross: 2, pos: "l", delete: false, grid: false, title: ch.x_title.as_deref(), crosses_max: false },
+                ch.plain,
+            ));
+            s.push_str(&axis_xml(
+                &Ax { cat: false, id: 2, cross: 1, pos: "b", delete: false, grid: ch.gridlines, title: ch.y_title.as_deref(), crosses_max: false },
+                ch.plain,
+            ));
         }
         _ => {
-            s.push_str(&axis_xml(&Ax {
-                cat: true,
-                id: 1,
-                cross: 2,
-                pos: "b",
-                delete: false,
-                grid: false,
-                title: ch.x_title.as_deref(),
-                crosses_max: false,
-            }));
-            s.push_str(&axis_xml(&Ax {
-                cat: false,
-                id: 2,
-                cross: 1,
-                pos: "l",
-                delete: false,
-                grid: ch.gridlines,
-                title: ch.y_title.as_deref(),
-                crosses_max: false,
-            }));
+            s.push_str(&axis_xml(
+                &Ax { cat: true, id: 1, cross: 2, pos: "b", delete: false, grid: false, title: ch.x_title.as_deref(), crosses_max: false },
+                ch.plain,
+            ));
+            s.push_str(&axis_xml(
+                &Ax { cat: false, id: 2, cross: 1, pos: "l", delete: false, grid: ch.gridlines, title: ch.y_title.as_deref(), crosses_max: false },
+                ch.plain,
+            ));
         }
     }
     if secondary.is_some() {
-        s.push_str(&axis_xml(&Ax { cat: true, id: 3, cross: 4, pos: "b", delete: true, grid: false, title: None, crosses_max: false }));
-        s.push_str(&axis_xml(&Ax { cat: false, id: 4, cross: 3, pos: "r", delete: false, grid: false, title: None, crosses_max: true }));
+        s.push_str(&axis_xml(&Ax { cat: true, id: 3, cross: 4, pos: "b", delete: true, grid: false, title: None, crosses_max: false }, ch.plain));
+        s.push_str(&axis_xml(&Ax { cat: false, id: 4, cross: 3, pos: "r", delete: false, grid: false, title: None, crosses_max: true }, ch.plain));
     }
     s.push_str("</c:plotArea>");
     let pos = match ch.legend {
@@ -748,6 +735,13 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
     if let Some(p) = pos {
         let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/></c:legend>");
     }
-    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>");
+    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>");
+    if !ch.plain {
+        let _ = write!(
+            s,
+            "<c:spPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill><a:srgbClr val=\"D9D9D9\"/></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"900\">{TEXT_FILL}</a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr>"
+        );
+    }
+    s.push_str("</c:chartSpace>");
     s
 }
