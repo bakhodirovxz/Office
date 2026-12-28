@@ -19,7 +19,7 @@ use wordcraft_doc::props::{LineSpacing, TableFloat, VAlign};
 use wordcraft_doc::{Align, Document, SectionProps};
 
 use crate::model::{
-    self, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Meta, Para, base64_encode, data_uri, make_img, mime_of, parse_color,
+    self, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Meta, Para, Width, base64_encode, data_uri, make_img, mime_of, parse_color,
 };
 
 /// Open elements kept at most (deeper start tags are ignored).
@@ -524,6 +524,9 @@ struct TableB {
     indent: Option<f32>,
     align: Option<Align>,
     float: Option<TableFloat>,
+    width: Option<Width>,
+    /// The margins of cells that give none, points.
+    padding: f32,
 }
 
 impl TableB {
@@ -791,6 +794,15 @@ fn apply_style(css: &str, f: &mut Fmt, align: &mut Option<Align>, preserve: &mut
 /// What `css` gives as `name`.
 fn css_value<'a>(css: &'a str, name: &str) -> Option<&'a str> {
     css.split(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
+}
+
+/// The width an element's style or its `width` attribute gives.
+fn css_width(attrs: &[(String, String)]) -> Option<Width> {
+    let v = css_value(attr(attrs, "style").unwrap_or(""), "width").or_else(|| attr(attrs, "width"))?;
+    match v.trim().strip_suffix('%') {
+        Some(p) => p.trim().parse().ok().filter(|p| *p > 0.0 && *p <= 100.0).map(Width::Percent),
+        None => css_len_pt(v).filter(|w| *w > 0.0 && *w <= 1584.0).map(Width::Points),
+    }
 }
 
 /// The top, right, bottom and left lengths `css` gives as `name` (`margin` or `padding`) and as
@@ -1310,8 +1322,13 @@ impl<'r> Builder<'r> {
                         ft.insert_covered();
                         // A web page's table may be wider than ours: that one takes the text's width.
                         let most = if self.sheet.pages.is_empty() { self.page.text_width() } else { self.page.page_w };
-                        if self.file && t.grid.len() == ft.cols() && t.grid.iter().sum::<f32>() <= most {
-                            ft.widths = t.grid;
+                        if self.file {
+                            ft.margins = Some([t.padding; 4]);
+                            ft.width = t.width.filter(|w| !matches!(w, Width::Points(w) if *w > most));
+                            ft.fit = t.grid.len() != ft.cols();
+                            if !ft.fit && t.grid.iter().sum::<f32>() <= most {
+                                ft.widths = t.grid;
+                            }
                         }
                         self.container().push(FBlock::Table(ft));
                     }
@@ -1606,6 +1623,8 @@ impl<'r> Builder<'r> {
                     indent,
                     align,
                     float,
+                    width: css_width(attrs).filter(|_| self.file),
+                    padding: attr(attrs, "cellpadding").and_then(css_len_pt).map_or(0.75, |v| v.clamp(0.0, 144.0)),
                 })
             }
             ElKind::Tr => {
@@ -1632,13 +1651,17 @@ impl<'r> Builder<'r> {
                 let shading = attr(attrs, "bgcolor").and_then(parse_color).or(fmt.background);
                 let css = attr(attrs, "style").unwrap_or("");
                 let colspan = num("colspan").unwrap_or(1);
+                let width = css_width(attrs);
+                let padding = self.tables.last().map_or(0.75, |t| t.padding);
                 if let Some(t) = self.tables.last_mut() {
-                    let width = css_value(css, "width").or_else(|| attr(attrs, "width")).filter(|v| !v.contains('%')).and_then(css_len_pt);
-                    t.widths.push(width.filter(|w| colspan == 1 && *w > 1.0));
+                    t.widths.push(match width {
+                        Some(Width::Points(w)) if colspan == 1 && w > 1.0 => Some(w),
+                        _ => None,
+                    });
                 }
                 let pad = css_sides(css, "padding");
                 let margins = (self.file && pad.iter().any(Option::is_some)).then(|| {
-                    let side = |k: usize| pad[k].unwrap_or(0.75).clamp(0.0, 144.0);
+                    let side = |k: usize| pad[k].unwrap_or(padding).clamp(0.0, 144.0);
                     [side(0), side(3), side(2), side(1)]
                 });
                 // HTML cells are centred unless they say otherwise, in Word too.
@@ -1659,6 +1682,7 @@ impl<'r> Builder<'r> {
                     borders: None,
                     valign,
                     margins,
+                    width,
                 });
                 fmt.background = None;
                 self.containers.push(Vec::new());

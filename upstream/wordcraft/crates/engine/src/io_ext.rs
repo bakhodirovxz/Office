@@ -14,6 +14,9 @@ pub fn open(ext: &str, bytes: &[u8], page: &wordcraft_doc::SectionProps) -> Opti
         other => wordcraft_formats::import_on(other, bytes, page).map(|r| {
             r.map(|mut doc| {
                 crate::io::fit_pictures(&mut doc);
+                if matches!(other, "html" | "htm" | "xhtml") {
+                    wordcraft_layout::settle_columns(&mut doc);
+                }
                 doc
             })
         }),

@@ -5548,6 +5548,19 @@ fn documents_open_by_content_when_the_extension_is_wrong() {
     assert!(crate::io::open_bytes("broken.doc", b"\x00\x01not a document").is_err());
 }
 
+/// The columns of an HTML table are as wide as their content asks, in the document too: other
+/// formats have to say how wide.
+#[test]
+fn html_table_columns_are_settled_on_opening() {
+    let html = b"<table width=400><tr><td>one</td><td>some more words here</td></tr><tr><td>x</td>\
+        <td><table><tr><td>a</td><td>nested words</td></tr></table></td></tr></table>";
+    let d = crate::io::open_bytes("a.html", html).unwrap();
+    let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
+    assert!((t.grid.iter().sum::<f32>() - 300.0).abs() < 0.1 && t.grid[1] > 3.0 * t.grid[0], "{:?}", t.grid);
+    let nested = t.rows[1].cells[1].blocks.iter().find_map(|b| b.as_table()).unwrap();
+    assert!(nested.grid[1] > 3.0 * nested.grid[0] && nested.grid.iter().sum::<f32>() < t.grid[1], "{:?}", nested.grid);
+}
+
 /// #2853: a Word XML Document (Word 2003 XML or Flat OPC) or a web page saved under a `.doc`
 /// name opens by what it holds, as in Word; it went to the Word 97-2003 reader, which refused it,
 /// and the window showed a blank page.

@@ -551,11 +551,31 @@ pub struct Cell {
     pub valign: Option<VAlign>,
     /// The cell's own margins (top, left, bottom, right), points; `None` = the table's.
     pub margins: Option<[f32; 4]>,
+    /// The width the source gives the cell, for a table with [`FTable::fit`].
+    pub width: Option<Width>,
+}
+
+/// A preferred width: points, or a percentage of the table (of a table: of the room it has).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Width {
+    Points(f32),
+    Percent(f32),
+}
+
+impl Width {
+    /// As a document's properties have it: points and percentage.
+    fn props(w: Option<Width>) -> (Option<f32>, Option<f32>) {
+        match w {
+            Some(Width::Points(v)) => (Some(v), None),
+            Some(Width::Percent(v)) => (None, Some(v)),
+            None => (None, None),
+        }
+    }
 }
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None, margins: None }
+        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None, margins: None, width: None }
     }
 }
 
@@ -591,6 +611,10 @@ pub struct FTable {
     pub float: Option<wordcraft_doc::props::TableFloat>,
     /// Whether the columns grow with their content; `None` when the source doesn't say.
     pub autofit: Option<bool>,
+    /// The table's own width.
+    pub width: Option<Width>,
+    /// The columns are for the layout to size: cells have the widths they give, if any.
+    pub fit: bool,
 }
 
 impl FTable {
@@ -1178,6 +1202,7 @@ impl<'a> Builder<'a> {
         tb.props.cell_margins = t.margins;
         tb.props.float = t.float;
         tb.props.fixed = t.autofit == Some(false);
+        (tb.props.width, tb.props.width_pct) = Width::props(t.width);
         tb.rows.clear();
         for (ri, r) in t.rows.iter().enumerate().filter(|(_, r)| !r.is_empty()).take(wordcraft_doc::table::MAX_ROWS) {
             let mut row = wordcraft_doc::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };
@@ -1195,6 +1220,7 @@ impl<'a> Builder<'a> {
                 if blocks.is_empty() || matches!(blocks.last().map(|b| &**b), Some(Block::Table(_))) {
                     blocks.push(para_block(Paragraph::new()));
                 }
+                let (width, width_pct) = if t.fit { Width::props(c.width) } else { (Some(w), None) };
                 let vmerge = if c.covered {
                     VMerge::Continue
                 } else if c.rowspan > 1 {
@@ -1204,7 +1230,8 @@ impl<'a> Builder<'a> {
                 };
                 row.cells.push(wordcraft_doc::Cell {
                     props: CellProps {
-                        width: Some(w),
+                        width,
+                        width_pct,
                         span: span as u32,
                         vmerge,
                         shading: c.shading,
@@ -1975,6 +2002,7 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
                 borders,
                 valign,
                 margins: Some(c.props.resolved_margins(margins)).filter(|m| rich && *m != margins),
+                width: None,
             });
         }
         rows.push(cells);

@@ -447,6 +447,7 @@ pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wor
         if doc.last_section == page {
             fit_pictures(&mut doc);
         }
+        wordcraft_layout::settle_columns(&mut doc);
         opened(&mut doc);
         return Ok((doc, false));
     }

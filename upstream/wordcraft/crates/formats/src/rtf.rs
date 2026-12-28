@@ -3137,6 +3137,7 @@ impl Reader {
             heights,
             float: first.float,
             autofit: Some(first.autofit),
+            ..Default::default()
         })
     }
 

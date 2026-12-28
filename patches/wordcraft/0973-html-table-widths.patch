@@ -1,0 +1,355 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] HTML files: table and cell widths, percentages, cellpadding
+
+The width of a table (points or percent), cells without a width or with a percentage, and cellpadding are read from HTML files; the layout sizes such columns by their content as Word does, and the engine stores the result in the grid on opening, nested tables included, for the formats that have to say it.
+---
+
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+index 49518525..09db3458 100644
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -447,6 +447,7 @@ pub fn open_path_in(path: &std::path::Path, password: Option<&str>, region: &wor
+         if doc.last_section == page {
+             fit_pictures(&mut doc);
+         }
++        wordcraft_layout::settle_columns(&mut doc);
+         opened(&mut doc);
+         return Ok((doc, false));
+     }
+diff --git a/crates/engine/src/io_ext.rs b/crates/engine/src/io_ext.rs
+index aea98a34..a363b818 100644
+--- a/crates/engine/src/io_ext.rs
++++ b/crates/engine/src/io_ext.rs
+@@ -14,6 +14,9 @@ pub fn open(ext: &str, bytes: &[u8], page: &wordcraft_doc::SectionProps) -> Opti
+         other => wordcraft_formats::import_on(other, bytes, page).map(|r| {
+             r.map(|mut doc| {
+                 crate::io::fit_pictures(&mut doc);
++                if matches!(other, "html" | "htm" | "xhtml") {
++                    wordcraft_layout::settle_columns(&mut doc);
++                }
+                 doc
+             })
+         }),
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index 8f40344f..9647ca78 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -5548,6 +5548,19 @@ fn documents_open_by_content_when_the_extension_is_wrong() {
+     assert!(crate::io::open_bytes("broken.doc", b"\x00\x01not a document").is_err());
+ }
+ 
++/// The columns of an HTML table are as wide as their content asks, in the document too: other
++/// formats have to say how wide.
++#[test]
++fn html_table_columns_are_settled_on_opening() {
++    let html = b"<table width=400><tr><td>one</td><td>some more words here</td></tr><tr><td>x</td>\
++        <td><table><tr><td>a</td><td>nested words</td></tr></table></td></tr></table>";
++    let d = crate::io::open_bytes("a.html", html).unwrap();
++    let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
++    assert!((t.grid.iter().sum::<f32>() - 300.0).abs() < 0.1 && t.grid[1] > 3.0 * t.grid[0], "{:?}", t.grid);
++    let nested = t.rows[1].cells[1].blocks.iter().find_map(|b| b.as_table()).unwrap();
++    assert!(nested.grid[1] > 3.0 * nested.grid[0] && nested.grid.iter().sum::<f32>() < t.grid[1], "{:?}", nested.grid);
++}
++
+ /// #2853: a Word XML Document (Word 2003 XML or Flat OPC) or a web page saved under a `.doc`
+ /// name opens by what it holds, as in Word; it went to the Word 97-2003 reader, which refused it,
+ /// and the window showed a blank page.
+diff --git a/crates/formats/src/html.rs b/crates/formats/src/html.rs
+index 65be32e4..b818b480 100644
+--- a/crates/formats/src/html.rs
++++ b/crates/formats/src/html.rs
+@@ -19,7 +19,7 @@ use wordcraft_doc::props::{LineSpacing, TableFloat, VAlign};
+ use wordcraft_doc::{Align, Document, SectionProps};
+ 
+ use crate::model::{
+-    self, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Meta, Para, base64_encode, data_uri, make_img, mime_of, parse_color,
++    self, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Meta, Para, Width, base64_encode, data_uri, make_img, mime_of, parse_color,
+ };
+ 
+ /// Open elements kept at most (deeper start tags are ignored).
+@@ -524,6 +524,9 @@ struct TableB {
+     indent: Option<f32>,
+     align: Option<Align>,
+     float: Option<TableFloat>,
++    width: Option<Width>,
++    /// The margins of cells that give none, points.
++    padding: f32,
+ }
+ 
+ impl TableB {
+@@ -793,6 +796,15 @@ fn css_value<'a>(css: &'a str, name: &str) -> Option<&'a str> {
+     css.split(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
+ }
+ 
++/// The width an element's style or its `width` attribute gives.
++fn css_width(attrs: &[(String, String)]) -> Option<Width> {
++    let v = css_value(attr(attrs, "style").unwrap_or(""), "width").or_else(|| attr(attrs, "width"))?;
++    match v.trim().strip_suffix('%') {
++        Some(p) => p.trim().parse().ok().filter(|p| *p > 0.0 && *p <= 100.0).map(Width::Percent),
++        None => css_len_pt(v).filter(|w| *w > 0.0 && *w <= 1584.0).map(Width::Points),
++    }
++}
++
+ /// The top, right, bottom and left lengths `css` gives as `name` (`margin` or `padding`) and as
+ /// `name-top`…, points.
+ fn css_sides(css: &str, name: &str) -> [Option<f32>; 4] {
+@@ -1310,8 +1322,13 @@ impl<'r> Builder<'r> {
+                         ft.insert_covered();
+                         // A web page's table may be wider than ours: that one takes the text's width.
+                         let most = if self.sheet.pages.is_empty() { self.page.text_width() } else { self.page.page_w };
+-                        if self.file && t.grid.len() == ft.cols() && t.grid.iter().sum::<f32>() <= most {
+-                            ft.widths = t.grid;
++                        if self.file {
++                            ft.margins = Some([t.padding; 4]);
++                            ft.width = t.width.filter(|w| !matches!(w, Width::Points(w) if *w > most));
++                            ft.fit = t.grid.len() != ft.cols();
++                            if !ft.fit && t.grid.iter().sum::<f32>() <= most {
++                                ft.widths = t.grid;
++                            }
+                         }
+                         self.container().push(FBlock::Table(ft));
+                     }
+@@ -1606,6 +1623,8 @@ impl<'r> Builder<'r> {
+                     indent,
+                     align,
+                     float,
++                    width: css_width(attrs).filter(|_| self.file),
++                    padding: attr(attrs, "cellpadding").and_then(css_len_pt).map_or(0.75, |v| v.clamp(0.0, 144.0)),
+                 })
+             }
+             ElKind::Tr => {
+@@ -1632,13 +1651,17 @@ impl<'r> Builder<'r> {
+                 let shading = attr(attrs, "bgcolor").and_then(parse_color).or(fmt.background);
+                 let css = attr(attrs, "style").unwrap_or("");
+                 let colspan = num("colspan").unwrap_or(1);
++                let width = css_width(attrs);
++                let padding = self.tables.last().map_or(0.75, |t| t.padding);
+                 if let Some(t) = self.tables.last_mut() {
+-                    let width = css_value(css, "width").or_else(|| attr(attrs, "width")).filter(|v| !v.contains('%')).and_then(css_len_pt);
+-                    t.widths.push(width.filter(|w| colspan == 1 && *w > 1.0));
++                    t.widths.push(match width {
++                        Some(Width::Points(w)) if colspan == 1 && w > 1.0 => Some(w),
++                        _ => None,
++                    });
+                 }
+                 let pad = css_sides(css, "padding");
+                 let margins = (self.file && pad.iter().any(Option::is_some)).then(|| {
+-                    let side = |k: usize| pad[k].unwrap_or(0.75).clamp(0.0, 144.0);
++                    let side = |k: usize| pad[k].unwrap_or(padding).clamp(0.0, 144.0);
+                     [side(0), side(3), side(2), side(1)]
+                 });
+                 // HTML cells are centred unless they say otherwise, in Word too.
+@@ -1659,6 +1682,7 @@ impl<'r> Builder<'r> {
+                     borders: None,
+                     valign,
+                     margins,
++                    width,
+                 });
+                 fmt.background = None;
+                 self.containers.push(Vec::new());
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index ff395fc2..eb8003ae 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -551,11 +551,31 @@ pub struct Cell {
+     pub valign: Option<VAlign>,
+     /// The cell's own margins (top, left, bottom, right), points; `None` = the table's.
+     pub margins: Option<[f32; 4]>,
++    /// The width the source gives the cell, for a table with [`FTable::fit`].
++    pub width: Option<Width>,
++}
++
++/// A preferred width: points, or a percentage of the table (of a table: of the room it has).
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum Width {
++    Points(f32),
++    Percent(f32),
++}
++
++impl Width {
++    /// As a document's properties have it: points and percentage.
++    fn props(w: Option<Width>) -> (Option<f32>, Option<f32>) {
++        match w {
++            Some(Width::Points(v)) => (Some(v), None),
++            Some(Width::Percent(v)) => (None, Some(v)),
++            None => (None, None),
++        }
++    }
+ }
+ 
+ impl Default for Cell {
+     fn default() -> Self {
+-        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None, margins: None }
++        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None, margins: None, width: None }
+     }
+ }
+ 
+@@ -591,6 +611,10 @@ pub struct FTable {
+     pub float: Option<wordcraft_doc::props::TableFloat>,
+     /// Whether the columns grow with their content; `None` when the source doesn't say.
+     pub autofit: Option<bool>,
++    /// The table's own width.
++    pub width: Option<Width>,
++    /// The columns are for the layout to size: cells have the widths they give, if any.
++    pub fit: bool,
+ }
+ 
+ impl FTable {
+@@ -1178,6 +1202,7 @@ impl<'a> Builder<'a> {
+         tb.props.cell_margins = t.margins;
+         tb.props.float = t.float;
+         tb.props.fixed = t.autofit == Some(false);
++        (tb.props.width, tb.props.width_pct) = Width::props(t.width);
+         tb.rows.clear();
+         for (ri, r) in t.rows.iter().enumerate().filter(|(_, r)| !r.is_empty()).take(wordcraft_doc::table::MAX_ROWS) {
+             let mut row = wordcraft_doc::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };
+@@ -1195,6 +1220,7 @@ impl<'a> Builder<'a> {
+                 if blocks.is_empty() || matches!(blocks.last().map(|b| &**b), Some(Block::Table(_))) {
+                     blocks.push(para_block(Paragraph::new()));
+                 }
++                let (width, width_pct) = if t.fit { Width::props(c.width) } else { (Some(w), None) };
+                 let vmerge = if c.covered {
+                     VMerge::Continue
+                 } else if c.rowspan > 1 {
+@@ -1204,7 +1230,8 @@ impl<'a> Builder<'a> {
+                 };
+                 row.cells.push(wordcraft_doc::Cell {
+                     props: CellProps {
+-                        width: Some(w),
++                        width,
++                        width_pct,
+                         span: span as u32,
+                         vmerge,
+                         shading: c.shading,
+@@ -1975,6 +2002,7 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
+                 borders,
+                 valign,
+                 margins: Some(c.props.resolved_margins(margins)).filter(|m| rich && *m != margins),
++                width: None,
+             });
+         }
+         rows.push(cells);
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index 800545d4..42a60d45 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -2467,6 +2467,7 @@ impl TableB {
+             heights: self.heights,
+             float: None,
+             autofit: None,
++            ..Default::default()
+         }
+     }
+ }
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index 2d510738..6d121098 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -3137,6 +3137,7 @@ impl Reader {
+             heights,
+             float: first.float,
+             autofit: Some(first.autofit),
++            ..Default::default()
+         })
+     }
+ 
+diff --git a/crates/layout/src/lib.rs b/crates/layout/src/lib.rs
+index 465f66be..0b02d258 100644
+--- a/crates/layout/src/lib.rs
++++ b/crates/layout/src/lib.rs
+@@ -37,7 +37,7 @@ use wordcraft_geom::{Point, Rect, Spin};
+ pub use fields::FieldCtx;
+ pub use hit::VisualStep;
+ pub use para::{LineEnd, ParaLayout};
+-pub use table::{autofit_widths, cell_margins, measure_table_columns};
++pub use table::{autofit_widths, cell_margins, measure_table_columns, settle_columns};
+ 
+ /// How the document is viewed.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+diff --git a/crates/layout/src/table.rs b/crates/layout/src/table.rs
+index 5c41ed25..a1124aaf 100644
+--- a/crates/layout/src/table.rs
++++ b/crates/layout/src/table.rs
+@@ -1320,6 +1320,80 @@ fn share_columns(grid: &mut [f32], content: &[(f32, f32)], t: &Table, target: Op
+     }
+ }
+ 
++/// Give the tables of a document read from a format that leaves column widths to the reader (HTML)
++/// the grid they are laid out with, for the formats that have to say it.
++pub fn settle_columns(doc: &mut wordcraft_doc::Document) {
++    let rooms: Vec<(usize, f32)> = doc.sections().iter().map(|(end, s)| (*end, s.text_width())).collect();
++    let mut body = std::mem::take(&mut doc.body);
++    for (i, b) in body.iter_mut().enumerate() {
++        let room = rooms.iter().find(|(end, _)| i <= *end).or(rooms.last()).map_or(0.0, |r| r.1);
++        if matches!(&**b, Block::Table(_))
++            && let Block::Table(t) = std::sync::Arc::make_mut(b)
++        {
++            settle_table(doc, t, room, 0);
++        }
++    }
++    doc.body = body;
++}
++
++fn settle_table(doc: &wordcraft_doc::Document, t: &mut Table, room: f32, depth: usize) {
++    if depth >= 8 || !room.is_finite() || room <= 0.0 {
++        return;
++    }
++    let (automatic, unmeasured) = (is_automatic(t) && !t.props.fixed, is_unmeasured(t, &t.grid));
++    if (automatic || unmeasured) && t.grid.len() == t.cols() {
++        let mut probe = t.clone();
++        nested_tables(&mut probe, |t, _| size_by_content(doc, t, room, depth + 1), [0.0; 4]);
++        let content = measure_table_columns(doc, &probe);
++        let mut grid = t.grid.clone();
++        if automatic {
++            autofit(&mut grid, &content, t, room);
++        } else {
++            let target = t.props.width_pct.map(|p| room * p / 100.0).or(t.props.width);
++            share_columns(&mut grid, &content, t, target, room);
++        }
++        t.grid = grid;
++    }
++    let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
++    let margins_def = default_margins(t, style.as_ref());
++    nested_tables(t, |t, room| settle_table(doc, t, room, depth + 1), margins_def);
++}
++
++/// What a nested table asks of the column it is in: its content, or its width if more.
++fn size_by_content(doc: &wordcraft_doc::Document, t: &mut Table, room: f32, depth: usize) {
++    if depth >= 8 {
++        return;
++    }
++    nested_tables(t, |t, _| size_by_content(doc, t, room, depth + 1), [0.0; 4]);
++    if (is_automatic(t) && !t.props.fixed) || is_unmeasured(t, &t.grid) {
++        t.grid = autofit_widths(&measure_table_columns(doc, t), room);
++        let (sum, own) = (t.grid.iter().sum::<f32>(), t.props.width.unwrap_or(0.0).min(room));
++        if own > sum && sum > 1.0 {
++            t.grid.iter_mut().for_each(|w| *w *= own / sum);
++        }
++    }
++}
++
++/// Call `f` with each table in the cells of `t` and the room its cell has.
++fn nested_tables(t: &mut Table, mut f: impl FnMut(&mut Table, f32), margins_def: [f32; 4]) {
++    for row in &mut t.rows {
++        let mut g = 0;
++        for c in &mut row.cells {
++            let span = c.span();
++            let m = c.props.resolved_margins(margins_def);
++            let inner = t.grid.iter().skip(g).take(span).sum::<f32>() - m[1] - m[3];
++            g += span;
++            for b in &mut c.blocks {
++                if matches!(&**b, Block::Table(_))
++                    && let Block::Table(nested) = std::sync::Arc::make_mut(b)
++                {
++                    f(nested, inner);
++                }
++            }
++        }
++    }
++}
++
+ /// Consistent cell widths replace a stale grid without changing the table's total width.
+ /// Conflicting widths, spans and percentages need the full shared-grid algorithm.
+ fn apply_cell_widths(t: &Table, grid: &mut [f32]) {

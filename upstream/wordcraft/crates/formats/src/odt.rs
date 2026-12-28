@@ -2467,6 +2467,7 @@ impl TableB {
             heights: self.heights,
             float: None,
             autofit: None,
+            ..Default::default()
         }
     }
 }

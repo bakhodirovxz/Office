@@ -1320,6 +1320,80 @@ fn share_columns(grid: &mut [f32], content: &[(f32, f32)], t: &Table, target: Op
     }
 }
 
+/// Give the tables of a document read from a format that leaves column widths to the reader (HTML)
+/// the grid they are laid out with, for the formats that have to say it.
+pub fn settle_columns(doc: &mut wordcraft_doc::Document) {
+    let rooms: Vec<(usize, f32)> = doc.sections().iter().map(|(end, s)| (*end, s.text_width())).collect();
+    let mut body = std::mem::take(&mut doc.body);
+    for (i, b) in body.iter_mut().enumerate() {
+        let room = rooms.iter().find(|(end, _)| i <= *end).or(rooms.last()).map_or(0.0, |r| r.1);
+        if matches!(&**b, Block::Table(_))
+            && let Block::Table(t) = std::sync::Arc::make_mut(b)
+        {
+            settle_table(doc, t, room, 0);
+        }
+    }
+    doc.body = body;
+}
+
+fn settle_table(doc: &wordcraft_doc::Document, t: &mut Table, room: f32, depth: usize) {
+    if depth >= 8 || !room.is_finite() || room <= 0.0 {
+        return;
+    }
+    let (automatic, unmeasured) = (is_automatic(t) && !t.props.fixed, is_unmeasured(t, &t.grid));
+    if (automatic || unmeasured) && t.grid.len() == t.cols() {
+        let mut probe = t.clone();
+        nested_tables(&mut probe, |t, _| size_by_content(doc, t, room, depth + 1), [0.0; 4]);
+        let content = measure_table_columns(doc, &probe);
+        let mut grid = t.grid.clone();
+        if automatic {
+            autofit(&mut grid, &content, t, room);
+        } else {
+            let target = t.props.width_pct.map(|p| room * p / 100.0).or(t.props.width);
+            share_columns(&mut grid, &content, t, target, room);
+        }
+        t.grid = grid;
+    }
+    let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
+    let margins_def = default_margins(t, style.as_ref());
+    nested_tables(t, |t, room| settle_table(doc, t, room, depth + 1), margins_def);
+}
+
+/// What a nested table asks of the column it is in: its content, or its width if more.
+fn size_by_content(doc: &wordcraft_doc::Document, t: &mut Table, room: f32, depth: usize) {
+    if depth >= 8 {
+        return;
+    }
+    nested_tables(t, |t, _| size_by_content(doc, t, room, depth + 1), [0.0; 4]);
+    if (is_automatic(t) && !t.props.fixed) || is_unmeasured(t, &t.grid) {
+        t.grid = autofit_widths(&measure_table_columns(doc, t), room);
+        let (sum, own) = (t.grid.iter().sum::<f32>(), t.props.width.unwrap_or(0.0).min(room));
+        if own > sum && sum > 1.0 {
+            t.grid.iter_mut().for_each(|w| *w *= own / sum);
+        }
+    }
+}
+
+/// Call `f` with each table in the cells of `t` and the room its cell has.
+fn nested_tables(t: &mut Table, mut f: impl FnMut(&mut Table, f32), margins_def: [f32; 4]) {
+    for row in &mut t.rows {
+        let mut g = 0;
+        for c in &mut row.cells {
+            let span = c.span();
+            let m = c.props.resolved_margins(margins_def);
+            let inner = t.grid.iter().skip(g).take(span).sum::<f32>() - m[1] - m[3];
+            g += span;
+            for b in &mut c.blocks {
+                if matches!(&**b, Block::Table(_))
+                    && let Block::Table(nested) = std::sync::Arc::make_mut(b)
+                {
+                    f(nested, inner);
+                }
+            }
+        }
+    }
+}
+
 /// Consistent cell widths replace a stale grid without changing the table's total width.
 /// Conflicting widths, spans and percentages need the full shared-grid algorithm.
 fn apply_cell_widths(t: &Table, grid: &mut [f32]) {
