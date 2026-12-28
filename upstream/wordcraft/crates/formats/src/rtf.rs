@@ -1042,8 +1042,9 @@ impl Writer {
                     FloatAlign::Outside => 5,
                 };
                 for (n, a, r) in [("h", f.h_align, rel_h), ("v", f.v_align, rel_v)] {
-                    if let Some(a) = a.filter(|_| !inline) {
-                        p.push_str(&(sp(&format!("pos{n}"), align(a)) + &sp(&format!("posrel{n}"), r)));
+                    if !inline {
+                        // Word takes the anchor from here, not from `\shpbxpage`.
+                        p.push_str(&(a.map_or(String::new(), |a| sp(&format!("pos{n}"), align(a))) + &sp(&format!("posrel{n}"), r)));
                     }
                 }
                 for (n, v) in [("Left", f.dist), ("Right", f.dist), ("Top", f.dist_top), ("Bottom", f.dist_bottom)] {
@@ -1366,9 +1367,9 @@ pub fn export(doc: &Document) -> String {
     if doc.settings.even_odd_headers {
         body.insert_str(0, "\\facingp ");
     }
-    // Without them Word doesn't break a line after a hyphen between Cyrillic words, and leaves the
-    // text of every box at its top.
-    body.insert_str(0, "\\jexpand \\notvatxbx ");
+    // Without them Word doesn't break a line after a hyphen between Cyrillic words, leaves the text
+    // of every box at its top, and widens dashes and quotes to those of East Asian text.
+    body.insert_str(0, "\\jexpand \\notvatxbx \\dntblnsbdb ");
     // Without it Word adds a paragraph's space after to the next one's space before.
     if !doc.settings.sum_paragraph_spacing {
         body.insert_str(0, "\\htmautsp ");
@@ -4429,7 +4430,7 @@ mod tests {
         }
         // A file that says nothing of kerning has none.
         assert_eq!(import(br"{\rtf1 a\par}").unwrap().styles.default_chr.kern, Some(0.0));
-        assert!(export(&doc).contains("\\jexpand"));
+        assert!(export(&doc).contains("\\jexpand \\notvatxbx \\dntblnsbdb "));
     }
 
     #[test]

@@ -1047,6 +1047,10 @@ fn drawings_are_read_back() {
     }
     let want = all(&doc);
     assert_eq!(want.len(), 6);
+    // Word reads what an RTF drawing is placed from only here; one in the text has no such place.
+    let rtf = String::from_utf8(export("rtf", &doc).unwrap().unwrap()).unwrap();
+    let count = |s: &str| rtf.matches(s).count();
+    assert_eq!((count("{\\sn posrelh}{\\sv 1}"), count("{\\sn posrelv}{\\sv 2}")), (3, 3));
     // Formats that can't draw keep the text, after the paragraph.
     let mut hidden = doc.clone();
     if let wordcraft_doc::Block::Para(p) = std::sync::Arc::make_mut(&mut hidden.body[0]) {

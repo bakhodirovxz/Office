@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] RTF: what a drawing is placed from, and no widened dashes and quotes
+
+Word ignores \shpbxpage when \shpbxignore is there and takes the anchor from posrelh/posrelv, which we wrote only with an alignment: page-anchored pictures and boxes stood off by the margins. \dntblnsbdb is written as Word does; without it Word widens dashes and quotes, and lines break earlier.
+---
+
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index cce137b3..2d510738 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -1042,8 +1042,9 @@ impl Writer {
+                     FloatAlign::Outside => 5,
+                 };
+                 for (n, a, r) in [("h", f.h_align, rel_h), ("v", f.v_align, rel_v)] {
+-                    if let Some(a) = a.filter(|_| !inline) {
+-                        p.push_str(&(sp(&format!("pos{n}"), align(a)) + &sp(&format!("posrel{n}"), r)));
++                    if !inline {
++                        // Word takes the anchor from here, not from `\shpbxpage`.
++                        p.push_str(&(a.map_or(String::new(), |a| sp(&format!("pos{n}"), align(a))) + &sp(&format!("posrel{n}"), r)));
+                     }
+                 }
+                 for (n, v) in [("Left", f.dist), ("Right", f.dist), ("Top", f.dist_top), ("Bottom", f.dist_bottom)] {
+@@ -1366,9 +1367,9 @@ pub fn export(doc: &Document) -> String {
+     if doc.settings.even_odd_headers {
+         body.insert_str(0, "\\facingp ");
+     }
+-    // Without them Word doesn't break a line after a hyphen between Cyrillic words, and leaves the
+-    // text of every box at its top.
+-    body.insert_str(0, "\\jexpand \\notvatxbx ");
++    // Without them Word doesn't break a line after a hyphen between Cyrillic words, leaves the text
++    // of every box at its top, and widens dashes and quotes to those of East Asian text.
++    body.insert_str(0, "\\jexpand \\notvatxbx \\dntblnsbdb ");
+     // Without it Word adds a paragraph's space after to the next one's space before.
+     if !doc.settings.sum_paragraph_spacing {
+         body.insert_str(0, "\\htmautsp ");
+@@ -4429,7 +4430,7 @@ mod tests {
+         }
+         // A file that says nothing of kerning has none.
+         assert_eq!(import(br"{\rtf1 a\par}").unwrap().styles.default_chr.kern, Some(0.0));
+-        assert!(export(&doc).contains("\\jexpand"));
++        assert!(export(&doc).contains("\\jexpand \\notvatxbx \\dntblnsbdb "));
+     }
+ 
+     #[test]
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index 534ad2d9..dadbdeed 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -1047,6 +1047,10 @@ fn drawings_are_read_back() {
+     }
+     let want = all(&doc);
+     assert_eq!(want.len(), 6);
++    // Word reads what an RTF drawing is placed from only here; one in the text has no such place.
++    let rtf = String::from_utf8(export("rtf", &doc).unwrap().unwrap()).unwrap();
++    let count = |s: &str| rtf.matches(s).count();
++    assert_eq!((count("{\\sn posrelh}{\\sv 1}"), count("{\\sn posrelv}{\\sv 2}")), (3, 3));
+     // Formats that can't draw keep the text, after the paragraph.
+     let mut hidden = doc.clone();
+     if let wordcraft_doc::Block::Para(p) = std::sync::Arc::make_mut(&mut hidden.body[0]) {
