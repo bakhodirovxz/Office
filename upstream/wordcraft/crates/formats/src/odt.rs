@@ -8,7 +8,10 @@
 //! Quotations, Preformatted Text, page layout) and `meta.xml`.
 //!
 //! Import reads the same subset back from `content.xml` / `styles.xml` (style inheritance
-//! resolved, both automatic and common styles), skipping notes, annotations, text boxes and drawing shapes.
+//! resolved, both automatic and common styles), skipping text boxes and drawing shapes.
+//!
+//! Headers and footers (master pages, with first and even pages), footnotes, endnotes, comments and
+//! page numbers go both ways. A comment's replies are read and written as comments of their own.
 //!
 //! Tracked changes (ODF 1.3 Part 3 §5.5) go both ways: `text:tracked-changes` holds one
 //! `text:changed-region` per change; an insertion is the body text between
@@ -17,17 +20,18 @@
 //! `ins`/`del` marks of runs and paragraph marks; a deleted paragraph mark is a region of
 //! several paragraphs. Format changes are read as no change.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::io::{Cursor, Read, Write};
 
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 use wordcraft_doc::props::{Border, BorderStyle, Borders, LineSpacing, TabAlign, TabLeader, TabStop, VAlign};
-use wordcraft_doc::section::{Columns, SectionStart};
-use wordcraft_doc::{Align, Document, RevisionKind, Rgb, SectionProps};
+use wordcraft_doc::section::{Columns, HeaderSet, SectionStart};
+use wordcraft_doc::{Align, Block, Document, PartKind, RevisionKind, Rgb, SectionProps};
 
 use crate::model::{
-    self, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Para, RevMark, Spacing, fmt_over, make_img, mime_of,
+    self, Auto, Cell, Comment, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Note, Para, RevMark, Spacing, fmt_over,
+    make_img, mime_of,
 };
 
 /// Largest zip entry we inflate.
@@ -42,6 +46,10 @@ const MAX_REGIONS: usize = 10_000;
 const MAX_OPEN_INSERTIONS: usize = 64;
 /// Longest change author or date kept, in characters.
 const MAX_INFO_CHARS: usize = 256;
+/// Most XML events kept of all headers and footers.
+const MAX_STORY_EVENTS: usize = 500_000;
+/// Least height of a header or footer: a line of text, points.
+const HEADER_LINE: f32 = 13.8;
 /// Spaces a document may gain from `text:s` runs in all (each element is a few bytes, so unbounded it multiplies the file by 40).
 const MAX_TEXT_S_TOTAL: usize = 4_000_000;
 
@@ -118,6 +126,14 @@ struct Writer {
     cell_styles: Vec<String>,
     row_styles: Vec<String>,
     pictures: Vec<(String, std::sync::Arc<Vec<u8>>, String)>,
+    /// Writing headers and footers.
+    header: bool,
+    /// The headers and footers written, by part id, and the length of all that sections have.
+    stories: HashMap<Option<u32>, String>,
+    story_len: usize,
+    comments: std::collections::BTreeMap<u32, Comment>,
+    /// Notes written so far.
+    notes: usize,
     /// `text:changed-region` elements written so far.
     regions: Vec<String>,
     /// The insertion open in the body, and its region id.
@@ -357,16 +373,13 @@ impl Writer {
         let Some(mark) = &p.mark else { return String::new() };
         let props = |f: &Fmt| text_props(&Fmt { link: None, ..f.clone() });
         let mark = props(mark);
-        let same = p.inlines.iter().all(|i| match i {
-            Inline::Text(_, f) => props(f) == mark,
-            _ => true,
-        });
+        let same = p.inlines.iter().filter_map(Inline::fmt).all(|f| props(f) == mark);
         if same { mark } else { String::new() }
     }
 
     fn picture(&mut self, img: &model::Img) -> String {
         let ext = if img.ext == "jpeg" { "jpg".to_string() } else { img.ext.clone() };
-        let name = format!("Pictures/image{}.{}", self.pictures.len() + 1, ext);
+        let name = format!("Pictures/{}{}.{}", if self.header { "header" } else { "image" }, self.pictures.len() + 1, ext);
         self.pictures.push((name.clone(), img.data.clone(), mime_of(&img.ext).to_string()));
         name
     }
@@ -563,8 +576,77 @@ impl Writer {
                 }
                 Inline::Anchor(a) => out.push_str(&format!("<text:bookmark text:name=\"{}\"/>", x(a))),
                 Inline::Figure(_) | Inline::Equation { .. } => {}
+                Inline::Auto(a, f) => {
+                    let field = match a {
+                        Auto::Page => "<text:page-number text:select-page=\"current\">1</text:page-number>",
+                        Auto::Pages => "<text:page-count>1</text:page-count>",
+                        // ODF numbers the text of a note itself.
+                        Auto::Note => continue,
+                    };
+                    self.span(f, field, out);
+                    prev_space = false;
+                }
+                Inline::Note(n, f) => {
+                    self.notes += 1;
+                    let text = self.nested(&n.blocks);
+                    let (class, k) = (if n.endnote { "endnote" } else { "footnote" }, self.notes);
+                    let label = if n.mark.is_empty() { String::new() } else { format!(" text:label=\"{}\"", x(&n.mark)) };
+                    let mark = if n.mark.is_empty() { k.to_string() } else { x(&n.mark) };
+                    let note = format!(
+                        "<text:note text:id=\"ftn{k}\" text:note-class=\"{class}\"><text:note-citation{label}>{mark}</text:note-citation><text:note-body>{text}</text:note-body></text:note>"
+                    );
+                    self.span(f, &note, out);
+                    prev_space = false;
+                }
+                Inline::CommentStart(id) => {
+                    let Some(c) = self.comments.get(id).cloned() else { continue };
+                    // Only paragraphs and lists have a place in a comment.
+                    let blocks: Vec<FBlock> = c.blocks.into_iter().filter(|b| matches!(b, FBlock::Para(_))).collect();
+                    let text = self.nested(&blocks);
+                    let date = if c.date.trim().is_empty() { now_iso() } else { c.date };
+                    let initials = if c.initials.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<meta:creator-initials>{}</meta:creator-initials>", x(&c.initials))
+                    };
+                    out.push_str(&format!(
+                        "<office:annotation office:name=\"c{id}\"><dc:creator>{}</dc:creator><dc:date>{}</dc:date>{initials}{text}</office:annotation>",
+                        x(&c.author),
+                        // Local time; the Z that Word's files have on it would move it.
+                        x(date.trim_end_matches('Z'))
+                    ));
+                }
+                Inline::CommentEnd(id) if self.comments.contains_key(id) => {
+                    out.push_str(&format!("<office:annotation-end office:name=\"c{id}\"/>"));
+                }
+                Inline::CommentEnd(_) => {}
             }
         }
+    }
+
+    /// `inner` in a span with the formatting `f`.
+    fn span(&mut self, f: &Fmt, inner: &str, out: &mut String) {
+        match self.text_style(&Fmt { link: None, ..f.clone() }) {
+            Some(n) => out.push_str(&format!("<text:span text:style-name=\"{n}\">{inner}</text:span>")),
+            None => out.push_str(inner),
+        }
+    }
+
+    /// The text of a note or comment, written while a paragraph is open.
+    fn nested(&mut self, blocks: &[FBlock]) -> String {
+        let style = std::mem::take(&mut self.cur_style);
+        let chain = std::mem::take(&mut self.chain);
+        let text = std::mem::take(&mut self.para_text);
+        let (part, list_at, open_ins) = (self.part, self.list_at.take(), self.open_ins.take());
+        let mut out = String::new();
+        self.blocks(blocks, &mut out, 1);
+        self.close_ins(&mut out);
+        (self.cur_style, self.chain, self.para_text) = (style, chain, text);
+        (self.part, self.list_at, self.open_ins) = (part, list_at, open_ins);
+        if out.is_empty() {
+            out.push_str("<text:p/>");
+        }
+        out
     }
 
     /// Paragraph `p`, or with `chain` the paragraphs joined at deleted paragraph marks (`p`
@@ -588,7 +670,7 @@ impl Writer {
                 "</text:p>"
             }
         };
-        let tracked = paras.len() > 1 || p.inlines.iter().any(|i| matches!(i, Inline::Text(_, f) if f.ins.is_some() || f.del.is_some()));
+        let tracked = paras.len() > 1 || p.inlines.iter().filter_map(Inline::fmt).any(|f| f.ins.is_some() || f.del.is_some());
         if tracked {
             let mut items = Vec::new();
             for (k, q) in paras.iter().enumerate() {
@@ -821,11 +903,14 @@ impl Writer {
         out.push_str("</table:table>\n");
     }
 
-    /// The font declarations and automatic styles of content.xml.
-    fn automatic_styles(&self) -> String {
+    fn bullets(&self) -> bool {
+        self.list_styles.iter().flatten().any(|l| !l.0)
+    }
+
+    /// The font declarations the automatic styles need.
+    fn font_faces(&self) -> String {
         let mut s = String::new();
-        let bullets = self.list_styles.iter().flatten().any(|l| !l.0);
-        if bullets {
+        if self.bullets() {
             s.push_str("<office:font-face-decls>");
             for (ch, font) in model::BULLETS {
                 let charset = if ch == 'o' { "" } else { " style:font-charset=\"x-symbol\"" };
@@ -833,7 +918,13 @@ impl Writer {
             }
             s.push_str("</office:font-face-decls>");
         }
-        s.push_str("<office:automatic-styles>");
+        s
+    }
+
+    /// The automatic styles of what was written.
+    fn automatic_styles(&self) -> String {
+        let mut s = String::new();
+        let bullets = self.bullets();
         for (i, (_, font)) in model::BULLETS.iter().enumerate().filter(|_| bullets) {
             s.push_str(&format!(
                 "<style:style style:name=\"Bullet{}\" style:family=\"text\"><style:text-properties style:font-name=\"{font}\"/></style:style>",
@@ -909,8 +1000,38 @@ impl Writer {
         for st in &self.section_styles {
             s.push_str(st);
         }
-        s.push_str("</office:automatic-styles>");
         s
+    }
+
+    /// The headers and footers of a master page: `parts` are the ids of the header's and footer's
+    /// default, first-page and even-page text; what the pages differ in and has no text is blank.
+    fn master_parts(&mut self, doc: &Document, parts: &[[Option<u32>; 3]; 2], title: bool) -> [String; 2] {
+        let even = doc.settings.even_odd_headers;
+        let looks = self.looks.clone();
+        std::array::from_fn(|k| {
+            let tag = if k == 0 { "header" } else { "footer" };
+            let [default, first, left] = parts.get(k).copied().unwrap_or_default();
+            if default.is_none() && (first.is_none() || !title) && (left.is_none() || !even) {
+                return String::new();
+            }
+            let mut o = String::new();
+            for (suffix, id, on) in [("", default, true), ("-left", left, even), ("-first", first, title)] {
+                if on {
+                    // Sections mostly share their headers.
+                    if !self.stories.contains_key(&id) {
+                        let text = self.nested(&id.map(|id| model::part_flow(doc, &looks, id)).unwrap_or_default());
+                        self.stories.insert(id, text);
+                    }
+                    let text = self.stories.get(&id).map_or("", String::as_str);
+                    self.story_len += text.len();
+                    if self.story_len > model::MAX_STORY_TEXT {
+                        break;
+                    }
+                    o.push_str(&format!("<style:{tag}{suffix}>{text}</style:{tag}{suffix}>"));
+                }
+            }
+            o
+        })
     }
 }
 
@@ -936,8 +1057,7 @@ impl Item<'_> {
     /// Its tracked insertion and deletion.
     fn marks(&self) -> (Option<&RevMark>, Option<&RevMark>) {
         match self {
-            Item::Inl(Inline::Text(_, f)) => (f.ins.as_ref(), f.del.as_ref()),
-            Item::Inl(_) => (None, None),
+            Item::Inl(i) => i.fmt().map_or((None, None), |f| (f.ins.as_ref(), f.del.as_ref())),
             Item::Mark(p) => (p.mark_ins.as_deref(), p.mark_del.as_deref()),
         }
     }
@@ -1039,8 +1159,8 @@ fn columns_xml(c: &Columns) -> String {
 
 /// One master page per entry of `pages` (name, setup), each with its own page layout `pm1`, `pm2`…
 /// (§16.5, §16.9); the first is the default one, "Standard".
-fn styles_xml(pages: &[(String, wordcraft_doc::SectionProps)], looks: &Looks, tab: f32) -> String {
-    let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}><office:styles>");
+fn styles_xml(pages: &[(String, SectionProps, [String; 2])], looks: &Looks, tab: f32, parts: &Writer) -> String {
+    let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}>{}<office:styles>", parts.font_faces());
     let normal = looks.of(Kind::Normal);
     // Every value, so that nothing is left to a reader's own defaults.
     let none = Look { spacing: Spacing::default(), align: None, ..Default::default() };
@@ -1067,24 +1187,44 @@ fn styles_xml(pages: &[(String, wordcraft_doc::SectionProps)], looks: &Looks, ta
         ));
     }
     s.push_str("</office:styles><office:automatic-styles>");
-    for (i, (_, sec)) in pages.iter().enumerate() {
+    s.push_str(&parts.automatic_styles());
+    for (i, (_, sec, text)) in pages.iter().enumerate() {
         // A page of several columns carries them in its layout.
         let cols = if sec.columns.count > 1 { columns_xml(&sec.columns) } else { String::new() };
+        // With a header the page's margin is the header's distance, and the header takes the rest.
+        let mut areas = String::new();
+        let mut margin = |tag: &str, text: &str, margin: f32, at: f32| {
+            if text.is_empty() {
+                return margin;
+            }
+            let at = at.min(margin);
+            areas.push_str(&format!(
+                "<style:{tag}-style><style:header-footer-properties style:dynamic-spacing=\"true\" fo:min-height=\"{}\"/></style:{tag}-style>",
+                pt(margin - at)
+            ));
+            at
+        };
+        let top = margin("header", &text[0], sec.margin_top, sec.header);
+        let bottom = margin("footer", &text[1], sec.margin_bottom, sec.footer);
         s.push_str(&format!(
-            "<style:page-layout style:name=\"pm{}\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\" style:print-orientation=\"{}\">{cols}</style:page-layout-properties></style:page-layout>",
+            "<style:page-layout style:name=\"pm{}\"><style:page-layout-properties fo:page-width=\"{}\" fo:page-height=\"{}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" fo:margin-left=\"{}\" fo:margin-right=\"{}\" style:print-orientation=\"{}\">{cols}</style:page-layout-properties>{areas}</style:page-layout>",
             i + 1,
             pt(sec.page_w),
             pt(sec.page_h),
-            pt(sec.margin_top),
-            pt(sec.margin_bottom),
+            pt(top),
+            pt(bottom),
             pt(sec.margin_left),
             pt(sec.margin_right),
             if sec.page_w > sec.page_h { "landscape" } else { "portrait" }
         ));
     }
     s.push_str("</office:automatic-styles><office:master-styles>");
-    for (i, (name, _)) in pages.iter().enumerate() {
-        s.push_str(&format!("<style:master-page style:name=\"{}\" style:page-layout-name=\"pm{}\"/>", x(name), i + 1));
+    for (i, (name, _, [header, footer])) in pages.iter().enumerate() {
+        s.push_str(&format!(
+            "<style:master-page style:name=\"{}\" style:page-layout-name=\"pm{}\">{header}{footer}</style:master-page>",
+            x(name),
+            i + 1
+        ));
     }
     s.push_str("</office:master-styles></office:document-styles>\n");
     s
@@ -1141,18 +1281,28 @@ fn flow_sections(blocks: &[FBlock], last: &SectionProps) -> Vec<(SectionProps, s
 pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
     let mut flow = model::from_doc_tracked(doc);
     flow.blocks = model::prepared(std::mem::take(&mut flow.blocks), doc.settings.compat_mode);
-    let mut w = Writer { looks: flow.looks.clone(), ..Default::default() };
+    let mut w = Writer { looks: flow.looks.clone(), comments: std::mem::take(&mut flow.comments), ..Default::default() };
+    // Headers and footers are in styles.xml, with automatic styles of their own.
+    let mut hw = Writer { looks: flow.looks.clone(), header: true, ..Default::default() };
+    // The headers and footers in force: a section has those of the one before that it doesn't replace.
+    let mut parts = [[None; 3]; 2];
     let mut body = String::new();
     let sections = flow_sections(&flow.blocks, &doc.last_section);
     // One master page per section that starts a page; the first one is "Standard".
-    let mut pages: Vec<(String, SectionProps)> = Vec::new();
+    let mut pages: Vec<(String, SectionProps, [String; 2])> = Vec::new();
     // The columns of the page in force: a continuous section with others is a `text:section`.
     let mut page_cols = Columns::default();
     for (k, (sec, range)) in sections.iter().enumerate() {
+        for (slots, set) in parts.iter_mut().zip([sec.headers, sec.footers]) {
+            for (slot, id) in slots.iter_mut().zip([set.default, set.first, set.even]) {
+                *slot = id.or(*slot);
+            }
+        }
         let new_page = k == 0 || sec.start != SectionStart::Continuous;
         if new_page {
             let name = if k == 0 { "Standard".to_string() } else { format!("Page{}", pages.len() + 1) };
-            pages.push((name.clone(), sec.clone()));
+            let text = hw.master_parts(doc, &parts, sec.title_page);
+            pages.push((name.clone(), sec.clone(), text));
             page_cols = sec.columns.clone();
             // The first section needs its paragraph to name the page only to restart numbering.
             if k > 0 || sec.page_num_start.is_some() {
@@ -1192,15 +1342,16 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
         format!("<text:tracked-changes text:track-changes=\"{}\">{}</text:tracked-changes>\n", doc.settings.track_changes, w.regions.concat())
     };
     let content = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content {NS}>{}<office:body><office:text>\n{tracked}{body}</office:text></office:body></office:document-content>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content {NS}>{}<office:automatic-styles>{}</office:automatic-styles><office:body><office:text>\n{tracked}{body}</office:text></office:body></office:document-content>\n",
+        w.font_faces(),
         w.automatic_styles()
     );
-    let styles = styles_xml(&pages, &flow.looks, doc.settings.default_tab);
+    let styles = styles_xml(&pages, &flow.looks, doc.settings.default_tab, &hw);
     let meta = meta_xml(&flow.meta);
     let mut manifest = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">\n<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/>\n<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/>\n<manifest:file-entry manifest:full-path=\"meta.xml\" manifest:media-type=\"text/xml\"/>\n",
     );
-    for (name, _, mime) in &w.pictures {
+    for (name, _, mime) in w.pictures.iter().chain(&hw.pictures) {
         manifest.push_str(&format!("<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{mime}\"/>\n", x(name)));
     }
     manifest.push_str("</manifest:manifest>\n");
@@ -1221,7 +1372,7 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
         z.start_file(name, deflated).map_err(err)?;
         z.write_all(data).map_err(ioerr)?;
     }
-    for (name, data, _) in &w.pictures {
+    for (name, data, _) in w.pictures.iter().chain(&hw.pictures) {
         z.start_file(name.as_str(), stored).map_err(err)?;
         z.write_all(data).map_err(ioerr)?;
     }
@@ -1950,7 +2101,29 @@ struct DelState {
     ins: Vec<(String, RevMark)>,
 }
 
+/// The note or comment being read, and the paragraph it stands in.
+struct Nest {
+    /// Element depth.
+    at: usize,
+    /// The comment's id, or none for a note.
+    comment: Option<u32>,
+    note: Note,
+    info: Comment,
+    /// What text goes to instead of a paragraph: the comment's author, date or initials.
+    field: Option<u8>,
+    para: Option<Para>,
+    fmt: Vec<Fmt>,
+    look: Look,
+    lists: Vec<(Option<String>, bool)>,
+    item_used: Vec<bool>,
+    para_cont: bool,
+}
+
 struct Body<'a> {
+    nest: Option<Box<Nest>>,
+    comments: std::collections::BTreeMap<u32, Comment>,
+    /// Comment ids by the file's names for them.
+    comment_ids: HashMap<String, u32>,
     styles: &'a Styles,
     /// How the styles look, and the look of the open paragraph's: text keeps what it differs in.
     looks: &'a Looks,
@@ -2005,7 +2178,80 @@ struct Body<'a> {
     active_ins: Vec<(String, RevMark)>,
 }
 
-impl Body<'_> {
+impl<'a> Body<'a> {
+    fn new(styles: &'a Styles, looks: &'a Looks, pages: &'a Pages, page: SectionProps, zip: &'a mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Body<'a> {
+        Body {
+            nest: None,
+            comments: Default::default(),
+            comment_ids: HashMap::new(),
+            styles,
+            looks,
+            look: Look::default(),
+            zip,
+            containers: vec![Vec::new()],
+            fmt: Vec::new(),
+            para: None,
+            xml_space_end: false,
+            s_budget: MAX_TEXT_S_TOTAL,
+            para_cont: false,
+            lists: Vec::new(),
+            lists_saved: Vec::new(),
+            item_used: Vec::new(),
+            tables: Vec::new(),
+            cells: Vec::new(),
+            in_text: false,
+            skip: 0,
+            depth: 0,
+            frame: None,
+            in_desc: false,
+            pages,
+            sec: page.clone(),
+            page,
+            sec_from: 0,
+            sections: 0,
+            cols_at: None,
+            in_tc: false,
+            track: None,
+            regions: HashMap::new(),
+            region_count: 0,
+            region: None,
+            info_at: None,
+            info_field: None,
+            del: None,
+            active_ins: Vec::new(),
+        }
+    }
+
+    fn event(&mut self, ev: &Ev) {
+        match ev {
+            Ev::Start(q, a) => {
+                if self.depth < MAX_XML_DEPTH {
+                    self.start(q, a);
+                } else {
+                    self.depth += 1;
+                }
+            }
+            Ev::End(q) => {
+                if self.depth <= MAX_XML_DEPTH {
+                    self.end(q);
+                } else {
+                    self.depth -= 1;
+                }
+            }
+            Ev::Text(t) => self.text(t),
+        }
+    }
+
+    /// The end of the text: what is still open closes.
+    fn finish(&mut self) {
+        self.close_nest();
+        self.end_para();
+        while self.containers.len() > 1 {
+            let c = self.containers.pop().unwrap_or_default();
+            self.container().extend(c);
+        }
+    }
+
     fn container(&mut self) -> &mut Vec<FBlock> {
         if self.containers.is_empty() {
             self.containers.push(Vec::new());
@@ -2068,6 +2314,70 @@ impl Body<'_> {
         let page = master.and_then(|m| self.pages.masters.get(m))?.clone();
         self.page = page.clone();
         Some(SectionProps { start: SectionStart::NextPage, page_num_start: restart, ..page })
+    }
+
+    /// Add `i` to the open paragraph, or to a new one.
+    fn push_inline(&mut self, i: Inline) {
+        if self.para.is_none() {
+            self.start_para(None, None);
+        }
+        self.xml_space_end = false;
+        if let Some(p) = &mut self.para {
+            p.inlines.push(i);
+        }
+    }
+
+    /// The formatting of what is read next, as it differs from the paragraph's style.
+    fn own_fmt(&self) -> Fmt {
+        Fmt { ins: self.open_insertion(), ..fmt_over(self.cur_fmt(), &self.look.fmt) }
+    }
+
+    /// A note or comment starts: its text goes to a container of its own.
+    fn open_nest(&mut self, comment: Option<u32>, endnote: bool) {
+        if self.para.is_none() {
+            self.start_para(None, None);
+        }
+        self.xml_space_end = false;
+        self.containers.push(Vec::new());
+        self.nest = Some(Box::new(Nest {
+            at: self.depth,
+            comment,
+            note: Note { endnote, ..Default::default() },
+            info: Comment::default(),
+            field: None,
+            para: self.para.take(),
+            fmt: std::mem::take(&mut self.fmt),
+            look: std::mem::take(&mut self.look),
+            lists: std::mem::take(&mut self.lists),
+            item_used: std::mem::take(&mut self.item_used),
+            para_cont: std::mem::take(&mut self.para_cont),
+        }));
+    }
+
+    fn close_nest(&mut self) {
+        if self.nest.is_none() {
+            return;
+        }
+        self.end_para();
+        let Some(n) = self.nest.take() else { return };
+        let blocks = if self.containers.len() > 1 { self.containers.pop().unwrap_or_default() } else { Vec::new() };
+        (self.para, self.fmt, self.look) = (n.para, n.fmt, n.look);
+        (self.lists, self.item_used, self.para_cont) = (n.lists, n.item_used, n.para_cont);
+        if let Some(id) = n.comment {
+            self.comments.insert(id, Comment { blocks, ..n.info });
+            self.push_inline(Inline::CommentStart(id));
+            return;
+        }
+        let mut note = Note { blocks, ..n.note };
+        let f = Fmt { sup: true, sub: false, ..self.own_fmt() };
+        // ODF numbers the text of a note itself; here the number is part of the text.
+        if let Some(FBlock::Para(p)) = note.blocks.iter_mut().find(|b| matches!(b, FBlock::Para(_))) {
+            if !matches!(p.inlines.first(), Some(Inline::Text(t, _)) if t.starts_with([' ', '\t'])) {
+                p.inlines.insert(0, Inline::Text(" ".into(), Fmt::default()));
+            }
+            p.inlines.insert(0, Inline::Auto(Auto::Note, Fmt { sup: true, ..Default::default() }));
+        }
+        self.push_inline(Inline::Note(Box::new(note), f));
     }
 
     fn start_para(&mut self, style: Option<&str>, heading: Option<u8>) {
@@ -2152,7 +2462,7 @@ impl Body<'_> {
         let tracked = self.del.is_some()
             || p.mark_ins.is_some()
             || p.mark_del.is_some()
-            || p.inlines.iter().any(|i| matches!(i, Inline::Text(_, f) if f.ins.is_some() || f.del.is_some()));
+            || p.inlines.iter().filter_map(Inline::fmt).any(|f| f.ins.is_some() || f.del.is_some());
         // Leading XML whitespace is never read (see `text`); a trailing one is trimmed here.
         // Explicit `text:s` spaces and tabs stay.
         let xml_space_end = std::mem::take(&mut self.xml_space_end);
@@ -2203,8 +2513,7 @@ impl Body<'_> {
             }
             self.start_para(None, None);
         }
-        let mut f = fmt_over(self.cur_fmt(), &self.look.fmt);
-        f.ins = self.open_insertion();
+        let f = self.own_fmt();
         self.xml_space_end = false;
         if let Some(p) = &mut self.para {
             p.push_text(t, &f);
@@ -2226,6 +2535,18 @@ impl Body<'_> {
         if self.in_tc && self.del.is_none() {
             return;
         }
+        if let Some(n) = &mut self.nest
+            && let Some(k) = n.field
+        {
+            let s = match k {
+                0 => &mut n.info.author,
+                1 => &mut n.info.date,
+                _ => &mut n.info.initials,
+            };
+            let room = MAX_INFO_CHARS.saturating_sub(s.chars().count());
+            s.extend(t.chars().take(room));
+            return;
+        }
         if self.in_desc {
             if let Some(fr) = &mut self.frame {
                 fr.3.push_str(t);
@@ -2236,7 +2557,8 @@ impl Body<'_> {
             return;
         };
         // Collapse XML whitespace.
-        let mut prev_space = match p.inlines.last() {
+        let shows = |i: &&Inline| !matches!(i, Inline::Anchor(_) | Inline::CommentStart(_) | Inline::CommentEnd(_));
+        let mut prev_space = match p.inlines.iter().rev().find(shows) {
             Some(Inline::Text(x, _)) => x.ends_with([' ', '\n', '\t']),
             Some(_) => false,
             None => true,
@@ -2321,6 +2643,47 @@ impl Body<'_> {
                 }
             }
             "change-start" | "change-end" => change_mark(&self.regions, &mut self.active_ins, local(q) == "change-start", a),
+            "note" if self.nest.is_none() => self.open_nest(None, get(a, "text:note-class") == Some("endnote")),
+            "note-citation" => {
+                if let Some(n) = &mut self.nest {
+                    n.note.mark = get(a, "text:label").unwrap_or("").chars().take(MAX_INFO_CHARS).collect();
+                }
+                self.skip = 1;
+            }
+            "annotation" if self.nest.is_none() && self.comment_ids.len() < MAX_REGIONS => {
+                let next = self.comment_ids.len() as u32 + 1;
+                let name = get(a, "office:name").map_or_else(|| format!(" {next}"), String::from);
+                match self.comment_ids.entry(name) {
+                    Entry::Occupied(_) => self.skip = 1,
+                    Entry::Vacant(e) => {
+                        e.insert(next);
+                        self.open_nest(Some(next), false);
+                    }
+                }
+            }
+            "annotation-end" => {
+                if let Some(id) = get(a, "office:name").and_then(|n| self.comment_ids.get(n)).copied() {
+                    self.push_inline(Inline::CommentEnd(id));
+                }
+            }
+            "creator" | "date" | "creator-initials" if self.nest.as_ref().is_some_and(|n| n.comment.is_some()) => {
+                if let Some(n) = &mut self.nest {
+                    n.field = Some(match local(q) {
+                        "creator" => 0,
+                        "date" => 1,
+                        _ => 2,
+                    });
+                }
+            }
+            "page-number" | "page-count" if q.starts_with("text:") => {
+                if self.para.is_some() {
+                    let a = if local(q) == "page-number" { Auto::Page } else { Auto::Pages };
+                    let f = self.own_fmt();
+                    self.push_inline(Inline::Auto(a, f));
+                }
+                // What it holds is the number as it was.
+                self.skip = 1;
+            }
             "note"
             | "annotation"
             | "text-box"
@@ -2451,6 +2814,8 @@ impl Body<'_> {
                         t.row.push(Cell { covered: true, ..Default::default() });
                     }
                 }
+                // The merged cell covers whatever is in it.
+                self.skip = 1;
             }
             "frame" => {
                 let w = get(a, "svg:width").and_then(length);
@@ -2622,6 +2987,7 @@ impl Body<'_> {
             self.in_tc = false;
             self.region = None;
             self.info_at = None;
+            self.close_nest();
             self.end_para();
             self.in_text = false;
             return;
@@ -2668,6 +3034,12 @@ impl Body<'_> {
             }
         }
         match local(q) {
+            "note" | "annotation" if self.nest.as_ref().is_some_and(|n| n.at == self.depth + 1) => self.close_nest(),
+            "creator" | "date" | "creator-initials" => {
+                if let Some(n) = &mut self.nest {
+                    n.field = None;
+                }
+            }
             "p" | "h" if !self.in_desc => self.end_para(),
             "span" | "a" if self.fmt.len() > usize::from(self.para.is_some()) => {
                 self.fmt.pop();
@@ -2852,11 +3224,21 @@ pub fn parse(bytes: &[u8]) -> Result<Flow, String> {
 
 /// [`parse`], with the last section's properties (the others are on the paragraphs that end them).
 fn parse_full(bytes: &[u8]) -> Result<(Flow, SectionProps), String> {
-    parse_tracked(bytes).map(|(f, last, _)| (f, last))
+    parse_tracked(bytes).map(|p| (p.flow, p.last))
 }
 
-/// [`parse_full`], plus whether change tracking is on (`None`: the document has no tracked changes).
-fn parse_tracked(bytes: &[u8]) -> Result<(Flow, SectionProps, Option<bool>), String> {
+/// A whole document as read.
+struct Parsed {
+    flow: Flow,
+    last: SectionProps,
+    /// Whether change tracking is on (`None`: the document has no tracked changes).
+    track: Option<bool>,
+    /// The headers' and footers' text (see [`Pages`]).
+    stories: Vec<Vec<FBlock>>,
+    even: bool,
+}
+
+fn parse_tracked(bytes: &[u8]) -> Result<Parsed, String> {
     let mut z = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("ODT: not a valid package ({e})"))?;
     if let Some(mt) = read_entry(&mut z, "mimetype") {
         let mt = String::from_utf8_lossy(&mt);
@@ -2867,9 +3249,12 @@ fn parse_tracked(bytes: &[u8]) -> Result<(Flow, SectionProps, Option<bool>), Str
     let content = read_entry(&mut z, "content.xml").ok_or("ODT: content.xml is missing")?;
     let mut styles = Styles::default();
     let mut pages = Pages::default();
+    // The styles headers and footers use: the automatic ones of styles.xml, not of content.xml.
+    let mut page_styles = Styles::default();
     if let Some(s) = read_entry(&mut z, "styles.xml") {
         styles.read(&s, false);
         pages = read_pages(&s);
+        page_styles.read(&s, !pages.stories.is_empty());
     }
     let page = pages.first.clone().unwrap_or_default();
     styles.read(&content, true);
@@ -2880,65 +3265,9 @@ fn parse_tracked(bytes: &[u8]) -> Result<(Flow, SectionProps, Option<bool>), Str
         // A frame may point at any entry, as often as it likes: `Pictures` keeps that bounded.
         pictures.get(&mut z, path)
     };
-    let mut body = Body {
-        styles: &styles,
-        looks: &looks,
-        look: Look::default(),
-        zip: &mut fetch,
-        containers: vec![Vec::new()],
-        fmt: Vec::new(),
-        para: None,
-        xml_space_end: false,
-        s_budget: MAX_TEXT_S_TOTAL,
-        para_cont: false,
-        lists: Vec::new(),
-        lists_saved: Vec::new(),
-        item_used: Vec::new(),
-        tables: Vec::new(),
-        cells: Vec::new(),
-        in_text: false,
-        skip: 0,
-        depth: 0,
-        frame: None,
-        in_desc: false,
-        pages: &pages,
-        sec: page.clone(),
-        page,
-        sec_from: 0,
-        sections: 0,
-        cols_at: None,
-        in_tc: false,
-        track: None,
-        regions: HashMap::new(),
-        region_count: 0,
-        region: None,
-        info_at: None,
-        info_field: None,
-        del: None,
-        active_ins: Vec::new(),
-    };
-    events(&content, |ev| match ev {
-        Ev::Start(q, a) => {
-            if body.depth < MAX_XML_DEPTH {
-                body.start(&q, &a);
-            } else {
-                body.depth += 1;
-            }
-        }
-        Ev::End(q) => {
-            if body.depth <= MAX_XML_DEPTH {
-                body.end(&q);
-            } else {
-                body.depth -= 1;
-            }
-        }
-        Ev::Text(t) => body.text(&t),
-    });
-    body.end_para();
-    while body.containers.len() > 1 {
-        let c = body.containers.pop().unwrap_or_default();
-        body.container().extend(c);
-    }
+    let mut body = Body::new(&styles, &looks, &pages, page, &mut fetch);
+    events(&content, |ev| body.event(&ev));
+    body.finish();
     let mut blocks = body.containers.pop().unwrap_or_default();
     for t in body.tables.drain(..) {
         if !t.rows.is_empty() {
@@ -2958,18 +3287,32 @@ fn parse_tracked(bytes: &[u8]) -> Result<(Flow, SectionProps, Option<bool>), Str
         blocks.push(FBlock::Para(Para::default()));
     }
     let track = body.track;
+    let comments = std::mem::take(&mut body.comments);
+    let stories = pages
+        .stories
+        .iter()
+        .map(|evs| {
+            let mut b = Body::new(&page_styles, &looks, &pages, SectionProps::default(), &mut fetch);
+            b.in_text = true;
+            evs.iter().for_each(|ev| b.event(ev));
+            b.finish();
+            b.containers.pop().unwrap_or_default()
+        })
+        .collect();
     // Black text of the styles themselves is the automatic colour, as other editors state it.
     for (_, l) in &mut looks.0 {
         l.fmt.color = l.fmt.color.filter(|c| *c != Rgb(0, 0, 0));
     }
-    Ok((Flow { blocks, meta, looks }, last, track))
+    Ok(Parsed { flow: Flow { blocks, meta, looks, comments }, last, track, stories, even: pages.even })
 }
 
 /// Parse an `.odt` package into a document.
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
-    let (flow, last, track) = parse_tracked(bytes)?;
+    let Parsed { flow, last, track, stories, even } = parse_tracked(bytes)?;
     let mut doc = model::to_doc(&flow);
     doc.last_section = last;
+    doc.settings.even_odd_headers = even;
+    place_stories(&mut doc, &stories);
     if let Some(t) = track {
         doc.settings.track_changes = t;
     }
@@ -2980,63 +3323,196 @@ pub fn import(bytes: &[u8]) -> Result<Document, String> {
 /// which pages use until a paragraph names another.
 #[derive(Default)]
 struct Pages {
+    /// Their headers and footers are named by place in `stories`, from 1.
     masters: HashMap<String, SectionProps>,
     first: Option<SectionProps>,
+    stories: Vec<Vec<Ev>>,
+    /// Some page has other headers on even pages.
+    even: bool,
 }
 
+/// What a page layout says.
+#[derive(Default)]
+struct Layout {
+    attrs: Attrs,
+    cols: Option<Columns>,
+    /// Height of the header and footer areas with their distance from the text.
+    areas: [Option<f32>; 2],
+}
+
+/// A master page being read: its name, layout and the numbers of its headers' and footers' texts
+/// (default, first page, even pages).
+type Master = (String, String, [[Option<u32>; 3]; 2]);
+
 fn read_pages(xml: &[u8]) -> Pages {
-    let mut layouts: HashMap<String, (Attrs, Option<Columns>)> = HashMap::new();
+    let mut layouts: HashMap<String, Layout> = HashMap::new();
     let mut cur: Option<String> = None;
-    let mut masters: Vec<(String, String)> = Vec::new();
-    events(xml, |ev| match ev {
-        Ev::Start(q, a) => match local(&q) {
-            "page-layout" if q.starts_with("style:") => cur = get(&a, "style:name").map(String::from),
-            "page-layout-properties" => {
-                if let Some(n) = &cur
-                    && layouts.len() < MAX_SECTIONS
-                {
-                    layouts.insert(n.clone(), (a, None));
-                }
-            }
-            "columns" if q.starts_with("style:") => {
-                if let Some(l) = cur.as_ref().and_then(|n| layouts.get_mut(n)) {
-                    l.1 = Some(columns_of(&a));
-                }
-            }
-            "column-sep" => {
-                if let Some(c) = cur.as_ref().and_then(|n| layouts.get_mut(n)).and_then(|l| l.1.as_mut()) {
-                    c.separator = column_sep(&a);
-                }
-            }
-            "master-page" if masters.len() < MAX_SECTIONS => {
-                if let (Some(n), Some(l)) = (get(&a, "style:name"), get(&a, "style:page-layout-name")) {
-                    masters.push((n.to_string(), l.to_string()));
-                }
-            }
-            _ => {}
-        },
-        Ev::End(q) => {
-            if local(&q) == "page-layout" {
-                cur = None;
-            }
-        }
-        Ev::Text(_) => {}
-    });
+    let mut area: Option<usize> = None;
+    let mut masters: Vec<Master> = Vec::new();
     let mut pages = Pages::default();
-    for (name, layout) in masters {
-        let Some((a, cols)) = layouts.get(&layout) else { continue };
+    // The header or footer being read, and elements open in it.
+    let mut story: Option<(Vec<Ev>, usize)> = None;
+    let mut budget = MAX_STORY_EVENTS;
+    events(xml, |ev| {
+        if let Some((evs, open)) = &mut story {
+            match &ev {
+                Ev::Start(..) => *open += 1,
+                Ev::End(_) if *open == 0 => {
+                    pages.stories.extend(story.take().map(|(evs, _)| evs));
+                    return;
+                }
+                Ev::End(_) => *open -= 1,
+                Ev::Text(_) => {}
+            }
+            if budget > 0 {
+                budget -= 1;
+                evs.push(ev);
+            }
+            return;
+        }
+        match ev {
+            Ev::Start(q, a) => match local(&q) {
+                "page-layout" if q.starts_with("style:") => cur = get(&a, "style:name").map(String::from),
+                "header-style" => area = Some(0),
+                "footer-style" => area = Some(1),
+                "page-layout-properties" => {
+                    if let Some(n) = &cur
+                        && layouts.len() < MAX_SECTIONS
+                    {
+                        layouts.insert(n.clone(), Layout { attrs: a, ..Default::default() });
+                    }
+                }
+                "header-footer-properties" => {
+                    if let Some(k) = area
+                        && let Some(slot) = cur.as_ref().and_then(|n| layouts.get_mut(n)).and_then(|l| l.areas.get_mut(k))
+                    {
+                        let len = |k: &str| get(&a, k).and_then(length).filter(|v| *v >= 0.0);
+                        let gap = len(if k == 0 { "fo:margin-bottom" } else { "fo:margin-top" }).unwrap_or(0.0);
+                        let height = len("svg:height").or_else(|| len("fo:min-height")).unwrap_or(0.0);
+                        *slot = Some(height.max(HEADER_LINE) + gap);
+                    }
+                }
+                "columns" if q.starts_with("style:") => {
+                    if let Some(l) = cur.as_ref().and_then(|n| layouts.get_mut(n)) {
+                        l.cols = Some(columns_of(&a));
+                    }
+                }
+                "column-sep" => {
+                    if let Some(c) = cur.as_ref().and_then(|n| layouts.get_mut(n)).and_then(|l| l.cols.as_mut()) {
+                        c.separator = column_sep(&a);
+                    }
+                }
+                "master-page" if masters.len() < MAX_SECTIONS => {
+                    if let (Some(n), Some(l)) = (get(&a, "style:name"), get(&a, "style:page-layout-name")) {
+                        masters.push((n.to_string(), l.to_string(), Default::default()));
+                    }
+                }
+                part @ ("header" | "header-first" | "header-left" | "footer" | "footer-first" | "footer-left") if q.starts_with("style:") => {
+                    let on = get(&a, "style:display") != Some("false");
+                    if let Some((_, _, parts)) = masters.last_mut().filter(|_| on) {
+                        let slot = match part.rsplit('-').next() {
+                            Some("first") => 1,
+                            Some("left") => 2,
+                            _ => 0,
+                        };
+                        if let Some(s) = parts.get_mut(usize::from(part.starts_with("footer"))).and_then(|p| p.get_mut(slot)) {
+                            *s = Some(pages.stories.len() as u32 + 1);
+                            story = Some((Vec::new(), 0));
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ev::End(q) => match local(&q) {
+                "page-layout" => cur = None,
+                "header-style" | "footer-style" => area = None,
+                _ => {}
+            },
+            Ev::Text(_) => {}
+        }
+    });
+    pages.even = masters.iter().any(|(_, _, p)| p.iter().any(|s| s[2].is_some()));
+    for (name, layout, mut parts) in masters {
+        let Some(l) = layouts.get(&layout) else { continue };
         let mut sec = SectionProps::default();
-        apply_layout(a, &mut sec);
+        apply_layout(&l.attrs, &mut sec);
         // A one-column layout keeps the default columns (and their gap).
-        if let Some(c) = cols.as_ref().filter(|c| c.count > 1) {
+        if let Some(c) = l.cols.as_ref().filter(|c| c.count > 1) {
             sec.columns = c.clone();
         }
+        sec.title_page = parts.iter().any(|p| p[1].is_some());
+        for (k, p) in parts.iter_mut().enumerate() {
+            // Pages with nothing of their own have what the others do.
+            if sec.title_page {
+                p[1] = p[1].or(p[0]);
+            }
+            if pages.even {
+                p[2] = p[2].or(p[0]);
+            }
+            if p.iter().all(Option::is_none) {
+                continue;
+            }
+            // The page's margin is the header's distance; the text starts after the header. Without
+            // an area the margin is the text's, as Word has it.
+            let Some(area) = l.areas.get(k).copied().flatten() else { continue };
+            let most = sec.page_w.max(sec.page_h);
+            let (margin, at) = if k == 0 { (&mut sec.margin_top, &mut sec.header) } else { (&mut sec.margin_bottom, &mut sec.footer) };
+            *at = *margin;
+            *margin = (*margin + area).min(most);
+        }
+        let set = |p: [Option<u32>; 3]| HeaderSet { default: p[0], first: p[1], even: p[2] };
+        (sec.headers, sec.footers) = (set(parts[0]), set(parts[1]));
         if pages.first.is_none() {
             pages.first = Some(sec.clone());
         }
         pages.masters.entry(name).or_insert(sec);
     }
     pages
+}
+
+/// Give the sections of `doc` their headers and footers: from places in `stories` (see [`Pages`])
+/// to parts of the document. A section that has the same ones as the section before only follows it.
+fn place_stories(doc: &mut Document, stories: &[Vec<FBlock>]) {
+    let mut before: [Option<u32>; 6] = [None; 6];
+    // Sections with the same page style share its headers, as they do in the file.
+    let mut placed: HashMap<u32, u32> = HashMap::new();
+    let mut place = |doc: &mut Document, s: &mut SectionProps| {
+        let (h, f) = (s.headers, s.footers);
+        let mut now = [h.default, h.first, h.even, f.default, f.first, f.even];
+        // First-page text counts only where the section has it.
+        for (k, n) in now.iter_mut().enumerate() {
+            if k % 3 == 1 && !s.title_page {
+                *n = before.get(k).copied().flatten();
+            }
+        }
+        let mut ids = [None; 6];
+        for (k, id) in ids.iter_mut().enumerate() {
+            let (new, old) = (now.get(k).copied().flatten(), before.get(k).copied().flatten());
+            if new != old {
+                *id = new.and_then(|n| placed.get(&n)).copied();
+                if id.is_some() {
+                    continue;
+                }
+                let blocks = new.and_then(|n| stories.get(n as usize - 1)).map_or(&[][..], Vec::as_slice);
+                let blocks = model::part_blocks(doc, blocks);
+                *id = doc.try_add_part(if k < 3 { PartKind::Header } else { PartKind::Footer }, blocks).ok();
+                placed.extend(new.zip(*id));
+            }
+        }
+        before = now;
+        s.headers = HeaderSet { default: ids[0], first: ids[1], even: ids[2] };
+        s.footers = HeaderSet { default: ids[3], first: ids[4], even: ids[5] };
+    };
+    for i in 0..doc.body.len() {
+        let Some(mut s) = doc.body.get(i).and_then(|b| b.as_para()).and_then(|p| p.section.clone()) else { continue };
+        place(doc, &mut s);
+        if let Some(Block::Para(p)) = doc.body.get_mut(i).map(std::sync::Arc::make_mut) {
+            p.section = Some(s);
+        }
+    }
+    let mut last = doc.last_section.clone();
+    place(doc, &mut last);
+    doc.last_section = last;
 }
 
 /// Replace `sec` with the page setup of the first master page in `styles.xml`, if any.
@@ -3078,6 +3554,106 @@ fn apply_layout(a: &Attrs, sec: &mut SectionProps) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A document with a header, footnote and comment, read back from `format`.
+    fn stories(write: fn(&Document) -> Vec<u8>, read: fn(&[u8]) -> Document) {
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:automatic-styles><style:style style:name="B" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt" fo:margin-bottom="30pt"/><style:header-style><style:header-footer-properties fo:min-height="20pt" fo:margin-bottom="4pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="M" style:page-layout-name="L"><style:header><text:p>Every <text:span text:style-name="B">page </text:span><text:page-number>7</text:page-number>/<text:page-count>9</text:page-count></text:p></style:header><style:header-left><text:p>Even</text:p></style:header-left><style:header-first><text:p>First</text:p></style:header-first><style:footer style:display="false"><text:p>Off</text:p></style:footer></style:master-page></office:master-styles></office:document-styles>"#
+        );
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:body><office:text><text:p>One<text:note text:note-class="footnote" text:id="n1"><text:note-citation>1</text:note-citation><text:note-body><text:p>Foot text</text:p></text:note-body></text:note> two <office:annotation office:name="c"><dc:creator>Ann</dc:creator><dc:date>2026-01-02T03:04:00</dc:date><text:p>Why?</text:p><text:p>Really</text:p></office:annotation>three<office:annotation-end office:name="c"/> four<text:note text:note-class="endnote" text:id="n2"><text:note-citation text:label="*">*</text:note-citation><text:note-body><text:p>End text</text:p></text:note-body></text:note>.</text:p><text:p>Next</text:p></office:text></office:body></office:document-content>"#
+        );
+        let mut doc = import(&package(&content, Some(&styles))).unwrap();
+        for round in 0..3 {
+            let text = |id: u32| doc.parts[&id].blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<Vec<_>>().join("|");
+            let sec = &doc.last_section;
+            assert!(sec.title_page && doc.settings.even_odd_headers, "round {round}");
+            assert!((sec.header - 36.0).abs() < 0.1 && (sec.margin_top - 60.0).abs() < 0.1, "round {round}: {} {}", sec.header, sec.margin_top);
+            assert!((sec.margin_bottom - 30.0).abs() < 0.1, "round {round}");
+            assert_eq!(text(sec.headers.default.unwrap()), "Every page 1/1", "round {round}");
+            assert_eq!(text(sec.headers.first.unwrap()), "First", "round {round}");
+            assert_eq!(text(sec.headers.even.unwrap()), "Even", "round {round}");
+            let fields = |id: u32| format!("{:?}", doc.parts[&id].blocks);
+            let head = fields(sec.headers.default.unwrap());
+            assert!(head.contains("PAGE") && head.contains("NUMPAGES"), "round {round}: {head}");
+            // The numbers of the notes are objects in the text.
+            let kinds: Vec<_> = doc.parts.iter().filter(|(_, p)| matches!(p.kind, PartKind::Footnote | PartKind::Endnote)).collect();
+            assert_eq!(kinds.len(), 2, "round {round}");
+            assert!(kinds.iter().any(|(id, p)| p.kind == PartKind::Footnote && text(**id).ends_with(" Foot text")), "round {round}");
+            assert!(kinds.iter().any(|(id, p)| p.kind == PartKind::Endnote && text(**id).ends_with("End text")), "round {round}");
+            let body = format!("{:?}", doc.body);
+            assert!(body.contains('*'), "round {round}: {body}");
+            let (_, c) = doc.comments.iter().next().unwrap();
+            assert_eq!((doc.comments.len(), c.author.as_str(), c.date.trim_end_matches('Z')), (1, "Ann", "2026-01-02T03:04:00"), "round {round}");
+            assert_eq!(text(c.part), "Why?|Really", "round {round}");
+            doc = read(&write(&doc));
+        }
+    }
+
+    #[test]
+    fn headers_notes_and_comments_go_both_ways() {
+        stories(|d| export(d).unwrap(), |b| import(b).unwrap());
+    }
+
+    #[test]
+    fn headers_notes_and_comments_go_both_ways_in_rtf() {
+        stories(|d| crate::rtf::export(d).into(), |b| crate::rtf::import(b).unwrap());
+    }
+
+    #[test]
+    fn sections_share_the_headers_of_their_page_style() {
+        let page = |n: &str| {
+            format!(
+                r#"<style:master-page style:name="{n}" style:page-layout-name="L"><style:header><text:p>Head {n}</text:p></style:header></style:master-page>"#
+            )
+        };
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="50pt"/></style:page-layout></office:automatic-styles><office:master-styles>{}{}</office:master-styles></office:document-styles>"#,
+            page("A"),
+            page("B")
+        );
+        let paras: String = ["A", "B", "A", "A", "B"].iter().map(|n| format!(r#"<text:p text:style-name="{n}">{n}</text:p>"#)).collect();
+        let style = |n: &str| format!(r#"<style:style style:name="{n}" style:family="paragraph" style:master-page-name="{n}"/>"#);
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text>{paras}</office:text></office:body></office:document-content>"#,
+            style("A"),
+            style("B")
+        );
+        let mut doc = import(&package(&content, Some(&styles))).unwrap();
+        let heads = |doc: &Document| {
+            let mut now = None;
+            let all: Vec<String> = doc
+                .sections()
+                .iter()
+                .map(|(_, s)| {
+                    now = s.headers.default.or(now);
+                    now.map(|id| doc.parts[&id].blocks[0].as_para().unwrap().plain_text()).unwrap()
+                })
+                .collect();
+            all
+        };
+        let want = ["Head A", "Head B", "Head A", "Head A", "Head B"];
+        assert_eq!(heads(&doc), want);
+        assert_eq!(doc.parts.len(), 2);
+        doc = import(&export(&doc).unwrap()).unwrap();
+        assert_eq!(heads(&doc), want);
+        doc = crate::rtf::import(crate::rtf::export(&doc).as_bytes()).unwrap();
+        assert_eq!(heads(&doc), want);
+    }
+
+    #[test]
+    fn covered_cells_and_layouts_without_a_header_area() {
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="50pt"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="M" style:page-layout-name="L"><style:header><text:p>H</text:p></style:header></style:master-page></office:master-styles></office:document-styles>"#
+        );
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-column table:number-columns-repeated="2"/><table:table-row><table:table-cell table:number-columns-spanned="2"><text:p>Wide</text:p></table:table-cell><table:covered-table-cell><text:p>Hidden</text:p></table:covered-table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+        );
+        let doc = import(&package(&content, Some(&styles))).unwrap();
+        assert!(matches!(doc.body.first().map(|b| &**b), Some(Block::Table(_))), "{:?}", doc.body);
+        assert!(!format!("{:?}", doc.body).contains("Hidden"));
+        assert!((doc.last_section.margin_top - 50.0).abs() < 0.1 && doc.last_section.headers.default.is_some());
+    }
 
     #[test]
     fn text_s_runs_are_capped_in_total() {

@@ -7,13 +7,16 @@
 //! hyperlinks as `HYPERLINK` fields, bookmarks, pictures (`\pngblip` / `\jpegblip`) and tables
 //! (`\trowd … \cellx … \cell … \row`, header rows, vertical merges, shading).
 //!
-//! Import: a tolerant reader for groups and destinations (unknown `\*` destinations, headers,
-//! footers, notes and objects are skipped), `\par \line \tab \page`, `\uN` with `\ucN`
+//! Import: a tolerant reader for groups and destinations (unknown `\*` destinations
+//! and objects are skipped), `\par \line \tab \page`, `\uN` with `\ucN`
 //! fallback skipping, `\'hh` and 8-bit text in the document's code page (`\ansicpg`, `\mac`, `\pc`, `\pca`) or
 //! the current font's (`\fcharset`, `\cpg`: Cyrillic, Central European, Greek, Mac OS Roman…;
 //! Windows-1252 when none is named), the formatting words above, stylesheet-based
 //! headings and `\outlinelevel`, lists through `\ls`/`\ilvl`, fields, bookmarks, pictures and
 //! tables. Group nesting and picture sizes are capped.
+//!
+//! Headers and footers, footnotes, endnotes, comments and page numbers go both ways. A comment's
+//! replies are read and written as comments of their own.
 
 use std::collections::HashMap;
 
@@ -21,12 +24,14 @@ use wordcraft_doc::{Align, Document, Rgb};
 
 use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, VAlign};
 
-use crate::model::{self, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Para, RevMark, Spacing, make_img};
+use crate::model::{self, Auto, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Para, RevMark, Spacing, make_img};
 
 /// Deepest group nesting we track; deeper groups share the innermost state.
 const MAX_GROUPS: usize = 512;
 /// Largest picture we decode (bytes).
 const MAX_PICT: usize = 64 << 20;
+/// Most comments we read.
+const MAX_COMMENTS: usize = 50_000;
 /// Most sections we read (`\sect`); later breaks end paragraphs only.
 const MAX_SECTIONS: usize = 10_000;
 
@@ -103,8 +108,14 @@ struct Writer {
     /// The character formatting the current paragraph's style gives its runs (heading bold and
     /// size, code font…): what a run's formatting without a direct value resolves to.
     base: Fmt,
-    /// The body's sections in order (the last is the document's); empty when it has just one.
-    sections: Vec<wordcraft_doc::SectionProps>,
+    /// What starts each of the body's sections, in order (the last is the document's); empty when it has just one.
+    sections: Vec<String>,
+    /// The headers and footers written, by part id, and the length of all that sections have.
+    stories: HashMap<u32, String>,
+    story_len: usize,
+    comments: std::collections::BTreeMap<u32, model::Comment>,
+    /// The mark of the note being written, empty when it is numbered.
+    note_mark: String,
     /// The section being written.
     sect_i: usize,
 }
@@ -522,8 +533,76 @@ impl Writer {
                     out.push_str(&format!("{{\\*\\bkmkstart {a}}}{{\\*\\bkmkend {a}}}"));
                 }
                 Inline::Figure(_) | Inline::Equation { .. } => {}
+                Inline::Auto(a, f) => {
+                    let inner = match a {
+                        Auto::Page => "{\\field{\\*\\fldinst  PAGE }{\\fldrslt 1}}".to_string(),
+                        Auto::Pages => "{\\field{\\*\\fldinst  NUMPAGES }{\\fldrslt 1}}".to_string(),
+                        Auto::Note if self.note_mark.is_empty() => "\\chftn".to_string(),
+                        Auto::Note => esc(&self.note_mark),
+                    };
+                    self.wrapped(f, &inner, out);
+                }
+                Inline::Note(n, f) => {
+                    let mark = if n.mark.is_empty() { "\\chftn".to_string() } else { esc(&n.mark) };
+                    let base = std::mem::take(&mut self.base);
+                    let note_mark = std::mem::replace(&mut self.note_mark, n.mark.clone());
+                    let mut text = String::new();
+                    self.blocks(&n.blocks, false, "", &mut text, 1);
+                    (self.base, self.note_mark) = (base, note_mark);
+                    let end = if n.endnote { "\\ftnalt" } else { "" };
+                    self.wrapped(f, &format!("{mark}{{\\footnote{end} {}}}", text.trim_end()), out);
+                }
+                Inline::CommentStart(id) if self.comments.contains_key(id) => out.push_str(&format!("{{\\*\\atrfstart {id}}}")),
+                Inline::CommentEnd(id) => {
+                    let Some(c) = self.comments.get(id).cloned() else { continue };
+                    let base = std::mem::take(&mut self.base);
+                    let mut text = String::new();
+                    self.blocks(&c.blocks, false, "", &mut text, 1);
+                    self.base = base;
+                    let date = iso_to_dttm(&c.date).map_or(String::new(), |d| format!("{{\\*\\atndate {}}}", d as i32));
+                    out.push_str(&format!(
+                        "{{\\*\\atrfend {id}}}{{\\*\\atnid {}}}{{\\*\\atnauthor {}}}\\chatn{{\\*\\annotation{{\\*\\atnref {id}}}{date}{}}}",
+                        esc(&c.initials),
+                        esc(&c.author),
+                        text.trim_end()
+                    ));
+                }
+                Inline::CommentStart(_) => {}
             }
         }
+    }
+
+    /// `inner` with the formatting and tracked change of `f`.
+    fn wrapped(&mut self, f: &Fmt, inner: &str, out: &mut String) {
+        let ctl = self.rev_ctl(f.ins.as_ref(), f.del.as_ref()) + &self.char_ctl(f);
+        let sp = if inner.starts_with(['\\', '{']) { "" } else { " " };
+        out.push_str(&format!("{{{ctl}{sp}{inner}}}"));
+    }
+
+    /// The header and footer groups of a section (what it leaves out is as in the one before).
+    fn headers(&mut self, doc: &Document, s: &wordcraft_doc::SectionProps) -> String {
+        let mut o = String::new();
+        let looks = self.looks.clone();
+        let odd = if doc.settings.even_odd_headers { "r" } else { "" };
+        for (name, set) in [("header", s.headers), ("footer", s.footers)] {
+            for (suffix, id) in [(odd, set.default), ("f", set.first), ("l", set.even.filter(|_| !odd.is_empty()))] {
+                let Some(id) = id else { continue };
+                // Sections can share a header.
+                if !self.stories.contains_key(&id) {
+                    let blocks = model::part_flow(doc, &looks, id);
+                    let mut text = String::new();
+                    self.blocks(&blocks, false, "\\par", &mut text, 1);
+                    self.stories.insert(id, text);
+                }
+                let text = self.stories.get(&id).map_or("", String::as_str);
+                self.story_len += text.len();
+                if self.story_len > model::MAX_STORY_TEXT {
+                    break;
+                }
+                o.push_str(&format!("{{\\{name}{suffix} {}}}\n", text.trim_end()));
+            }
+        }
+        o
     }
 
     fn para(&mut self, p: &Para, intbl: bool, ls: Option<(usize, String)>, end: &str, out: &mut String) {
@@ -620,7 +699,7 @@ impl Writer {
                     // A paragraph that ends a section ends it with `\sect`; the next one begins.
                     if p.section.is_some() && !intbl && depth == 0 && self.sect_i + 1 < self.sections.len() {
                         self.sect_i += 1;
-                        end = format!("\\sect\n{}", self.sections.get(self.sect_i).map(sect_words).unwrap_or_default());
+                        end = format!("\\sect\n{}", self.sections.get(self.sect_i).cloned().unwrap_or_default());
                         // A body that ends on the break keeps its last section: an empty paragraph holds it.
                         if i + 1 == n {
                             end.push_str("\\pard\\plain \\par");
@@ -842,12 +921,17 @@ pub fn export(doc: &Document) -> String {
     let mut flow = model::from_doc_tracked(doc);
     flow.blocks = model::prepared(std::mem::take(&mut flow.blocks), doc.settings.compat_mode);
     let base_font = flow.looks.of(Kind::Normal).fmt.font.unwrap_or_else(|| wordcraft_doc::styles::BODY_FONT.to_string());
-    let mut w = Writer { t: Tables { fonts: vec![base_font], colors: Vec::new() }, looks: flow.looks.clone(), ..Default::default() };
+    let mut w = Writer {
+        t: Tables { fonts: vec![base_font], colors: Vec::new() },
+        looks: flow.looks.clone(),
+        comments: flow.comments.clone(),
+        ..Default::default()
+    };
     let mut body = String::new();
     // Every section starts with its own `\sectd`; `\sect` breaks only where there are several.
-    let secs: Vec<wordcraft_doc::SectionProps> = doc.sections().into_iter().map(|(_, s)| s.clone()).collect();
+    let secs: Vec<String> = doc.sections().into_iter().map(|(_, s)| sect_words(s) + &w.headers(doc, s)).collect();
     if let Some(first) = secs.first() {
-        body.push_str(&sect_words(first));
+        body.push_str(first);
     }
     if secs.len() > 1 {
         w.sections = secs;
@@ -858,6 +942,9 @@ pub fn export(doc: &Document) -> String {
         for (_, font) in model::BULLETS {
             w.t.font(font);
         }
+    }
+    if doc.settings.even_odd_headers {
+        body.insert_str(0, "\\facingp ");
     }
     export_with(&flow.meta, &w, &stylesheet, &body, &doc.last_section)
 }
@@ -910,7 +997,7 @@ fn export_with(m: &Meta, w: &Writer, stylesheet: &str, body: &str, sec: &wordcra
     let tw = |v: f32| (v * 20.0).round() as i64;
     let landscape = if sec.landscape { "\\landscape" } else { "" };
     out.push_str(&format!(
-        "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}\\viewkind4\n",
+        "\\paperw{}\\paperh{}\\margl{}\\margr{}\\margt{}\\margb{}{landscape}\\ftnbj\\aenddoc\\viewkind4\n",
         tw(sec.page_w),
         tw(sec.page_h),
         tw(sec.margin_left),
@@ -937,6 +1024,8 @@ enum Dest {
     ListTable,
     ListOverride,
     FldInst,
+    /// A comment's reference start and end, initials, author, date and reference.
+    Atn(u8),
     Pict,
     Bookmark,
     /// The author table of tracked changes (`\revtbl`).
@@ -1010,8 +1099,21 @@ struct Output {
     table_fmts: Vec<RowFmt>,
 }
 
+/// The note or comment being read.
+struct NoteSt {
+    depth: usize,
+    comment: bool,
+    endnote: bool,
+    /// What was being read before it.
+    body: Box<Output>,
+    /// The comment this is the text of, when the file marks its range.
+    reference: Option<u32>,
+}
+
 #[derive(Clone, Debug)]
 struct St {
+    /// In the result of a page number field.
+    page: Option<Auto>,
     dest: Dest,
     fmt: Fmt,
     rev: RevSt,
@@ -1077,6 +1179,7 @@ impl Default for St {
             ilvl: 0,
             outline: None,
             pagebb: false,
+            page: None,
             field: None,
             cp: None,
             borders: Default::default(),
@@ -1263,6 +1366,18 @@ struct Reader {
     hf: Option<(usize, HeaderFooter, Box<Output>)>,
     /// The current section's headers and footers, in order.
     hf_parts: Vec<(HeaderFooter, Vec<FBlock>)>,
+    note: Option<NoteSt>,
+    /// A `\chftn` was read for the note that comes next.
+    numbered: bool,
+    /// The number of the page field being read is in the text.
+    page_done: bool,
+    /// `\facingp`: headers of even pages count.
+    facing: bool,
+    atn_text: String,
+    /// What is known of the comment whose text comes next.
+    comment: model::Comment,
+    comment_ids: HashMap<String, u32>,
+    comments: std::collections::BTreeMap<u32, model::Comment>,
     /// The cell border side being described (`\clbrdrt`, `l`, `b`, `r`): its line style, width
     /// and colour follow.
     cell_side: Option<char>,
@@ -1361,6 +1476,84 @@ impl Reader {
         }
     }
 
+    /// A number worked out where it stands, formatted as the text at it.
+    fn auto(&mut self, a: Auto) {
+        self.para.inlines.push(Inline::Auto(a, self.st.fmt.clone()));
+        self.para_has = true;
+    }
+
+    /// The text of a note or comment starts: read it into an output of its own.
+    fn start_note(&mut self, comment: bool) {
+        let body = Box::new(self.swap_output(Output::default()));
+        self.note = Some(NoteSt { depth: self.depth(), comment, endnote: false, body, reference: None });
+        self.st.intbl = false;
+        self.st.page = None;
+    }
+
+    fn end_note(&mut self) {
+        let Some(n) = self.note.take() else { return };
+        if self.para_has || !self.para.inlines.is_empty() {
+            self.end_para(false);
+        }
+        self.close_table();
+        let blocks = self.swap_output(*n.body).body;
+        self.para_has = true;
+        if n.comment {
+            let c = model::Comment { blocks, ..std::mem::take(&mut self.comment) };
+            let id = match n.reference {
+                Some(id) => id,
+                // No range: a comment on this point.
+                None => {
+                    let id = self.comment_id(format!(" {}", self.comment_ids.len()));
+                    self.para.inlines.push(Inline::CommentStart(id));
+                    id
+                }
+            };
+            if self.comments.len() < MAX_COMMENTS {
+                self.comments.entry(id).or_insert(c);
+            }
+            return;
+        }
+        // Without `\chftn` the text before the note is its mark.
+        let mut mark = String::new();
+        if !std::mem::take(&mut self.numbered)
+            && let Some(Inline::Text(t, f)) = self.para.inlines.last()
+            && f.sup
+            && t.chars().count() <= 10
+        {
+            mark.clone_from(t);
+            self.para.inlines.pop();
+        }
+        let f = Fmt { sup: true, sub: false, ..self.st.fmt.clone() };
+        self.para.inlines.push(Inline::Note(Box::new(model::Note { endnote: n.endnote, mark, blocks }), f));
+    }
+
+    /// Our id of the comment the file calls `name`.
+    fn comment_id(&mut self, name: String) -> u32 {
+        let next = self.comment_ids.len() as u32 + 1;
+        *self.comment_ids.entry(name).or_insert(next)
+    }
+
+    /// The text of a comment's `\atrfstart`… group.
+    fn comment_info(&mut self, kind: u8, t: String) {
+        match kind {
+            0 | 1 if self.note.is_none() && self.hf.is_none() && self.comment_ids.len() < MAX_COMMENTS => {
+                let id = self.comment_id(t);
+                self.para.inlines.push(if kind == 0 { Inline::CommentStart(id) } else { Inline::CommentEnd(id) });
+            }
+            2 => self.comment.initials = t,
+            3 => self.comment.author = t,
+            4 => self.comment.date = t.parse::<i64>().ok().and_then(|d| dttm_to_iso(d as u32)).unwrap_or_default(),
+            5 if self.comment_ids.contains_key(&t) => {
+                let id = self.comment_id(t);
+                if let Some(n) = &mut self.note {
+                    n.reference = Some(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A header or footer group starts: read it into an output of its own.
     fn start_header_footer(&mut self, which: HeaderFooter) {
         let body = self.swap_output(Output::default());
@@ -1388,7 +1581,7 @@ impl Reader {
     /// [`MAX_SECTIONS`], it only ends the paragraph.
     fn end_section(&mut self) {
         self.end_para_mark();
-        if self.hf.is_some() || self.st.intbl || self.section_parts.len() + 1 >= MAX_SECTIONS {
+        if self.hf.is_some() || self.note.is_some() || self.st.intbl || self.section_parts.len() + 1 >= MAX_SECTIONS {
             return;
         }
         let props = self.sec.props(&self.page);
@@ -1406,7 +1599,7 @@ impl Reader {
         let pv = p.unwrap_or(0);
         // Inside a header or footer the word is read into a scratch copy and dropped.
         let mut scratch;
-        let sec = if self.hf.is_some() {
+        let sec = if self.hf.is_some() || self.note.is_some() {
             scratch = self.sec.clone();
             &mut scratch
         } else {
@@ -1512,7 +1705,14 @@ impl Reader {
                 self.para_has = true;
             }
         }
+        if let Dest::Atn(k) = closing {
+            let t = std::mem::take(&mut self.atn_text).trim().to_string();
+            self.comment_info(k, t);
+        }
         self.st = prev;
+        if self.note.as_ref().is_some_and(|n| self.depth() < n.depth) {
+            self.end_note();
+        }
         if self.hf.as_ref().is_some_and(|(d, _, _)| self.depth() < *d) {
             self.end_header_footer();
         }
@@ -1711,6 +1911,13 @@ impl Reader {
                     let old = self.old_fmt(&words);
                     f.fmt_change = Some(Box::new(model::FmtChange { mark, old }));
                 }
+                if let Some(a) = self.st.page {
+                    if !std::mem::replace(&mut self.page_done, true) {
+                        self.para.inlines.push(Inline::Auto(a, f));
+                        self.para_has = true;
+                    }
+                    return;
+                }
                 self.para.push_text(s, &f);
                 self.para_has = true;
             }
@@ -1744,6 +1951,11 @@ impl Reader {
                 }
             }
             Dest::Info(_) => self.info_text.push_str(s),
+            Dest::Atn(_) => {
+                if self.atn_text.len() < 256 {
+                    self.atn_text.push_str(s);
+                }
+            }
             Dest::FldInst => {
                 if let Some(f) = self.st.field.and_then(|i| self.fields.get_mut(i))
                     && f.len() < 4096
@@ -1898,7 +2110,7 @@ impl Reader {
         // file's when its name gave the kind (not an outline level on another style).
         let base = if self.style_kind(&self.st) == Some(p.kind) { self.style_base(p.kind, self.st.style) } else { style_fmt(p.kind) };
         for i in &mut p.inlines {
-            if let Inline::Text(_, f) = i {
+            if let Some(f) = i.fmt_mut() {
                 drop_style_formatting(p.kind, &base, f);
                 self.over_defaults(p.kind, &base, f);
                 if let Some(c) = f.fmt_change.as_deref_mut() {
@@ -2038,12 +2250,22 @@ impl Reader {
             "oldpprops" => Some(Dest::OldProps(true)),
             "listoverridetable" => Some(Dest::ListOverride),
             "fldinst" => Some(Dest::FldInst),
+            "footnote" | "annotation" if self.st.dest == Dest::Body && self.hf.is_none() && self.note.is_none() => {
+                self.start_note(w == "annotation");
+                return;
+            }
+            "atrfstart" => Some(Dest::Atn(0)),
+            "atrfend" => Some(Dest::Atn(1)),
+            "atnid" => Some(Dest::Atn(2)),
+            "atnauthor" => Some(Dest::Atn(3)),
+            "atndate" => Some(Dest::Atn(4)),
+            "atnref" => Some(Dest::Atn(5)),
             // Transparent wrapper: read the nested pict without changing the destination.
             "shppict" => return,
             "pict" => Some(Dest::Pict),
             "bkmkstart" => Some(Dest::Bookmark),
             "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf"
-                if self.hf.is_none() && self.st.dest == Dest::Body && !self.st.intbl =>
+                if self.hf.is_none() && self.note.is_none() && self.st.dest == Dest::Body && !self.st.intbl =>
             {
                 let footer = w.starts_with("footer");
                 let pages = match w.strip_prefix(if footer { "footer" } else { "header" }) {
@@ -2055,11 +2277,11 @@ impl Reader {
                 return;
             }
             "header" | "footer" | "headerl" | "headerr" | "headerf" | "footerl" | "footerr" | "footerf" | "footnote" | "annotation" | "pntext"
-            | "listtext" | "object" | "nonshppict" | "xe" | "tc" | "txe" | "private" | "bkmkend" | "atnid" | "atnauthor" | "comment" | "shpinst"
-            | "do" | "operator" | "company" | "manager" | "category" | "hlinkbase" | "revtime" | "printim" | "buptim" | "version" | "nofpages"
-            | "nofwords" | "nofchars" | "edmins" | "vern" | "themedata" | "colorschememapping" | "latentstyles" | "datastore" | "xmlnstbl"
-            | "rsidtbl" | "generator" | "mmathPr" | "pgdsctbl" | "filetbl" | "listpicture" | "userprops" | "docvar" | "objdata" | "fontemb"
-            | "fontfile" | "panose" | "falt" | "mhtmltag" | "htmltag" | "pnseclvl" | "background" | "sp" | "pn" | "pgptbl" => Some(Dest::Skip),
+            | "listtext" | "object" | "nonshppict" | "xe" | "tc" | "txe" | "private" | "bkmkend" | "comment" | "shpinst" | "do" | "operator"
+            | "company" | "manager" | "category" | "hlinkbase" | "revtime" | "printim" | "buptim" | "version" | "nofpages" | "nofwords"
+            | "nofchars" | "edmins" | "vern" | "themedata" | "colorschememapping" | "latentstyles" | "datastore" | "xmlnstbl" | "rsidtbl"
+            | "generator" | "mmathPr" | "pgdsctbl" | "filetbl" | "listpicture" | "userprops" | "docvar" | "objdata" | "fontemb" | "fontfile"
+            | "panose" | "falt" | "mhtmltag" | "htmltag" | "pnseclvl" | "background" | "sp" | "pn" | "pgptbl" => Some(Dest::Skip),
             "creatim" if self.in_info() => {
                 self.in_creatim = true;
                 Some(Dest::Skip)
@@ -2232,8 +2454,8 @@ impl Reader {
                 return;
             }
             // Text destinations take Unicode escapes (with fallback skipping) like the body.
-            Dest::Info(_) | Dest::FldInst | Dest::Bookmark if !matches!(w, "u" | "uc") => return,
-            Dest::Info(_) | Dest::FldInst | Dest::Bookmark => {}
+            Dest::Info(_) | Dest::FldInst | Dest::Bookmark | Dest::Atn(_) if !matches!(w, "u" | "uc") => return,
+            Dest::Info(_) | Dest::FldInst | Dest::Bookmark | Dest::Atn(_) => {}
             // Who changed the formatting and when, inside the old formatting (as Word writes it).
             Dest::OldProps(false) if matches!(w, "crauth" | "crdate") => {
                 if w == "crauth" {
@@ -2484,11 +2706,25 @@ impl Reader {
                 }
             }
             "field" => self.start_field(),
+            "facingp" => self.facing = on,
+            "chpgn" if self.st.dest == Dest::Body => self.auto(Auto::Page),
+            "chftn" if self.st.dest == Dest::Body => match &self.note {
+                Some(_) => self.auto(Auto::Note),
+                None => self.numbered = true,
+            },
+            "ftnalt" => {
+                if let Some(NoteSt { comment: false, endnote, .. }) = &mut self.note {
+                    *endnote = true;
+                }
+            }
             "fldrslt" => {
                 let link = self.st.field.and_then(|i| self.fields.get(i)).and_then(|s| hyperlink(s));
                 if link.is_some() {
                     self.st.fmt.link = link;
                 }
+                // A page number: its result, whatever it is, stands for the number.
+                self.st.page = self.st.field.and_then(|i| self.fields.get(i)).and_then(|s| Auto::of_field(s));
+                self.page_done = false;
             }
             _ => {}
         }
@@ -2803,6 +3039,7 @@ struct Parsed {
     default_font: Option<String>,
     /// Each section's headers and footers, in order, the last section's last.
     headers_footers: Vec<Vec<(HeaderFooter, Vec<FBlock>)>>,
+    facing: bool,
 }
 
 fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
@@ -2889,7 +3126,7 @@ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
                         r.info_depth = Some(r.depth());
                     }
                     if r.skip_chars > 0
-                        && matches!(r.st.dest, Dest::Body | Dest::Info(_) | Dest::FldInst | Dest::Bookmark | Dest::FontTbl)
+                        && matches!(r.st.dest, Dest::Body | Dest::Info(_) | Dest::FldInst | Dest::Bookmark | Dest::Atn(_) | Dest::FontTbl)
                         && !matches!(word, "par" | "pard" | "cell" | "row")
                     {
                         r.skip_chars -= 1;
@@ -2969,7 +3206,8 @@ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
             }
         }
     }
-    // A header or footer left open by a truncated file ends here.
+    // A note, header or footer left open by a truncated file ends here.
+    r.end_note();
     r.end_header_footer();
     if r.para_has || !r.para.inlines.is_empty() {
         r.end_para(false);
@@ -2998,7 +3236,14 @@ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
     let default_font = r.normal().1;
     let looks = r.looks();
     drop_style_spacing(&mut blocks, &looks);
-    Ok(Parsed { flow: Flow { blocks, meta: r.meta, looks }, page: r.page, last_section, default_font, headers_footers })
+    Ok(Parsed {
+        flow: Flow { blocks, meta: r.meta, looks, comments: r.comments },
+        facing: r.facing,
+        page: r.page,
+        last_section,
+        default_font,
+        headers_footers,
+    })
 }
 
 /// Take the space around paragraphs that their style gives off them.
@@ -3065,8 +3310,9 @@ fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>]) -> Vec<f32> {
 
 /// Parse RTF bytes into a document.
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
-    let Parsed { flow, last_section, headers_footers, .. } = parse_full(bytes)?;
+    let Parsed { flow, last_section, headers_footers, facing, .. } = parse_full(bytes)?;
     let mut doc = model::to_doc_in(&flow, last_section);
+    doc.settings.even_odd_headers = facing;
     // Each section's own headers and footers; those it leaves out stay linked to the previous.
     let mut sets = Vec::with_capacity(headers_footers.len());
     for parts in &headers_footers {

@@ -278,6 +278,8 @@ impl Writer {
                         o.push_str(&format!("${src}$"));
                     }
                 }
+                // Only formats with notes, comments and page numbers are given these.
+                Inline::Auto(..) | Inline::Note(..) | Inline::CommentStart(_) | Inline::CommentEnd(_) => {}
             }
         }
         o

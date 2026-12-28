@@ -179,45 +179,33 @@ mod tests {
     }
 
     /// The WP9 rows: each fires for the measured kind and target when the scanner found the feature, and stays quiet without it,
-    /// for another target. The reader losses (odt, rtf) apply to the input's own format too.
+    /// for another target.
     #[test]
     fn the_wp9_rows_fire_only_for_their_feature_kind_and_target() {
         let none = with(&[]);
         let has = |f: &'static str| with(&[(f, 1)]);
         // (code, feature, kinds that warn, targets that warn, a target that must stay quiet)
         type Case<'a> = (&'a str, &'static str, &'a [Kind], &'a [Target], Target);
-        let rows: [Case; 10] = [
+        let rows: [Case; 7] = [
             (
                 "comments_dropped",
                 "comments",
-                &[Kind::Docx],
-                &[
-                    Target::Odt,
-                    Target::Rtf,
-                    Target::Html,
-                    Target::Md,
-                    Target::Txt,
-                ],
+                &[Kind::Docx, Kind::Odt, Kind::Rtf],
+                &[Target::Html, Target::Md, Target::Txt],
                 Target::Pdf,
             ),
             (
                 "footnotes_dropped",
                 "footnotes",
-                &[Kind::Docx],
-                &[
-                    Target::Odt,
-                    Target::Rtf,
-                    Target::Html,
-                    Target::Md,
-                    Target::Txt,
-                ],
+                &[Kind::Docx, Kind::Odt, Kind::Rtf],
+                &[Target::Html, Target::Md, Target::Txt],
                 Target::Pdf,
             ),
             (
                 "headers_footers_dropped",
                 "headers_footers",
-                &[Kind::Docx],
-                &[Target::Odt, Target::Rtf, Target::Html],
+                &[Kind::Docx, Kind::Odt, Kind::Rtf],
+                &[Target::Html],
                 Target::Pdf,
             ),
             (
@@ -255,39 +243,6 @@ mod tests {
                 ],
                 Target::Md,
             ),
-            (
-                "comments_dropped",
-                "comments",
-                &[Kind::Odt, Kind::Rtf],
-                &[
-                    Target::Docx,
-                    Target::Odt,
-                    Target::Rtf,
-                    Target::Pdf,
-                    Target::Txt,
-                ],
-                Target::Md,
-            ),
-            (
-                "footnotes_dropped",
-                "footnotes",
-                &[Kind::Odt, Kind::Rtf],
-                &[
-                    Target::Docx,
-                    Target::Odt,
-                    Target::Rtf,
-                    Target::Pdf,
-                    Target::Txt,
-                ],
-                Target::Md,
-            ),
-            (
-                "headers_footers_dropped",
-                "headers_footers",
-                &[Kind::Rtf],
-                &[Target::Odt, Target::Rtf, Target::Html],
-                Target::Docx,
-            ),
         ];
         for (code, feature, kinds, targets, quiet_target) in rows {
             for &k in kinds {
@@ -317,39 +272,39 @@ mod tests {
         }
         // an input the scanner cannot open (opaque) gets the warning: not knowing is not "not there"
         assert!(
-            codes(&Scan::default(), Kind::Docx, Target::Odt)
+            codes(&Scan::default(), Kind::Docx, Target::Html)
                 .contains(&"comments_dropped".to_string())
         );
         // a different feature does not trigger the row
         assert!(
-            !codes(&has("images"), Kind::Docx, Target::Odt)
+            !codes(&has("images"), Kind::Docx, Target::Html)
                 .contains(&"comments_dropped".to_string())
         );
-        // docx keeps comments, notes and headers in docx and pdf; odt and rtf keep revisions
-        for t in [Target::Docx, Target::Pdf] {
-            assert!(
-                codes(
-                    &with(&[("comments", 1), ("footnotes", 1), ("headers_footers", 1)]),
-                    Kind::Docx,
-                    t
-                )
-                .is_empty()
-            );
+        // docx, odt and rtf keep comments, notes, headers and revisions among themselves and in pdf
+        for k in [Kind::Docx, Kind::Odt, Kind::Rtf] {
+            for t in [Target::Docx, Target::Odt, Target::Rtf, Target::Pdf] {
+                assert!(
+                    codes(
+                        &with(&[
+                            ("comments", 1),
+                            ("footnotes", 1),
+                            ("headers_footers", 1),
+                            ("revisions", 1)
+                        ]),
+                        k,
+                        t
+                    )
+                    .is_empty(),
+                    "{} to {}",
+                    k.ext(),
+                    t.ext()
+                );
+            }
         }
-        assert!(codes(&has("revisions"), Kind::Docx, Target::Rtf).is_empty());
-        // odt headers: lost going to docx, pdf, rtf, html (md and txt are plain_text_layout's)
-        assert_eq!(
-            codes(&has("headers_footers"), Kind::Odt, Target::Docx),
-            ["headers_footers_dropped"]
-        );
+        // md and txt lose headers as plain_text_layout
         assert_eq!(
             codes(&has("headers_footers"), Kind::Odt, Target::Txt),
             ["plain_text_layout"]
-        );
-        assert!(codes(&has("headers_footers"), Kind::Rtf, Target::Docx).is_empty());
-        assert_eq!(
-            codes(&has("headers_footers"), Kind::Odt, Target::Odt),
-            ["headers_footers_dropped"]
         );
     }
 }

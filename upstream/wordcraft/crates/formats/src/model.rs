@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, levels_for};
-use wordcraft_doc::para::{InlineObject, OBJ, PAGE_BREAK, Run};
+use wordcraft_doc::para::{InlineObject, NoteKind, OBJ, PAGE_BREAK, Run};
 use wordcraft_doc::props::{
     Border, BorderStyle, Borders, CellProps, CharProps, HeightRule, LineSpacing, NumRef, ParaProps, PropChange, RowProps, TabStop, TextColor,
     Underline, VAlign, VMerge, VertAlign,
@@ -13,8 +13,11 @@ use wordcraft_doc::props::{
 use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
 use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::styles::{PartSet, Style, StyleKind, TablePart, TableStyleProps};
-use wordcraft_doc::{Align, Block, Blocks, Document, Paragraph, Revision, RevisionKind, Rgb, Table, para_block};
+use wordcraft_doc::{Align, Block, Blocks, Document, Paragraph, PartKind, Revision, RevisionKind, Rgb, Table, para_block};
 
+/// Most header and footer text written for all sections together, bytes: many sections can share
+/// one long header.
+pub const MAX_STORY_TEXT: usize = 64 << 20;
 /// Font used for code spans and code blocks.
 pub const MONO_FONT: &str = "Courier New";
 /// Style id of code-block paragraphs.
@@ -93,6 +96,63 @@ pub enum Inline {
         linear: String,
         display: bool,
     },
+    /// A number worked out where it stands. This and what follows come only from
+    /// [`from_doc_tracked`] and from the readers of formats that have them.
+    Auto(Auto, Fmt),
+    /// A footnote or endnote, at its reference.
+    Note(Box<Note>, Fmt),
+    /// Where the text of a comment (by its id in [`Flow::comments`]) starts and ends; one without
+    /// the other is a comment on that point.
+    CommentStart(u32),
+    CommentEnd(u32),
+}
+
+impl Inline {
+    /// The formatting of text and of what shows as text.
+    pub fn fmt(&self) -> Option<&Fmt> {
+        match self {
+            Inline::Text(_, f) | Inline::Auto(_, f) | Inline::Note(_, f) => Some(f),
+            _ => None,
+        }
+    }
+    pub fn fmt_mut(&mut self) -> Option<&mut Fmt> {
+        match self {
+            Inline::Text(_, f) | Inline::Auto(_, f) | Inline::Note(_, f) => Some(f),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Auto {
+    Page,
+    Pages,
+    /// The number of the note whose text it is in.
+    Note,
+}
+
+impl Auto {
+    /// The page number a field code gives, if it is one of these.
+    pub fn of_field(instr: &str) -> Option<Auto> {
+        let name = instr.split_whitespace().next()?;
+        if name.eq_ignore_ascii_case("PAGE") { Some(Auto::Page) } else { name.eq_ignore_ascii_case("NUMPAGES").then_some(Auto::Pages) }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    pub endnote: bool,
+    /// Its own mark; empty = numbered.
+    pub mark: String,
+    pub blocks: Vec<FBlock>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Comment {
+    pub author: String,
+    pub initials: String,
+    pub date: String,
+    pub blocks: Vec<FBlock>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -247,7 +307,7 @@ impl Para {
         for i in &self.inlines {
             match i {
                 Inline::Text(t, _) | Inline::Equation { linear: t, .. } => s.push_str(t),
-                Inline::Image(_) | Inline::Anchor(_) | Inline::Figure(_) => {}
+                _ => {}
             }
         }
         s
@@ -263,7 +323,7 @@ impl Para {
                     _ => s.push_str(t),
                 },
                 Inline::Equation { linear: t, .. } => s.push_str(t),
-                Inline::Image(_) | Inline::Anchor(_) | Inline::Figure(_) => {}
+                _ => {}
             }
         }
         s
@@ -426,6 +486,7 @@ pub struct Flow {
     /// How the document's styles look, which the paragraphs and runs differ from: given by
     /// [`from_doc_tracked`], and by the readers of formats with styles of their own.
     pub looks: Looks,
+    pub comments: std::collections::BTreeMap<u32, Comment>,
 }
 
 /// `inlines` with equations as their linear text (default formatting), for formats that have no
@@ -558,6 +619,11 @@ struct Builder<'a> {
     doc: &'a mut Document,
     /// Revisions already in `doc` by (kind, author, date), so each change is added once.
     revs: std::collections::HashMap<(u8, RevMark), u32>,
+    /// Comments whose start and whose end the content has.
+    started: std::collections::HashSet<u32>,
+    ended: std::collections::HashSet<u32>,
+    /// The note whose text is being made.
+    note: Option<InlineObject>,
 }
 
 fn rev_key(kind: RevisionKind) -> u8 {
@@ -577,7 +643,48 @@ impl<'a> Builder<'a> {
                 revs.entry((rev_key(r.kind), mark)).or_insert(i);
             }
         }
-        Builder { doc, revs }
+        Builder { doc, revs, started: Default::default(), ended: Default::default(), note: None }
+    }
+
+    /// [`Builder::blocks`] of a whole story.
+    fn story(mut self, blocks: &[FBlock]) -> Blocks {
+        self.comment_marks(blocks);
+        self.blocks(blocks, 0)
+    }
+
+    fn comment_marks(&mut self, blocks: &[FBlock]) {
+        for b in blocks {
+            match b {
+                FBlock::Para(p) => {
+                    for i in &p.inlines {
+                        match i {
+                            Inline::CommentStart(id) => _ = self.started.insert(*id),
+                            Inline::CommentEnd(id) => _ = self.ended.insert(*id),
+                            _ => {}
+                        }
+                    }
+                }
+                FBlock::Table(t) => t.rows.iter().flatten().for_each(|c| self.comment_marks(&c.blocks)),
+            }
+        }
+    }
+
+    /// A note with its text as a part of the document, as the object that refers to it.
+    fn note(&mut self, n: &Note) -> Option<InlineObject> {
+        // A note's text has no notes.
+        if self.note.is_some() {
+            return None;
+        }
+        let (kind, part) = if n.endnote { (NoteKind::Endnote, PartKind::Endnote) } else { (NoteKind::Footnote, PartKind::Footnote) };
+        let id = self.doc.try_add_part(part, Blocks::new()).ok()?;
+        let obj = InlineObject::NoteRef { kind, id, custom: clean_text(&n.mark) };
+        self.note = Some(obj.clone());
+        let blocks = self.blocks(&n.blocks, 0);
+        self.note = None;
+        if let Some(p) = self.doc.parts.get_mut(&id).filter(|_| !blocks.is_empty()) {
+            p.blocks = blocks;
+        }
+        Some(obj)
     }
 
     /// The document revision for a tracked change, added the first time it is seen.
@@ -651,6 +758,41 @@ impl<'a> Builder<'a> {
                     if !linear.is_empty() {
                         let obj = InlineObject::Equation { linear, display: *display, math: Default::default() };
                         append(&mut out, "", &CharProps::default(), Some(obj));
+                    }
+                }
+                Inline::Auto(..) | Inline::Note(..) => {
+                    let page = |instr: &str| InlineObject::Field {
+                        instr: instr.into(),
+                        result: "1".into(),
+                        locked: false,
+                        dirty: false,
+                        code: false,
+                        form: String::new(),
+                    };
+                    let obj = match i {
+                        Inline::Auto(Auto::Page, _) => Some(page("PAGE")),
+                        Inline::Auto(Auto::Pages, _) => Some(page("NUMPAGES")),
+                        Inline::Auto(Auto::Note, _) => self.note.clone(),
+                        Inline::Note(n, _) => self.note(n),
+                        _ => None,
+                    };
+                    if let (Some(obj), Some(f)) = (obj, i.fmt()) {
+                        let mut cp = char_props(f);
+                        cp.ins = f.ins.as_ref().map(|m| self.revision(RevisionKind::Insert, m));
+                        cp.del = f.del.as_ref().map(|m| self.revision(RevisionKind::Delete, m));
+                        append(&mut out, "", &cp, Some(obj));
+                    }
+                }
+                Inline::CommentStart(id) | Inline::CommentEnd(id) => {
+                    if !self.doc.comments.contains_key(id) {
+                        continue;
+                    }
+                    let start = matches!(i, Inline::CommentStart(_));
+                    if start || !self.started.contains(id) {
+                        append(&mut out, "", &CharProps::default(), Some(InlineObject::CommentStart { id: *id }));
+                    }
+                    if !start || !self.ended.contains(id) {
+                        append(&mut out, "", &CharProps::default(), Some(InlineObject::CommentEnd { id: *id }));
                     }
                 }
             }
@@ -844,8 +986,13 @@ pub fn to_doc_in(flow: &Flow, section: wordcraft_doc::SectionProps) -> Document 
     for (kind, look) in &flow.looks.0 {
         apply_look(&mut doc, *kind, look);
     }
-    let body = Builder::new(&mut doc).blocks(&flow.blocks, 0);
-    doc.body = body;
+    for (id, c) in &flow.comments {
+        let blocks = part_blocks(&mut doc, &c.blocks);
+        let Ok(part) = doc.try_add_part(PartKind::Comment, blocks) else { break };
+        let (author, initials, date) = (clean_text(&c.author), clean_text(&c.initials), c.date.clone());
+        doc.comments.insert(*id, wordcraft_doc::Comment { author, initials, date, part, ..Default::default() });
+    }
+    doc.body = Builder::new(&mut doc).story(&flow.blocks);
     let m = &flow.meta;
     doc.core.title = m.title.clone();
     doc.core.creator = m.author.clone();
@@ -909,7 +1056,7 @@ fn apply_look(doc: &mut Document, kind: Kind, look: &Look) {
 /// `blocks` as document blocks of `doc` (their pictures go into its media), for a header,
 /// footer or other part an importer adds itself.
 pub fn part_blocks(doc: &mut Document, blocks: &[FBlock]) -> Blocks {
-    let mut out = Builder::new(doc).blocks(blocks, 0);
+    let mut out = Builder::new(doc).story(blocks);
     if out.is_empty() {
         out.push(para_block(Paragraph::new()));
     }
@@ -1124,7 +1271,9 @@ type CellText = (ParaProps, CharProps);
 /// tracked changes, page formatting and styles (RTF, ODT); `None` for the plain ones.
 struct FlowCtx<'a> {
     doc: &'a Document,
-    looks: Option<Looks>,
+    looks: Option<&'a Looks>,
+    /// In the text of this note, comment, header or footer.
+    part: Option<u32>,
 }
 
 impl FlowCtx<'_> {
@@ -1219,7 +1368,7 @@ fn cell_look(t: &Table, st: Option<&TableStyleProps>, at: PartSet, props: &CellP
 /// A document paragraph as flow paragraphs: a page break character inside the text ends the
 /// paragraph, and the text after it starts a new one that carries `page_break`.
 pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
-    flow_paras_in(&FlowCtx { doc, looks: None }, p, None)
+    flow_paras_in(&FlowCtx { doc, looks: None, part: None }, p, None)
 }
 
 /// [`flow_paras`]; a context with looks keeps tracked changes (deleted text stays, and text
@@ -1248,6 +1397,8 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) -> 
         out.mark = Some(ctx.run_fmt(looks, kind, style, table, &p.mark)).filter(|f| *f != Fmt::default()).map(Box::new);
     }
     let in_code = kind == Kind::Code;
+    // Inside a page number field, whose result isn't text of its own.
+    let mut page_field = false;
     let mut k = 0usize;
     for (range, props) in p.run_ranges() {
         let Some(text) = p.text.get(range.clone()) else { continue };
@@ -1267,6 +1418,9 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) -> 
         }
         let mut buf = String::new();
         for c in text.chars() {
+            if page_field && c != OBJ {
+                continue;
+            }
             if c == PAGE_BREAK && !(tracked && !hidden) {
                 if !hidden {
                     out.push_text(&std::mem::take(&mut buf), &f);
@@ -1336,7 +1490,35 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) -> 
                     }
                     out.inlines.push(Inline::Anchor(name.clone()));
                 }
-                Some(o) => buf.push_str(o.plain_text()),
+                Some(InlineObject::FieldEnd) => page_field = false,
+                Some(o) => {
+                    let inline = ctx.looks.and_then(|looks| match o {
+                        InlineObject::Field { instr, .. } => Some(Inline::Auto(Auto::of_field(instr)?, f.clone())),
+                        InlineObject::FieldStart { instr, .. } => {
+                            let a = Auto::of_field(instr)?;
+                            page_field = true;
+                            Some(Inline::Auto(a, f.clone()))
+                        }
+                        // A note's own number at the start of its text refers to the note itself.
+                        InlineObject::NoteRef { id, .. } if ctx.part == Some(*id) => Some(Inline::Auto(Auto::Note, f.clone())),
+                        InlineObject::NoteRef { kind, id, custom } if ctx.part.is_none() => {
+                            let note = Note { endnote: *kind == NoteKind::Endnote, mark: custom.clone(), blocks: part_flow(doc, looks, *id) };
+                            Some(Inline::Note(Box::new(note), f.clone()))
+                        }
+                        InlineObject::CommentStart { id } if ctx.part.is_none() => Some(Inline::CommentStart(*id)),
+                        InlineObject::CommentEnd { id } if ctx.part.is_none() => Some(Inline::CommentEnd(*id)),
+                        _ => None,
+                    });
+                    match inline {
+                        Some(i) => {
+                            if !buf.is_empty() {
+                                out.push_text(&std::mem::take(&mut buf), &f);
+                            }
+                            out.inlines.push(i);
+                        }
+                        None => buf.push_str(o.plain_text()),
+                    }
+                }
                 None => {}
             }
         }
@@ -1460,10 +1642,19 @@ pub fn from_doc_tracked(doc: &Document) -> Flow {
 
 fn flow_of(doc: &Document, tracked: bool) -> Flow {
     let c = &doc.core;
-    let ctx = FlowCtx { doc, looks: tracked.then(|| looks_of(doc)) };
+    let looks = if tracked { looks_of(doc) } else { Looks::default() };
+    let ctx = FlowCtx { doc, looks: tracked.then_some(&looks), part: None };
+    let mut comments = std::collections::BTreeMap::new();
+    if tracked {
+        for (id, c) in &doc.comments {
+            let blocks = part_flow(doc, &looks, c.part);
+            let (author, initials, date) = (c.author.clone(), c.initials.clone(), c.date.clone());
+            comments.insert(*id, Comment { author, initials, date, blocks });
+        }
+    }
     Flow {
         blocks: flow_blocks(&ctx, &doc.body, 0, None),
-        looks: ctx.looks.unwrap_or_default(),
+        comments,
         meta: Meta {
             title: c.title.clone(),
             author: c.creator.clone(),
@@ -1472,7 +1663,14 @@ fn flow_of(doc: &Document, tracked: bool) -> Flow {
             description: c.description.clone(),
             created: c.created.clone(),
         },
+        looks,
     }
+}
+
+/// The text of a header, footer, note or comment of `doc`, as [`from_doc_tracked`] gives the body.
+pub fn part_flow(doc: &Document, looks: &Looks, id: u32) -> Vec<FBlock> {
+    let ctx = FlowCtx { doc, looks: Some(looks), part: Some(id) };
+    doc.parts.get(&id).map(|p| flow_blocks(&ctx, &p.blocks, 0, None)).unwrap_or_default()
 }
 
 /// Bullets of the list levels, with their fonts, as Word writes them: the font gives a line with a

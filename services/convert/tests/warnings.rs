@@ -323,22 +323,8 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
         ],
     );
     for (to, want) in [
-        (
-            Target::Odt,
-            vec![
-                "comments_dropped",
-                "footnotes_dropped",
-                "headers_footers_dropped",
-            ],
-        ),
-        (
-            Target::Rtf,
-            vec![
-                "comments_dropped",
-                "footnotes_dropped",
-                "headers_footers_dropped",
-            ],
-        ),
+        (Target::Odt, vec![]),
+        (Target::Rtf, vec![]),
         (
             Target::Html,
             vec![
@@ -395,7 +381,7 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
             to.ext()
         );
     }
-    // odt: comments and notes are lost going anywhere else, headers going to docx and pdf (the reader drops them)
+    // odt: comments, notes and headers are kept going to docx and lost going to html
     let odt = s.zip_bodies(
         "a.odt",
         &[
@@ -404,7 +390,8 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
             ("styles.xml", "<office:styles><style:header><text:p/></style:header></office:styles>"),
         ],
     );
-    let r = s.convert(&odt, Target::Docx);
+    assert!(s.convert(&odt, Target::Docx).warnings.is_empty());
+    let r = s.convert(&odt, Target::Html);
     let mut got = codes(&r);
     got.sort();
     assert_eq!(
@@ -417,9 +404,9 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
     );
     // rtf: a scanned file only gets the rows it has features for; and a real one with a comment says so
     let rtf = s.file("a.rtf", b"{\\rtf1\\ansi {\\*\\annotation c} text\\par}");
-    assert_eq!(codes(&s.convert(&rtf, Target::Docx)), ["comments_dropped"]);
+    assert_eq!(codes(&s.convert(&rtf, Target::Html)), ["comments_dropped"]);
     let plain_rtf = s.file("b.rtf", b"{\\rtf1\\ansi text\\par}");
-    assert!(s.convert(&plain_rtf, Target::Docx).warnings.is_empty());
+    assert!(s.convert(&plain_rtf, Target::Html).warnings.is_empty());
     // html with a linked picture (and one inline) to docx; without a linked one nothing
     let html = s.file(
         "a.html",

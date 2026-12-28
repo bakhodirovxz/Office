@@ -1176,6 +1176,8 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
             }
             Inline::Figure(alt) => pieces.push((String::new(), Fmt::default(), Some(format!("![{}]()", escape(alt))))),
             Inline::Equation { .. } => {}
+            // Only formats with notes, comments and page numbers are given these.
+            Inline::Auto(..) | Inline::Note(..) | Inline::CommentStart(_) | Inline::CommentEnd(_) => {}
         }
     }
     let mut out = String::new();
