@@ -1890,12 +1890,12 @@ impl RowFmt {
         self.float.get_or_insert(TableFloat { v_rel: Anchor::Margin, overlap: true, ..Default::default() })
     }
 
-    /// Default cell margins, points, when the row names them.
-    fn margins(&self) -> Option<[f32; 4]> {
-        let side = |i: usize| self.pad[i].or(if i % 2 == 1 { self.gaph } else { None });
-        (0..4)
-            .any(|i| side(i).is_some())
-            .then(|| std::array::from_fn(|i| side(i).map_or(if i % 2 == 1 { 5.4 } else { 0.0 }, |v| (v as f32 / 20.0).clamp(0.0, 1584.0))))
+    /// Default cell margins, points: none on a side the row does not name, as in Word.
+    fn margins(&self) -> [f32; 4] {
+        std::array::from_fn(|i| {
+            let v = self.pad[i].or(self.gaph.filter(|_| i % 2 == 1)).unwrap_or(0);
+            (v as f32 / 20.0).clamp(0.0, 1584.0)
+        })
     }
 }
 
@@ -3052,7 +3052,7 @@ impl Reader {
             c.borders = d.borders.any_visible().then_some(d.borders);
             c.valign = d.valign;
             if d.pad.iter().any(Option::is_some) {
-                let table = self.row_fmt.margins().unwrap_or([0.0, 5.4, 0.0, 5.4]);
+                let table = self.row_fmt.margins();
                 c.margins = Some(std::array::from_fn(|i| d.pad[i].map_or(table[i], |v| (v as f32 / 20.0).clamp(0.0, 1584.0))));
             }
             c.header = self.row_header;
@@ -3130,9 +3130,9 @@ impl Reader {
             rows,
             widths,
             borderless: true,
-            indent: Some((start - margins.map_or(5.4, |m| m[1])).clamp(-1584.0, 1584.0)),
+            indent: Some((start - margins[1]).clamp(-1584.0, 1584.0)),
             align: first.align,
-            margins,
+            margins: Some(margins),
             heights,
             float: first.float,
             autofit: Some(first.autofit),

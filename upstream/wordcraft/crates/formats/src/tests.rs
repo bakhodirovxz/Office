@@ -1129,6 +1129,17 @@ fn tables_in_cells_stay_tables() {
     }
 }
 
+/// `.rtf` cells have no margins the row does not name (Word: nine rows measured).
+#[test]
+fn rtf_cells_have_only_the_margins_named() {
+    for (words, want) in [("", [0.0; 4]), ("\\trgaph108", [0.0, 5.4, 0.0, 5.4]), ("\\trpaddl200\\trpaddfl3", [0.0, 10.0, 0.0, 0.0])] {
+        let rtf = format!("{{\\rtf1\\trowd{words}\\cellx3000\\pard\\intbl a\\cell\\row\\pard b\\par}}");
+        let d = import("rtf", rtf.as_bytes()).unwrap().unwrap();
+        let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
+        assert_eq!(t.props.cell_margins, Some(want), "{words}");
+    }
+}
+
 /// A picture with parts cut off, in the text and beside it, keeps them hidden; `.html` gets what shows.
 #[test]
 fn a_cropped_picture_stays_cropped() {
