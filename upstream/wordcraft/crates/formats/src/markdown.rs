@@ -1709,8 +1709,8 @@ mod tests {
     #[test]
     fn ordered_list_keeps_start_number() {
         let txt = |md: &str| String::from_utf8_lossy(&crate::txt::export(&import(md))).into_owned();
-        assert_eq!(txt("5. a\n6. b"), "5.\ta\r\n6.\tb");
-        assert_eq!(txt("3. a\n- b\n4. c"), "3.\ta\r\n•\tb\r\n4.\tc");
+        assert_eq!(txt("5. a\n6. b"), "5.\ta\r\n6.\tb\r\n");
+        assert_eq!(txt("3. a\n- b\n4. c"), "3.\ta\r\n•\tb\r\n4.\tc\r\n");
         assert_eq!(export(&import("5. a\n6. b")).trim_end(), "5. a\n6. b");
     }
 

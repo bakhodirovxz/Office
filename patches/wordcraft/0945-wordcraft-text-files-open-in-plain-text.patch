@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: text files open in the Plain Text style, as in Word
+
+D1 (docs/phase3/defects.md): a .txt file took the defaults of a new document (12 pt, 8 pt after each paragraph, 1.15 lines), so a two-page text became five pages. `txt::import` now gives every paragraph the Plain Text style (Courier New 10.5 pt, single, no space after) and `import_on` sets the margins Word 16 writes on A4; other paper sizes keep theirs. The last line end closes the last line instead of starting an empty paragraph, and `txt::export` writes it, both as in Word. Test `a_text_file_opens_in_words_plain_text_style`; the export tests expect the last line end.
+---
+
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index 50de9a72..6d439828 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -73,9 +73,9 @@ fn txt_open_decodes_windows_1252_and_unmarked_utf16() {
+ fn txt_save_writes_list_labels() {
+     // #434: list paragraphs keep their bullet or number and a tab in plain text.
+     let doc = crate::io::open_bytes("l.md", b"- alpha\n- beta\n\n1. first\n2. second\n").unwrap();
+-    assert_eq!(crate::io::save_bytes("l.txt", &doc).unwrap(), "•\talpha\r\n•\tbeta\r\n1.\tfirst\r\n2.\tsecond".as_bytes());
++    assert_eq!(crate::io::save_bytes("l.txt", &doc).unwrap(), "•\talpha\r\n•\tbeta\r\n1.\tfirst\r\n2.\tsecond\r\n".as_bytes());
+     let plain = crate::io::open_bytes("p.md", b"alpha\n\nbeta\n").unwrap();
+-    assert_eq!(crate::io::save_bytes("p.txt", &plain).unwrap(), b"alpha\r\nbeta");
++    assert_eq!(crate::io::save_bytes("p.txt", &plain).unwrap(), b"alpha\r\nbeta\r\n");
+ }
+ 
+ #[test]
+@@ -5612,7 +5612,7 @@ fn unknown_text_extensions_open_as_text() {
+     assert!(lines(&crate::io::open_bytes("a.m3u8", &bom).unwrap()).starts_with("#EXTM3U\n"));
+     // A plain .m3u in Windows-1252 (é = E9, — = 97).
+     let cp1252 = b"#EXTM3U\r\n#EXTINF:100,Caf\xE9 \x97 Live\r\nC:\\Music\\caf\xE9.mp3\r\n";
+-    assert_eq!(lines(&crate::io::open_bytes("old.m3u", cp1252).unwrap()), "#EXTM3U\n#EXTINF:100,Café — Live\nC:\\Music\\café.mp3\n");
++    assert_eq!(lines(&crate::io::open_bytes("old.m3u", cp1252).unwrap()), "#EXTM3U\n#EXTINF:100,Café — Live\nC:\\Music\\café.mp3");
+     // Other text files, a file without an extension, a dot in a folder name only.
+     for name in ["server.log", "settings.ini", "subs.srt", "README", "/home/a.b/README", "C:\\v1.2\\notes"] {
+         assert_eq!(lines(&crate::io::open_bytes(name, b"one\ntwo").unwrap()), "one\ntwo", "{name}");
+diff --git a/crates/formats/src/markdown.rs b/crates/formats/src/markdown.rs
+index 93ef23ef..c670e445 100644
+--- a/crates/formats/src/markdown.rs
++++ b/crates/formats/src/markdown.rs
+@@ -1709,8 +1709,8 @@ mod tests {
+     #[test]
+     fn ordered_list_keeps_start_number() {
+         let txt = |md: &str| String::from_utf8_lossy(&crate::txt::export(&import(md))).into_owned();
+-        assert_eq!(txt("5. a\n6. b"), "5.\ta\r\n6.\tb");
+-        assert_eq!(txt("3. a\n- b\n4. c"), "3.\ta\r\n•\tb\r\n4.\tc");
++        assert_eq!(txt("5. a\n6. b"), "5.\ta\r\n6.\tb\r\n");
++        assert_eq!(txt("3. a\n- b\n4. c"), "3.\ta\r\n•\tb\r\n4.\tc\r\n");
+         assert_eq!(export(&import("5. a\n6. b")).trim_end(), "5. a\n6. b");
+     }
+ 
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index ad7393e0..b5b4fe9b 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -301,7 +301,7 @@ fn txt_export_writes_symbol_font_text_as_unicode() {
+     let mut d = Document::from_text("Done J\u{F0FC}");
+     d.format_range(&wordcraft_doc::Pos::body(0, 5), &wordcraft_doc::Pos::body(0, 9), &|c| c.font = Some("Wingdings".into())).unwrap();
+     let out = export("txt", &d).unwrap().unwrap();
+-    assert_eq!(String::from_utf8(out).unwrap(), "Done \u{263A}\u{2713}");
++    assert_eq!(String::from_utf8(out).unwrap(), "Done \u{263A}\u{2713}\r\n");
+ }
+ 
+ /// #569: a file with an extension we don't know opens as text when it is text (a playlist), and
+diff --git a/crates/formats/src/txt.rs b/crates/formats/src/txt.rs
+index ee745f44..518ce08a 100644
+--- a/crates/formats/src/txt.rs
++++ b/crates/formats/src/txt.rs
+@@ -4,7 +4,8 @@
+ //! Export writes UTF-8 with CRLF line ends; list paragraphs get their label and a tab, table
+ //! cells are separated by tabs.
+ 
+-use wordcraft_doc::Document;
++use wordcraft_doc::props::LineSpacing;
++use wordcraft_doc::{Block, CharProps, Document, ParaProps, Style, StyleKind};
+ 
+ pub use wordcraft_doc::encoding::cp1252;
+ 
+@@ -107,18 +108,46 @@ pub fn decode_as(b: &[u8], label: &str) -> Option<String> {
+     Some(enc.decode(b).0.into_owned())
+ }
+ 
+-/// A document with one paragraph per line.
++/// Word's style for an opened text file.
++const PLAIN_TEXT: &str = "PlainText";
++
++/// A document with one paragraph per line, in the style Word opens text files in: Courier New
++/// 10.5 pt, single line spacing and no space between paragraphs.
+ pub fn import(bytes: &[u8]) -> Document {
+     let text = decode(bytes);
+     let text = text.replace("\r\n", "\n").replace('\r', "\n");
+     let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\u{000C}')).collect();
+-    Document::from_text(&clean)
++    // The last line end closes the last line, as in Word; it does not start another paragraph.
++    let mut doc = Document::from_text(clean.strip_suffix('\n').unwrap_or(&clean));
++    doc.styles.styles.push(Style {
++        id: PLAIN_TEXT.into(),
++        name: "Plain Text".into(),
++        kind: StyleKind::Paragraph,
++        based_on: Some("Normal".into()),
++        para: ParaProps { space_after: Some(0.0), line_spacing: Some(LineSpacing::Multiple(1.0)), ..Default::default() },
++        chr: CharProps { font: Some(crate::model::MONO_FONT.into()), size: Some(10.5), ..Default::default() },
++        priority: Some(99),
++        builtin: true,
++        ..Default::default()
++    });
++    for b in &mut doc.body {
++        if let Block::Para(p) = std::sync::Arc::make_mut(b) {
++            p.props.style = Some(PLAIN_TEXT.into());
++        }
++    }
++    doc
+ }
+ 
+ /// [`import`] onto `page`: plain text gives no page size (#1381).
+ pub fn import_on(bytes: &[u8], page: &wordcraft_doc::SectionProps) -> Document {
+     let mut doc = import(bytes);
+     doc.last_section = page.clone();
++    // Word's margins for a text file on A4 (1134 and 1334 twips); other papers keep the region's.
++    let s = &mut doc.last_section;
++    if (s.page_w - 595.3).abs() < 1.0 && (s.page_h - 841.9).abs() < 1.0 {
++        (s.margin_top, s.margin_bottom) = (56.7, 56.7);
++        (s.margin_left, s.margin_right) = (66.7, 66.7);
++    }
+     doc
+ }
+ 
+@@ -159,10 +188,35 @@ fn blocks_text(blocks: &[FBlock], out: &mut Vec<String>, lists: &mut ListCounter
+     }
+ }
+ 
+-/// UTF-8 text, CRLF line ends.
++/// UTF-8 text, CRLF line ends, the last line included (as Word writes it).
+ pub fn export(doc: &Document) -> Vec<u8> {
+     let flow = from_doc(doc);
+     let mut lines = Vec::new();
+     blocks_text(&flow.blocks, &mut lines, &mut ListCounter::default(), 0);
++    lines.push(String::new());
+     lines.join("\r\n").into_bytes()
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Word opens a text file in Plain Text: tight single spacing, so 109 lines take two pages.
++    #[test]
++    fn a_text_file_opens_in_words_plain_text_style() {
++        let page = wordcraft_doc::SectionProps { page_w: 595.3, page_h: 841.9, ..Default::default() };
++        let doc = import_on(b"one\r\ntwo", &page);
++        assert_eq!(doc.body.len(), 2);
++        for b in &doc.body {
++            let Block::Para(p) = &**b else { panic!("not a paragraph") };
++            assert_eq!(p.props.style.as_deref(), Some("PlainText"));
++        }
++        let st = doc.styles.get("PlainText").unwrap();
++        assert_eq!((st.para.space_after, st.chr.size), (Some(0.0), Some(10.5)));
++        assert_eq!((doc.last_section.margin_top, doc.last_section.margin_left), (56.7, 66.7));
++        let letter = wordcraft_doc::SectionProps { page_w: 612.0, page_h: 792.0, margin_top: 72.0, ..Default::default() };
++        assert_eq!(import_on(b"one", &letter).last_section.margin_top, 72.0);
++        assert_eq!(export(&doc), b"one\r\ntwo\r\n");
++        assert_eq!(import(b"one\r\n\r\n").body.len(), 2, "one line end closes the last line");
++    }
++}

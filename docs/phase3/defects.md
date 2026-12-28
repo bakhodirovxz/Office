@@ -20,6 +20,9 @@ over every `convert formats --json` row and found D2-D6 (section 1b) in rows the
 - **WP10 (2026-10-21): the same cause on the other text targets.** `extra/directions/docs.txt2odt.json`, `docs.txt2rtf.json`,
   `docs.txt2pdf.json`, `docs.txt2png.json`, all with case `order.txt`: 2 pages in Word, 4, 3, 5 and 5 here. Same decision as D1 (Phase 8).
 
+- **Fixed 2026-12-28 (Phase 8, wordcraft/0945).** A text file opens in Word's Plain Text style and margins: 2 pages in docx, odt, rtf and pdf; the docx
+  differs from Word's page image by 3.0 %, the same as the docx Word itself makes. The baseline is empty now.
+
 ## 1b. Silent, found by WP10, open (not accepted)
 
 Found by the WP10 runs over all 80 rows of `convert formats --json` (`docs/phase3/fidelity.md` section 4). The evidence is under

@@ -4,7 +4,8 @@
 //! Export writes UTF-8 with CRLF line ends; list paragraphs get their label and a tab, table
 //! cells are separated by tabs.
 
-use wordcraft_doc::Document;
+use wordcraft_doc::props::LineSpacing;
+use wordcraft_doc::{Block, CharProps, Document, ParaProps, Style, StyleKind};
 
 pub use wordcraft_doc::encoding::cp1252;
 
@@ -107,18 +108,46 @@ pub fn decode_as(b: &[u8], label: &str) -> Option<String> {
     Some(enc.decode(b).0.into_owned())
 }
 
-/// A document with one paragraph per line.
+/// Word's style for an opened text file.
+const PLAIN_TEXT: &str = "PlainText";
+
+/// A document with one paragraph per line, in the style Word opens text files in: Courier New
+/// 10.5 pt, single line spacing and no space between paragraphs.
 pub fn import(bytes: &[u8]) -> Document {
     let text = decode(bytes);
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\u{000C}')).collect();
-    Document::from_text(&clean)
+    // The last line end closes the last line, as in Word; it does not start another paragraph.
+    let mut doc = Document::from_text(clean.strip_suffix('\n').unwrap_or(&clean));
+    doc.styles.styles.push(Style {
+        id: PLAIN_TEXT.into(),
+        name: "Plain Text".into(),
+        kind: StyleKind::Paragraph,
+        based_on: Some("Normal".into()),
+        para: ParaProps { space_after: Some(0.0), line_spacing: Some(LineSpacing::Multiple(1.0)), ..Default::default() },
+        chr: CharProps { font: Some(crate::model::MONO_FONT.into()), size: Some(10.5), ..Default::default() },
+        priority: Some(99),
+        builtin: true,
+        ..Default::default()
+    });
+    for b in &mut doc.body {
+        if let Block::Para(p) = std::sync::Arc::make_mut(b) {
+            p.props.style = Some(PLAIN_TEXT.into());
+        }
+    }
+    doc
 }
 
 /// [`import`] onto `page`: plain text gives no page size (#1381).
 pub fn import_on(bytes: &[u8], page: &wordcraft_doc::SectionProps) -> Document {
     let mut doc = import(bytes);
     doc.last_section = page.clone();
+    // Word's margins for a text file on A4 (1134 and 1334 twips); other papers keep the region's.
+    let s = &mut doc.last_section;
+    if (s.page_w - 595.3).abs() < 1.0 && (s.page_h - 841.9).abs() < 1.0 {
+        (s.margin_top, s.margin_bottom) = (56.7, 56.7);
+        (s.margin_left, s.margin_right) = (66.7, 66.7);
+    }
     doc
 }
 
@@ -159,10 +188,35 @@ fn blocks_text(blocks: &[FBlock], out: &mut Vec<String>, lists: &mut ListCounter
     }
 }
 
-/// UTF-8 text, CRLF line ends.
+/// UTF-8 text, CRLF line ends, the last line included (as Word writes it).
 pub fn export(doc: &Document) -> Vec<u8> {
     let flow = from_doc(doc);
     let mut lines = Vec::new();
     blocks_text(&flow.blocks, &mut lines, &mut ListCounter::default(), 0);
+    lines.push(String::new());
     lines.join("\r\n").into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Word opens a text file in Plain Text: tight single spacing, so 109 lines take two pages.
+    #[test]
+    fn a_text_file_opens_in_words_plain_text_style() {
+        let page = wordcraft_doc::SectionProps { page_w: 595.3, page_h: 841.9, ..Default::default() };
+        let doc = import_on(b"one\r\ntwo", &page);
+        assert_eq!(doc.body.len(), 2);
+        for b in &doc.body {
+            let Block::Para(p) = &**b else { panic!("not a paragraph") };
+            assert_eq!(p.props.style.as_deref(), Some("PlainText"));
+        }
+        let st = doc.styles.get("PlainText").unwrap();
+        assert_eq!((st.para.space_after, st.chr.size), (Some(0.0), Some(10.5)));
+        assert_eq!((doc.last_section.margin_top, doc.last_section.margin_left), (56.7, 66.7));
+        let letter = wordcraft_doc::SectionProps { page_w: 612.0, page_h: 792.0, margin_top: 72.0, ..Default::default() };
+        assert_eq!(import_on(b"one", &letter).last_section.margin_top, 72.0);
+        assert_eq!(export(&doc), b"one\r\ntwo\r\n");
+        assert_eq!(import(b"one\r\n\r\n").body.len(), 2, "one line end closes the last line");
+    }
 }
