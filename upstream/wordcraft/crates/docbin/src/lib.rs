@@ -89,6 +89,9 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
     stream(&mut comp, "WordDocument").is_some_and(|w| fib::peek_encryption(&w).is_some())
 }
 
+/// The compatibility mode Word opens every `.doc` in (that of Word 2003).
+const COMPAT_MODE_DOC: u32 = 11;
+
 /// Read a `.doc` (Word 97-2003 binary) file into a [`Document`]. A password-protected file
 /// gives [`DocbinError::PasswordRequired`]; see [`read_with_password`].
 pub fn read(bytes: &[u8]) -> Result<Document, DocbinError> {
@@ -149,6 +152,7 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
     };
 
     let mut doc = Document::new();
+    doc.settings.compat_mode = COMPAT_MODE_DOC;
     if let Some(core) = metadata::read(&mut comp) {
         doc.core = core;
     }
@@ -208,7 +212,7 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
             if doc.parts.len() >= MAX_PARTS || tb_stories.contains_key(&spid) {
                 continue;
             }
-            let blocks = table::assemble(walk(&ctx, a, b, &mut pics));
+            let blocks = table::assemble(without_guard(walk(&ctx, a, b, &mut pics)));
             tb_stories.insert(spid, doc.add_part(PartKind::TextBox, blocks));
         }
     }
@@ -233,7 +237,7 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
                 0 | 1 | 4 => PartKind::Header,
                 _ => PartKind::Footer,
             };
-            let blocks = table::assemble(walk(&ctx, a, b, &mut pics));
+            let blocks = table::assemble(without_guard(walk(&ctx, a, b, &mut pics)));
             if !blocks.is_empty() {
                 let id = doc.add_part(kind, blocks);
                 hf_ids.push((si, k, id));
@@ -299,6 +303,16 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
     doc.body = table::assemble(paras);
     doc.ensure_nonempty();
     Ok(doc)
+}
+
+/// A header, footer or text box story without its guard: the extra paragraph mark that ends every
+/// one of them and that Word never shows ([MS-DOC] §2.3.5).
+fn without_guard(mut paras: Vec<ParaOut>) -> Vec<ParaOut> {
+    let guard = |p: &ParaOut| p.para.text.is_empty() && !p.row.in_table && !p.row.cell_mark;
+    if paras.len() > 1 && paras.last().is_some_and(guard) {
+        paras.pop();
+    }
+    paras
 }
 
 /// A story's CP range `[a, b)`, relative to a subdocument starting at `base` with `len`
@@ -577,7 +591,9 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild) {
         }
         return;
     }
-    pb.push('\u{FFFC}', CharProps::default());
+    // The field looks as its result does.
+    let props = result.into_iter().next().map(|(_, p)| p).unwrap_or_default();
+    pb.push('\u{FFFC}', props);
     pb.objects.push(InlineObject::Field { instr, result: result_text, locked: false, dirty: false, code: false, form: String::new() });
 }
 

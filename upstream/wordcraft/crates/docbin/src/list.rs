@@ -61,6 +61,28 @@ fn num_format(nfc: u8) -> NumFormat {
 
 #[cfg(test)]
 #[test]
+fn a_mapped_bullet_leaves_its_symbol_font() {
+    // sprmCRgFtc0 (0x4A4F) names font 0; 0xB7 is mapped to U+2022, 0x41 stays the font's own glyph.
+    let level = |c: u16| {
+        let raw = RawLvl {
+            start: 1,
+            nfc: 0x17,
+            jc: 0,
+            flags: 0,
+            ixch_follow: 0,
+            rgbxch_nums: [0; 9],
+            papx: Vec::new(),
+            chpx: vec![0x4F, 0x4A, 0, 0],
+            xst: vec![0xF000 | c],
+        };
+        level_of(&raw, 0, &["Symbol".into()]).chr.font
+    };
+    assert_eq!(level(0xB7), None);
+    assert_eq!(level(0x41).as_deref(), Some("Symbol"));
+}
+
+#[cfg(test)]
+#[test]
 fn number_format_codes() {
     assert_eq!(num_format(0x04), NumFormat::LowerLetter);
     assert_eq!(num_format(0x16), NumFormat::DecimalZero);
@@ -276,6 +298,10 @@ fn level_of(l: &RawLvl, lvl_index: usize, fonts: &[String]) -> Level {
         if prl.sgc() == 2 {
             fmt::apply_char(&mut chr, &prl, &base, fonts);
         }
+    }
+    // `bullet_char` gave the glyph's Unicode character, which the symbol fonts do not have.
+    if l.nfc == 0x17 && chr.font.as_deref().is_some_and(|f| matches!(f, "Symbol" | "Wingdings")) && text.chars().all(|c| !c.is_ascii()) {
+        chr.font = None;
     }
     Level {
         start: l.start.max(1),

@@ -17,7 +17,10 @@ const C_KUL: u16 = 0x2A3E; // underline style (Kul)
 const C_ICO: u16 = 0x2A42; // palette colour
 const C_CR: u16 = 0x6870; // explicit COLORREF
 const C_HPS: u16 = 0x4A43; // half-points
-const C_HPS_POS: u16 = 0x4845; // super/subscript by half-points
+const C_HPS_POS: u16 = 0x4845; // raised or lowered, half-points
+const C_ISS: u16 = 0x2A48; // superscript or subscript
+const C_DXA_SPACE: u16 = 0x8840; // character spacing, twips
+const C_CHAR_SCALE: u16 = 0x4852; // horizontal scale, percent
 const C_FTC0: u16 = 0x4A4F; // font index
 const C_HIGHLIGHT: u16 = 0x2A0C;
 const C_ISTD: u16 = 0x4A30; // character style
@@ -42,6 +45,8 @@ const P_KEEP: u16 = 0x2405; // keep lines together
 const P_KEEP_FOLLOW: u16 = 0x2406; // keep with next
 const P_PAGE_BREAK_BEFORE: u16 = 0x2407;
 const P_OUTLVL: u16 = 0x2640;
+const P_WIDOW: u16 = 0x2431;
+const P_CONTEXTUAL: u16 = 0x246D; // no space between paragraphs of the same style
 
 /// Word's 16-colour `Ico` palette ([MS-DOC] §2.9.135), 0 = automatic.
 const ICO: [Rgb; 17] = [
@@ -165,11 +170,25 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
         }
         C_HPS_POS => {
             if let Some(pos) = s16_of(prl) {
-                p.vert_align = Some(match pos {
-                    pos if pos > 0 => VertAlign::Superscript,
-                    pos if pos < 0 => VertAlign::Subscript,
-                    _ => VertAlign::Baseline,
-                });
+                p.position = Some((f32::from(pos) / 2.0).clamp(-1584.0, 1584.0));
+            }
+        }
+        C_ISS => {
+            p.vert_align = match prl.operand.first() {
+                Some(0) => Some(VertAlign::Baseline),
+                Some(1) => Some(VertAlign::Superscript),
+                Some(2) => Some(VertAlign::Subscript),
+                _ => p.vert_align,
+            };
+        }
+        C_DXA_SPACE => {
+            if let Some(v) = s16_of(prl) {
+                p.spacing = Some((f32::from(v) / 20.0).clamp(-1584.0, 1584.0));
+            }
+        }
+        C_CHAR_SCALE => {
+            if let Some(v) = u16_of(prl).filter(|v| (1..=600).contains(v)) {
+                p.scale = Some(f32::from(v));
             }
         }
         C_FTC0 => {
@@ -319,6 +338,8 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
                 p.page_break_before = Some(true);
             }
         }
+        P_WIDOW => p.widow_control = prl.operand.first().map(|b| *b != 0),
+        P_CONTEXTUAL => p.contextual_spacing = prl.operand.first().map(|b| *b != 0),
         P_OUTLVL => {
             if let Some(&l) = prl.operand.first() {
                 p.outline_level = Some(l.min(8));

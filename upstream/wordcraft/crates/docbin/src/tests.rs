@@ -964,6 +964,8 @@ fn header_story_becomes_part() {
     let id = doc.last_section.headers.default.expect("odd header part");
     let part = doc.parts.get(&id).expect("part");
     assert!(part.blocks.iter().any(|b| b.as_para().is_some_and(|p| p.text.contains("Header text"))));
+    assert_eq!(doc.settings.compat_mode, 11, "laid out as Word lays out a .doc");
+    assert_eq!(part.blocks.len(), 1, "the guard mark that ends the story is not a paragraph");
 }
 
 /// A `sprmTDefTable` Prl for `edges` twip boundaries and TC80s of 20 bytes per column,
@@ -1094,9 +1096,11 @@ fn table_merges_borders_shading() {
     let doc = read(&struct_doc(&spec)).expect("opens");
     let tbl = doc.body.iter().find_map(|b| b.as_table()).expect("table");
     assert_eq!(tbl.rows.len(), 2);
-    // Row 1: three cell marks merged to two cells, the first spanning two columns.
-    assert_eq!(tbl.rows[0].cells.len(), 2);
-    assert_eq!(tbl.rows[0].cells[0].span(), 2);
+    // Row 1: three cell marks merged to two cells. The rows' edges make four columns (0, 1920,
+    // 2880, 3840, 5760): the merged cell covers three, and row 2's cells two each.
+    assert_eq!(tbl.grid, [96.0, 48.0, 48.0, 96.0]);
+    assert_eq!(tbl.rows[0].cells.iter().map(|c| c.span()).collect::<Vec<_>>(), [3, 1]);
+    assert_eq!(tbl.rows[1].cells.iter().map(|c| c.span()).collect::<Vec<_>>(), [2, 2]);
     let r0 = tbl.rows[0].cells[0].blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect::<String>();
     assert_eq!(r0, "ab");
     // Row 2: shading, vertical-merge restart, exact height 20pt.
@@ -1352,6 +1356,21 @@ fn fields_and_hyperlinks() {
     };
     assert_eq!(instr, "PAGE");
     assert_eq!(result, "3");
+}
+
+#[test]
+fn field_looks_as_its_result() {
+    // "n", the field code, then "3" in bold (the result starts at CP 7), then the rest.
+    let text = "n\u{13}PAGE\u{14}3\u{15}.\r";
+    let spec = StructSpec {
+        chpx_runs: vec![(0, Vec::new()), (7, grpprl(&[(0x0835, &[1])])), (8, Vec::new())],
+        ..structured_spec(text, text.chars().count() as u32)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    assert_eq!(p.text, "n\u{FFFC}.");
+    let bold: Vec<_> = p.runs.iter().map(|r| r.props.bold == Some(true)).collect();
+    assert_eq!(bold, [false, true, false]);
 }
 
 #[test]
@@ -2341,4 +2360,75 @@ fn default_font_comes_from_the_stylesheet_header() {
     assert_eq!(crate::stsh::default_font(&table, 2, 20), Some(4));
     assert_eq!(crate::stsh::default_font(&stsh_bytes(&[]), 0, 6), None);
     assert_eq!(crate::stsh::default_font(&table, 2, 900), None);
+}
+
+/// Word 97-2021 write merges and cell widths only in the `sprmTDefTable` of each row: a joined
+/// row has fewer, wider cells, and vertical merges and alignment are bits of the TC80.
+#[test]
+fn table_definition_gives_merges_widths_and_spans() {
+    let with_flags = |edges: &[i16], flags: &[u16]| {
+        let mut v = t_def_table(edges);
+        for (i, f) in flags.iter().enumerate() {
+            let at = 5 + edges.len() * 2 + i * 20;
+            v[at..at + 2].copy_from_slice(&f.to_le_bytes());
+        }
+        v
+    };
+    let row = |marks: &str, papx: Vec<u8>| {
+        let info = crate::table::decode(&[grpprl(&[(0x2416, &[0x01]), (0x2417, &[0x01])]), papx].concat());
+        let n = marks.chars().count();
+        let mut info = Some(info);
+        marks
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut row = if i + 1 == n { info.take().unwrap() } else { crate::table::decode(&grpprl(&[(0x2416, &[0x01])])) };
+                row.cell_mark = true;
+                crate::table::ParaOut { para: wordcraft_doc::Paragraph::with_text(&c.to_string(), Default::default()), end_cp: 0, row }
+            })
+            .collect::<Vec<_>>()
+    };
+    use wordcraft_doc::props::{VAlign, VMerge};
+    let paras = [
+        row(
+            "abc",
+            [with_flags(&[-108, 1000, 2000, 3000], &[0, 3 << 5, 1 << 7]), grpprl(&[(0x9602, &108i16.to_le_bytes()), (0xF661, &[3, 0x90, 0x01])])]
+                .concat(),
+        ),
+        row("def", with_flags(&[-108, 1001, 2000, 3000], &[0, 1 << 5, 0])), // 1 twip off: the same column
+        row("gh", with_flags(&[-108, 2000, 3000], &[0, 0])),
+        row("ijk", with_flags(&[-108, 1000, 2000, 3000], &[2, 1, 0])), // horzMerge
+        row("l", with_flags(&[1000, 2000], &[0])),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let blocks = crate::table::assemble(paras);
+    let t = blocks[0].as_table().expect("table");
+    assert_eq!(t.grid, [55.4, 50.0, 50.0]);
+    assert_eq!((t.props.cell_margins, t.props.indent, t.props.fixed), (Some([0.0, 5.4, 0.0, 5.4]), Some(20.0), true));
+    let spans: Vec<Vec<usize>> = t.rows.iter().map(|r| r.cells.iter().map(|c| c.span()).collect()).collect();
+    assert_eq!(spans, [vec![1, 1, 1], vec![1, 1, 1], vec![2, 1], vec![2, 1], vec![1]]);
+    assert_eq!((t.rows[0].cells[1].props.vmerge, t.rows[1].cells[1].props.vmerge), (VMerge::Restart, VMerge::Continue));
+    assert_eq!(t.rows[0].cells[2].props.valign, Some(VAlign::Center));
+    assert!((t.rows[2].cells[0].props.width.unwrap() - 105.4).abs() < 0.01);
+    assert!((t.rows[3].cells[0].props.width.unwrap() - 105.4).abs() < 0.01);
+    assert_eq!((t.rows[4].props.grid_before, t.rows[4].props.grid_after), (1, 1));
+}
+
+/// Properties the reader used to skip: list items keep no space between them, a raised run is not a
+/// superscript, and a superscript is one.
+#[test]
+fn contextual_spacing_position_and_superscript() {
+    let mut p = wordcraft_doc::ParaProps::default();
+    for prl in crate::sprm::iter(&grpprl(&[(0x246D, &[1]), (0x2431, &[0])])) {
+        crate::fmt::apply_para(&mut p, &prl);
+    }
+    assert_eq!((p.contextual_spacing, p.widow_control), (Some(true), Some(false)));
+    let mut c = wordcraft_doc::CharProps::default();
+    for prl in crate::sprm::iter(&grpprl(&[(0x4845, &6i16.to_le_bytes()), (0x2A48, &[1]), (0x8840, &(-20i16).to_le_bytes()), (0x4852, &[90, 0])])) {
+        crate::fmt::apply_char(&mut c, &prl, &Default::default(), &[]);
+    }
+    assert_eq!((c.position, c.spacing, c.scale), (Some(3.0), Some(-1.0), Some(90.0)));
+    assert_eq!(c.vert_align, Some(wordcraft_doc::props::VertAlign::Superscript));
 }
