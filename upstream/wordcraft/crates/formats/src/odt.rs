@@ -179,6 +179,19 @@ fn text_props(f: &Fmt) -> String {
     } else if let Some(fam) = &f.font {
         p.push_str(&format!(" fo:font-family=\"'{}'\"", x(&fam.replace('\'', ""))));
     }
+    // shortcut: raised and lowered text is left out; ODF has it in percent of the size, which a
+    // run that takes its size from the style doesn't know here.
+    match f.metrics.spacing {
+        Some(0.0) => p.push_str(" fo:letter-spacing=\"normal\""),
+        Some(v) => p.push_str(&format!(" fo:letter-spacing=\"{}\"", pt(v))),
+        None => {}
+    }
+    if let Some(v) = f.metrics.scale {
+        p.push_str(&format!(" style:text-scale=\"{}%\"", v.round()));
+    }
+    if let Some(k) = f.metrics.kern {
+        p.push_str(&format!(" style:letter-kerning=\"{}\"", k > 0.0 && f.size.is_none_or(|s| s >= k)));
+    }
     p
 }
 
@@ -214,6 +227,13 @@ fn spacing_props(s: &Spacing, base: &Spacing) -> String {
         // Only the automatic height undoes an exact one the style has.
         Some(LineSpacing::AtLeast(v)) => p.push_str(&format!(" fo:line-height=\"normal\" style:line-height-at-least=\"{}\"", pt(v))),
         None => {}
+    }
+    if let Some(on) = s.widow.filter(|_| s.widow != base.widow) {
+        let n = if on { 2 } else { 0 };
+        p.push_str(&format!(" fo:widows=\"{n}\" fo:orphans=\"{n}\""));
+    }
+    if let Some(on) = s.keep_lines.filter(|_| s.keep_lines != base.keep_lines) {
+        p.push_str(&format!(" fo:keep-together=\"{}\"", if on { "always" } else { "auto" }));
     }
     p
 }
@@ -802,10 +822,10 @@ impl Writer {
         }
     }
 
-    /// The style of a cell: its padding (the table's `margins`), borders, shading and alignment.
+    /// The style of a cell: its padding (else the table's `margins`), borders, shading and alignment.
     fn cell_style(&mut self, c: &Cell, margins: [f32; 4], borderless: bool) -> String {
         let mut props = String::new();
-        for (side, v) in ["top", "left", "bottom", "right"].into_iter().zip(margins) {
+        for (side, v) in ["top", "left", "bottom", "right"].into_iter().zip(c.margins.unwrap_or(margins)) {
             props.push_str(&format!(" fo:padding-{side}=\"{}\"", pt(v)));
         }
         match c.borders {
@@ -836,7 +856,14 @@ impl Writer {
         } else {
             vec![468.0 / cols as f32; cols]
         };
-        let mut place = match t.align {
+        // A table has no place of its own in ODF: a floating one keeps where it is across the page.
+        use wordcraft_doc::para::FloatAlign;
+        let across = t.float.and_then(|f| f.h_align).and_then(|a| match a {
+            FloatAlign::Center => Some(Align::Center),
+            FloatAlign::End => Some(Align::Right),
+            _ => None,
+        });
+        let mut place = match across.or(t.align) {
             Some(Align::Center) => " table:align=\"center\"".to_string(),
             Some(Align::Right) => " table:align=\"right\"".to_string(),
             _ => format!(" table:align=\"left\" fo:margin-left=\"{}\"", pt(t.indent.unwrap_or(0.0))),
@@ -1005,17 +1032,17 @@ impl Writer {
 
     /// The headers and footers of a master page: `parts` are the ids of the header's and footer's
     /// default, first-page and even-page text; what the pages differ in and has no text is blank.
-    fn master_parts(&mut self, doc: &Document, parts: &[[Option<u32>; 3]; 2], title: bool) -> [String; 2] {
+    fn master_parts(&mut self, doc: &Document, parts: &[[Option<u32>; 3]; 2]) -> [String; 2] {
         let even = doc.settings.even_odd_headers;
         let looks = self.looks.clone();
         std::array::from_fn(|k| {
             let tag = if k == 0 { "header" } else { "footer" };
-            let [default, first, left] = parts.get(k).copied().unwrap_or_default();
-            if default.is_none() && (first.is_none() || !title) && (left.is_none() || !even) {
+            let [default, _, left] = parts.get(k).copied().unwrap_or_default();
+            if default.is_none() && (left.is_none() || !even) {
                 return String::new();
             }
             let mut o = String::new();
-            for (suffix, id, on) in [("", default, true), ("-left", left, even), ("-first", first, title)] {
+            for (suffix, id, on) in [("", default, true), ("-left", left, even)] {
                 if on {
                     // Sections mostly share their headers.
                     if !self.stories.contains_key(&id) {
@@ -1157,9 +1184,13 @@ fn columns_xml(c: &Columns) -> String {
     format!("<style:columns fo:column-count=\"{}\" fo:column-gap=\"{}\">{sep}</style:columns>", c.count.clamp(1, 45), pt(c.space))
 }
 
-/// One master page per entry of `pages` (name, setup), each with its own page layout `pm1`, `pm2`…
-/// (§16.5, §16.9); the first is the default one, "Standard".
-fn styles_xml(pages: &[(String, SectionProps, [String; 2])], looks: &Looks, tab: f32, parts: &Writer) -> String {
+/// A page style to write: name, setup, header and footer, and those of the pages after the first
+/// when it has its own.
+type PageStyle = (String, SectionProps, [String; 2], Option<[String; 2]>);
+
+/// One master page per entry of `pages`, each with its own page layout `pm1`, `pm2`… (§16.5, §16.9);
+/// the first is the default one, "Standard".
+fn styles_xml(pages: &[PageStyle], looks: &Looks, tab: f32, parts: &Writer) -> String {
     let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}>{}<office:styles>", parts.font_faces());
     let normal = looks.of(Kind::Normal);
     // Every value, so that nothing is left to a reader's own defaults.
@@ -1188,7 +1219,7 @@ fn styles_xml(pages: &[(String, SectionProps, [String; 2])], looks: &Looks, tab:
     }
     s.push_str("</office:styles><office:automatic-styles>");
     s.push_str(&parts.automatic_styles());
-    for (i, (_, sec, text)) in pages.iter().enumerate() {
+    for (i, (_, sec, text, _)) in pages.iter().enumerate() {
         // A page of several columns carries them in its layout.
         let cols = if sec.columns.count > 1 { columns_xml(&sec.columns) } else { String::new() };
         // With a header the page's margin is the header's distance, and the header takes the rest.
@@ -1219,12 +1250,17 @@ fn styles_xml(pages: &[(String, SectionProps, [String; 2])], looks: &Looks, tab:
         ));
     }
     s.push_str("</office:automatic-styles><office:master-styles>");
-    for (i, (name, _, [header, footer])) in pages.iter().enumerate() {
+    for (i, (name, _, [header, footer], next)) in pages.iter().enumerate() {
+        let (name, layout) = (x(name), i + 1);
+        let follow = if next.is_some() { format!(" style:next-style-name=\"{name}Next\"") } else { String::new() };
         s.push_str(&format!(
-            "<style:master-page style:name=\"{}\" style:page-layout-name=\"pm{}\">{header}{footer}</style:master-page>",
-            x(name),
-            i + 1
+            "<style:master-page style:name=\"{name}\" style:page-layout-name=\"pm{layout}\"{follow}>{header}{footer}</style:master-page>"
         ));
+        if let Some([header, footer]) = next {
+            s.push_str(&format!(
+                "<style:master-page style:name=\"{name}Next\" style:page-layout-name=\"pm{layout}\">{header}{footer}</style:master-page>"
+            ));
+        }
     }
     s.push_str("</office:master-styles></office:document-styles>\n");
     s
@@ -1289,7 +1325,7 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
     let mut body = String::new();
     let sections = flow_sections(&flow.blocks, &doc.last_section);
     // One master page per section that starts a page; the first one is "Standard".
-    let mut pages: Vec<(String, SectionProps, [String; 2])> = Vec::new();
+    let mut pages: Vec<PageStyle> = Vec::new();
     // The columns of the page in force: a continuous section with others is a `text:section`.
     let mut page_cols = Columns::default();
     for (k, (sec, range)) in sections.iter().enumerate() {
@@ -1301,11 +1337,28 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
         let new_page = k == 0 || sec.start != SectionStart::Continuous;
         if new_page {
             let name = if k == 0 { "Standard".to_string() } else { format!("Page{}", pages.len() + 1) };
-            let text = hw.master_parts(doc, &parts, sec.title_page);
-            pages.push((name.clone(), sec.clone(), text));
+            let mut text = hw.master_parts(doc, &parts);
+            let mut next = None;
+            if sec.title_page {
+                // A first page of its own is a page style that the usual one follows: Word calls a
+                // file with `style:header-first` (ODF 1.3) corrupt.
+                let mut first = hw.master_parts(doc, &parts.map(|[_, first, _]| [first, None, None]));
+                for (k, tag) in ["header", "footer"].into_iter().enumerate() {
+                    // They share a layout, so both have the area or neither has.
+                    let empty = format!("<style:{tag}><text:p/></style:{tag}>");
+                    match (first[k].is_empty(), text[k].is_empty()) {
+                        (true, false) => first[k] = empty,
+                        (false, true) => text[k] = empty,
+                        _ => {}
+                    }
+                }
+                next = Some(std::mem::replace(&mut text, first));
+            }
+            pages.push((name.clone(), sec.clone(), text, next));
             page_cols = sec.columns.clone();
-            // The first section needs its paragraph to name the page only to restart numbering.
-            if k > 0 || sec.page_num_start.is_some() {
+            // The first section needs its paragraph to name the page only to restart numbering, and
+            // for Word when another page style follows.
+            if k > 0 || sec.page_num_start.is_some() || sec.title_page {
                 w.pending_start = Some((name, sec.page_num_start));
             }
         }
@@ -1396,6 +1449,7 @@ struct FmtDelta {
     size: Option<f32>,
     font: Option<String>,
     code: Option<bool>,
+    metrics: model::Metrics,
 }
 
 impl FmtDelta {
@@ -1404,6 +1458,7 @@ impl FmtDelta {
             ($($k:ident),*) => { $( if let Some(v) = self.$k.clone() { f.$k = v; } )* };
         }
         set!(bold, italic, underline, strike, sup, sub);
+        f.metrics = self.metrics.or(f.metrics);
         // A style names either a fixed-width font or another one.
         if self.code == Some(true) {
             f.code = true;
@@ -1544,6 +1599,8 @@ impl StyleInfo {
                 }
             }),
             contextual: get(a, "style:contextual-spacing").or_else(|| get(a, "loext:contextual-spacing")).map(|v| v == "true"),
+            widow: get(a, "fo:widows").or_else(|| get(a, "fo:orphans")).and_then(|v| v.trim().parse::<u32>().ok()).map(|n| n > 1),
+            keep_lines: get(a, "fo:keep-together").map(|v| v == "always"),
         };
         self.spacing = own.or(self.spacing);
     }
@@ -1732,6 +1789,15 @@ impl Styles {
                         }
                         if let Some(sz) = get(&a, "fo:font-size").and_then(length).filter(|v| *v >= 1.0 && *v <= 1638.0) {
                             d.size = Some(sz);
+                        }
+                        if let Some(v) = get(&a, "fo:letter-spacing") {
+                            d.metrics.spacing = if v == "normal" { Some(0.0) } else { length(v).map(|v| v.clamp(-1584.0, 1584.0)) };
+                        }
+                        if let Some(v) = get(&a, "style:text-scale").and_then(|v| v.trim().trim_end_matches('%').parse::<f32>().ok()) {
+                            d.metrics.scale = Some(v.clamp(1.0, 600.0));
+                        }
+                        if let Some(v) = get(&a, "style:letter-kerning") {
+                            d.metrics.kern = Some(if v == "true" { 1.0 } else { 0.0 });
                         }
                         if let Some(fam) = get(&a, "fo:font-family").or_else(|| get(&a, "style:font-name")) {
                             let fam = fam.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string();
@@ -1990,6 +2056,7 @@ impl Styles {
             if defaults {
                 l.align = l.align.or(Some(Align::Left));
                 l.fmt.size = l.fmt.size.or(Some(12.0));
+                l.fmt.metrics = l.fmt.metrics.or(model::Metrics::OFF);
                 l.spacing = l.spacing.or(UNSET);
             }
             l
@@ -2036,6 +2103,8 @@ const UNSET: Spacing = Spacing {
     right: Some(0.0),
     first: Some(0.0),
     contextual: Some(false),
+    widow: None,
+    keep_lines: Some(false),
 };
 
 #[derive(Default)]
@@ -2066,6 +2135,8 @@ impl TableB {
             align: self.align,
             margins: self.margins,
             heights: self.heights,
+            float: None,
+            autofit: None,
         }
     }
 }
@@ -2798,11 +2869,13 @@ impl<'a> Body<'a> {
                 let span = get(a, "table:number-columns-spanned").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, 63);
                 let rows = get(a, "table:number-rows-spanned").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, 1000);
                 let (cell, margins) = get(a, "table:style-name").and_then(|s| self.styles.cell(s)).unzip();
+                let mut own = None;
                 if let Some(t) = self.tables.last_mut() {
                     t.hcover = span as usize - 1;
                     t.margins = t.margins.or(margins);
+                    own = margins.filter(|m| Some(*m) != t.margins);
                 }
-                self.cells.push(Cell { colspan: span, rowspan: rows, ..cell.unwrap_or_default() });
+                self.cells.push(Cell { colspan: span, rowspan: rows, margins: own, ..cell.unwrap_or_default() });
                 self.containers.push(Vec::new());
                 self.lists_saved.push((std::mem::take(&mut self.lists), std::mem::take(&mut self.item_used)));
             }
@@ -3340,9 +3413,9 @@ struct Layout {
     areas: [Option<f32>; 2],
 }
 
-/// A master page being read: its name, layout and the numbers of its headers' and footers' texts
-/// (default, first page, even pages).
-type Master = (String, String, [[Option<u32>; 3]; 2]);
+/// A master page being read: its name, layout, the one the next page has, and the numbers of its
+/// headers' and footers' texts (default, first page, even pages).
+type Master = (String, String, Option<String>, [[Option<u32>; 3]; 2]);
 
 fn read_pages(xml: &[u8]) -> Pages {
     let mut layouts: HashMap<String, Layout> = HashMap::new();
@@ -3404,12 +3477,12 @@ fn read_pages(xml: &[u8]) -> Pages {
                 }
                 "master-page" if masters.len() < MAX_SECTIONS => {
                     if let (Some(n), Some(l)) = (get(&a, "style:name"), get(&a, "style:page-layout-name")) {
-                        masters.push((n.to_string(), l.to_string(), Default::default()));
+                        masters.push((n.to_string(), l.to_string(), get(&a, "style:next-style-name").map(String::from), Default::default()));
                     }
                 }
                 part @ ("header" | "header-first" | "header-left" | "footer" | "footer-first" | "footer-left") if q.starts_with("style:") => {
                     let on = get(&a, "style:display") != Some("false");
-                    if let Some((_, _, parts)) = masters.last_mut().filter(|_| on) {
+                    if let Some((_, _, _, parts)) = masters.last_mut().filter(|_| on) {
                         let slot = match part.rsplit('-').next() {
                             Some("first") => 1,
                             Some("left") => 2,
@@ -3431,8 +3504,9 @@ fn read_pages(xml: &[u8]) -> Pages {
             Ev::Text(_) => {}
         }
     });
-    pages.even = masters.iter().any(|(_, _, p)| p.iter().any(|s| s[2].is_some()));
-    for (name, layout, mut parts) in masters {
+    pages.even = masters.iter().any(|(.., p)| p.iter().any(|s| s[2].is_some()));
+    let by_name: HashMap<String, (String, [[Option<u32>; 3]; 2])> = masters.iter().map(|(n, l, _, p)| (n.clone(), (l.clone(), *p))).collect();
+    for (name, layout, next, mut parts) in masters {
         let Some(l) = layouts.get(&layout) else { continue };
         let mut sec = SectionProps::default();
         apply_layout(&l.attrs, &mut sec);
@@ -3441,9 +3515,19 @@ fn read_pages(xml: &[u8]) -> Pages {
             sec.columns = c.clone();
         }
         sec.title_page = parts.iter().any(|p| p[1].is_some());
+        // A page style that another one of the same layout follows is that one's first page (how
+        // Word and LibreOffice give a first page headers of its own).
+        let follows = next.filter(|n| *n != name).and_then(|n| by_name.get(&n)).filter(|(l, p)| *l == layout && *p != parts);
+        let own_first = !sec.title_page && follows.is_some();
+        if let Some((_, rest)) = follows.filter(|_| own_first) {
+            for (p, r) in parts.iter_mut().zip(rest) {
+                *p = [r[0], p[0], r[2]];
+            }
+            sec.title_page = true;
+        }
         for (k, p) in parts.iter_mut().enumerate() {
             // Pages with nothing of their own have what the others do.
-            if sec.title_page {
+            if sec.title_page && !own_first {
                 p[1] = p[1].or(p[0]);
             }
             if pages.even {
@@ -3587,6 +3671,34 @@ mod tests {
             assert_eq!((doc.comments.len(), c.author.as_str(), c.date.trim_end_matches('Z')), (1, "Ann", "2026-01-02T03:04:00"), "round {round}");
             assert_eq!(text(c.part), "Why?|Really", "round {round}");
             doc = read(&write(&doc));
+        }
+    }
+
+    /// Word calls a file with `style:header-first` corrupt; it and LibreOffice write a first page
+    /// of its own as a page style that another one follows.
+    #[test]
+    fn a_first_page_of_its_own_is_a_page_style_the_usual_one_follows() {
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt"/><style:header-style><style:header-footer-properties fo:min-height="24pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Rest" style:page-layout-name="L"><style:header><text:p>Usual</text:p></style:header></style:master-page><style:master-page style:name="Title" style:next-style-name="Rest" style:page-layout-name="L"/></office:master-styles></office:document-styles>"#
+        );
+        let content = format!(
+            r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P" style:family="paragraph" style:master-page-name="Title"/></office:automatic-styles><office:body><office:text><text:p text:style-name="P">One</text:p></office:text></office:body></office:document-content>"#
+        );
+        let mut doc = import(&package(&content, Some(&styles))).unwrap();
+        for round in 0..3 {
+            let sec = &doc.last_section;
+            let text = |id: Option<u32>| {
+                id.map(|id| doc.parts[&id].blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<String>()).unwrap_or_default()
+            };
+            assert!(sec.title_page, "round {round}");
+            assert_eq!((text(sec.headers.default).as_str(), text(sec.headers.first).as_str()), ("Usual", ""), "round {round}");
+            assert!((sec.header - 36.0).abs() < 0.1 && (sec.margin_top - 60.0).abs() < 0.1, "round {round}: {} {}", sec.header, sec.margin_top);
+            let file = export(&doc).unwrap();
+            let xml = |n: &str| String::from_utf8(read_entry(&mut archive(&file), n).unwrap()).unwrap();
+            let (content, styles) = (xml("content.xml"), xml("styles.xml"));
+            assert!(!styles.contains("header-first") && styles.contains("style:next-style-name=\"StandardNext\""), "round {round}: {styles}");
+            assert!(content.contains("style:master-page-name=\"Standard\""), "round {round}");
+            doc = import(&file).unwrap();
         }
     }
 

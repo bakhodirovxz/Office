@@ -42,6 +42,7 @@ pub struct Fmt {
     pub font: Option<String>,
     /// Background (highlight / shading).
     pub background: Option<Rgb>,
+    pub metrics: Metrics,
     /// Tracked insertion of this text (formats that keep revisions: RTF).
     pub ins: Option<RevMark>,
     /// Tracked deletion of this text. Only [`from_doc_tracked`] keeps deleted text in a flow.
@@ -49,6 +50,44 @@ pub struct Fmt {
     /// Tracked formatting change of this text: who made it and the formatting before it (only
     /// [`from_doc_tracked`] and formats that keep revisions set it).
     pub fmt_change: Option<Box<FmtChange<Fmt>>>,
+}
+
+/// The width and height of text, where it's set.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Metrics {
+    /// Space added between characters, points.
+    pub spacing: Option<f32>,
+    /// Character width, percent.
+    pub scale: Option<f32>,
+    /// Raised (+) or lowered (-), points.
+    pub position: Option<f32>,
+    /// The smallest size that is kerned, points; 0 = none.
+    pub kern: Option<f32>,
+}
+
+impl Metrics {
+    /// Text with none of it.
+    pub const OFF: Metrics = Metrics { spacing: Some(0.0), scale: Some(100.0), position: Some(0.0), kern: Some(0.0) };
+
+    /// What is set, else `base`'s.
+    pub fn or(self, base: Metrics) -> Metrics {
+        Metrics {
+            spacing: self.spacing.or(base.spacing),
+            scale: self.scale.or(base.scale),
+            position: self.position.or(base.position),
+            kern: self.kern.or(base.kern),
+        }
+    }
+
+    /// What is set and differs from `base`.
+    pub fn over(self, base: Metrics) -> Metrics {
+        Metrics {
+            spacing: self.spacing.filter(|_| self.spacing != base.spacing),
+            scale: self.scale.filter(|_| self.scale != base.scale),
+            position: self.position.filter(|_| self.position != base.position),
+            kern: self.kern.filter(|_| self.kern != base.kern),
+        }
+    }
 }
 
 /// A tracked formatting change in a flow: who made it, and the formatting before it.
@@ -191,6 +230,10 @@ pub struct Spacing {
     pub first: Option<f32>,
     /// No space between paragraphs of the same style.
     pub contextual: Option<bool>,
+    /// No single first or last line on a page of its own.
+    pub widow: Option<bool>,
+    /// All lines on one page.
+    pub keep_lines: Option<bool>,
 }
 
 impl Spacing {
@@ -204,6 +247,8 @@ impl Spacing {
             right: self.right.or(base.right),
             first: self.first.or(base.first),
             contextual: self.contextual.or(base.contextual),
+            widow: self.widow.or(base.widow),
+            keep_lines: self.keep_lines.or(base.keep_lines),
         }
     }
 
@@ -217,6 +262,8 @@ impl Spacing {
             right: self.right.filter(|_| self.right != base.right),
             first: self.first.filter(|_| self.first != base.first),
             contextual: self.contextual.filter(|_| self.contextual != base.contextual),
+            widow: self.widow.filter(|_| self.widow != base.widow),
+            keep_lines: self.keep_lines.filter(|_| self.keep_lines != base.keep_lines),
         }
     }
 }
@@ -376,11 +423,13 @@ pub struct Cell {
     /// The cell's own borders (RTF `\clbrdr…`), drawn whatever the table's style.
     pub borders: Option<wordcraft_doc::props::Borders>,
     pub valign: Option<VAlign>,
+    /// The cell's own margins (top, left, bottom, right), points; `None` = the table's.
+    pub margins: Option<[f32; 4]>,
 }
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None }
+        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None, margins: None }
     }
 }
 
@@ -412,6 +461,10 @@ pub struct FTable {
     pub margins: Option<[f32; 4]>,
     /// Each row's height, points (`true` = exactly, else at least).
     pub heights: Vec<Option<(f32, bool)>>,
+    /// Where a floating table sits.
+    pub float: Option<wordcraft_doc::props::TableFloat>,
+    /// Whether the columns grow with their content; `None` when the source doesn't say.
+    pub autofit: Option<bool>,
 }
 
 impl FTable {
@@ -533,6 +586,10 @@ pub fn char_props(f: &Fmt) -> CharProps {
         size: f.size.filter(|s| s.is_finite() && *s >= 1.0 && *s <= 1638.0),
         font: if f.code { Some(MONO_FONT.to_string()) } else { f.font.clone().filter(|s| !s.is_empty()) },
         shading: f.background,
+        spacing: f.metrics.spacing,
+        scale: f.metrics.scale,
+        position: f.metrics.position,
+        kern: f.metrics.kern,
         ..Default::default()
     }
 }
@@ -606,6 +663,8 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
     out.indent_right = sp.right;
     out.indent_first = sp.first;
     out.contextual_spacing = sp.contextual;
+    out.widow_control = sp.widow;
+    out.keep_lines = sp.keep_lines;
     if !p.tabs.is_empty() {
         out.tabs = Some(p.tabs.clone());
     }
@@ -918,6 +977,8 @@ impl<'a> Builder<'a> {
         tb.props.indent = t.indent;
         tb.props.align = t.align;
         tb.props.cell_margins = t.margins;
+        tb.props.float = t.float;
+        tb.props.fixed = t.autofit == Some(false);
         tb.rows.clear();
         for (ri, r) in t.rows.iter().enumerate().filter(|(_, r)| !r.is_empty()).take(wordcraft_doc::table::MAX_ROWS) {
             let mut row = wordcraft_doc::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };
@@ -950,6 +1011,7 @@ impl<'a> Builder<'a> {
                         shading: c.shading,
                         borders: c.borders,
                         valign: c.valign,
+                        margins: c.margins,
                         ..Default::default()
                     },
                     blocks,
@@ -1026,6 +1088,8 @@ fn apply_look(doc: &mut Document, kind: Kind, look: &Look) {
         indent_right: sp.right,
         indent_first: sp.first,
         contextual_spacing: sp.contextual,
+        widow_control: sp.widow,
+        keep_lines: sp.keep_lines,
         ..Default::default()
     };
     if kind == Kind::Normal {
@@ -1124,9 +1188,7 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
         size: e.size,
         font: if code || in_code { None } else { e.shown_font().map(str::to_string) },
         background: e.highlight.and_then(|h| h.rgb()).or(e.shading),
-        ins: None,
-        del: None,
-        fmt_change: None,
+        ..Default::default()
     }
 }
 
@@ -1201,6 +1263,7 @@ fn full_fmt(rc: &ResolvedChar) -> Fmt {
         size: Some(rc.size),
         font: (!code).then(|| rc.font.clone()),
         background: rc.highlight.or(rc.shading),
+        metrics: Metrics { spacing: Some(rc.spacing), scale: Some(rc.scale), position: Some(rc.position), kern: Some(rc.kern) },
         ..Default::default()
     }
 }
@@ -1227,6 +1290,7 @@ pub fn fmt_over(full: Fmt, look: &Fmt) -> Fmt {
         size: full.size.filter(|s| look.size != Some(*s)),
         font: if differs(&full.font, &look.font) { full.font } else { None },
         background: full.background.filter(|b| look.background != Some(*b)),
+        metrics: full.metrics.over(look.metrics),
         ..full
     }
 }
@@ -1241,6 +1305,8 @@ fn full_spacing(rp: &ResolvedPara) -> Spacing {
         right: Some(rp.indent_right),
         first: Some(rp.indent_first),
         contextual: Some(rp.contextual_spacing),
+        widow: Some(rp.widow_control),
+        keep_lines: Some(rp.keep_lines),
     }
 }
 
@@ -1565,6 +1631,7 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
     let style = t.props.style.as_deref().filter(|_| rich).and_then(|id| doc.styles.table_style(id));
     let band = style.as_ref().and_then(|s| s.parts.band_size).unwrap_or(1);
     let (nrows, ncols) = (t.rows.len(), t.cols().max(1));
+    let margins = t.props.cell_margins.or(style.as_ref().and_then(|s| s.parts.cell_margins)).unwrap_or([0.0, 5.4, 0.0, 5.4]);
     let mut rows = Vec::new();
     for (ri, r) in t.rows.iter().enumerate() {
         let header = r.props.header || (!rich && ri == 0 && t.props.look.header_row && t.rows.len() > 1);
@@ -1600,6 +1667,7 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
                 shading,
                 borders,
                 valign,
+                margins: Some(c.props.resolved_margins(margins)).filter(|m| rich && *m != margins),
             });
         }
         rows.push(cells);
@@ -1610,11 +1678,12 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
         t.props.style.is_none() && !visible(&t.props.borders) && t.rows.iter().flat_map(|r| &r.cells).all(|c| !visible(&c.props.borders));
     let mut out = FTable { rows, widths: t.grid.clone(), borderless, ..Default::default() };
     if rich {
-        let margins = t.props.cell_margins.or(style.as_ref().and_then(|s| s.parts.cell_margins)).unwrap_or([0.0, 5.4, 0.0, 5.4]);
         // Up to Word 2010 a table hangs out by its cell margin; from 2013 its edge is at the indent.
         let hang = if doc.settings.compat_mode < 15 { margins[1] } else { 0.0 };
         out.indent = Some(t.props.indent.unwrap_or(0.0) - hang);
         out.align = t.props.align;
+        out.float = t.props.float;
+        out.autofit = Some(!t.props.fixed);
         out.margins = Some(margins);
         out.heights = t
             .rows

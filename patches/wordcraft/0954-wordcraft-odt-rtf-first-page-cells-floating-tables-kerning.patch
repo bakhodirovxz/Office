@@ -1,0 +1,1154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] formats: .odt and .rtf keep a first page of its own, cell margins, floating tables, kerning and widow control
+
+An .odt whose first page has its own header opens in Word again: the first page is a master page the usual one follows.
+---
+
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index ca267e77..fd980945 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -42,6 +42,7 @@ pub struct Fmt {
+     pub font: Option<String>,
+     /// Background (highlight / shading).
+     pub background: Option<Rgb>,
++    pub metrics: Metrics,
+     /// Tracked insertion of this text (formats that keep revisions: RTF).
+     pub ins: Option<RevMark>,
+     /// Tracked deletion of this text. Only [`from_doc_tracked`] keeps deleted text in a flow.
+@@ -51,6 +52,44 @@ pub struct Fmt {
+     pub fmt_change: Option<Box<FmtChange<Fmt>>>,
+ }
+ 
++/// The width and height of text, where it's set.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct Metrics {
++    /// Space added between characters, points.
++    pub spacing: Option<f32>,
++    /// Character width, percent.
++    pub scale: Option<f32>,
++    /// Raised (+) or lowered (-), points.
++    pub position: Option<f32>,
++    /// The smallest size that is kerned, points; 0 = none.
++    pub kern: Option<f32>,
++}
++
++impl Metrics {
++    /// Text with none of it.
++    pub const OFF: Metrics = Metrics { spacing: Some(0.0), scale: Some(100.0), position: Some(0.0), kern: Some(0.0) };
++
++    /// What is set, else `base`'s.
++    pub fn or(self, base: Metrics) -> Metrics {
++        Metrics {
++            spacing: self.spacing.or(base.spacing),
++            scale: self.scale.or(base.scale),
++            position: self.position.or(base.position),
++            kern: self.kern.or(base.kern),
++        }
++    }
++
++    /// What is set and differs from `base`.
++    pub fn over(self, base: Metrics) -> Metrics {
++        Metrics {
++            spacing: self.spacing.filter(|_| self.spacing != base.spacing),
++            scale: self.scale.filter(|_| self.scale != base.scale),
++            position: self.position.filter(|_| self.position != base.position),
++            kern: self.kern.filter(|_| self.kern != base.kern),
++        }
++    }
++}
++
+ /// A tracked formatting change in a flow: who made it, and the formatting before it.
+ #[derive(Clone, Debug, Default, PartialEq)]
+ pub struct FmtChange<T> {
+@@ -191,6 +230,10 @@ pub struct Spacing {
+     pub first: Option<f32>,
+     /// No space between paragraphs of the same style.
+     pub contextual: Option<bool>,
++    /// No single first or last line on a page of its own.
++    pub widow: Option<bool>,
++    /// All lines on one page.
++    pub keep_lines: Option<bool>,
+ }
+ 
+ impl Spacing {
+@@ -204,6 +247,8 @@ impl Spacing {
+             right: self.right.or(base.right),
+             first: self.first.or(base.first),
+             contextual: self.contextual.or(base.contextual),
++            widow: self.widow.or(base.widow),
++            keep_lines: self.keep_lines.or(base.keep_lines),
+         }
+     }
+ 
+@@ -217,6 +262,8 @@ impl Spacing {
+             right: self.right.filter(|_| self.right != base.right),
+             first: self.first.filter(|_| self.first != base.first),
+             contextual: self.contextual.filter(|_| self.contextual != base.contextual),
++            widow: self.widow.filter(|_| self.widow != base.widow),
++            keep_lines: self.keep_lines.filter(|_| self.keep_lines != base.keep_lines),
+         }
+     }
+ }
+@@ -376,11 +423,13 @@ pub struct Cell {
+     /// The cell's own borders (RTF `\clbrdr…`), drawn whatever the table's style.
+     pub borders: Option<wordcraft_doc::props::Borders>,
+     pub valign: Option<VAlign>,
++    /// The cell's own margins (top, left, bottom, right), points; `None` = the table's.
++    pub margins: Option<[f32; 4]>,
+ }
+ 
+ impl Default for Cell {
+     fn default() -> Self {
+-        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None }
++        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None, margins: None }
+     }
+ }
+ 
+@@ -412,6 +461,10 @@ pub struct FTable {
+     pub margins: Option<[f32; 4]>,
+     /// Each row's height, points (`true` = exactly, else at least).
+     pub heights: Vec<Option<(f32, bool)>>,
++    /// Where a floating table sits.
++    pub float: Option<wordcraft_doc::props::TableFloat>,
++    /// Whether the columns grow with their content; `None` when the source doesn't say.
++    pub autofit: Option<bool>,
+ }
+ 
+ impl FTable {
+@@ -533,6 +586,10 @@ pub fn char_props(f: &Fmt) -> CharProps {
+         size: f.size.filter(|s| s.is_finite() && *s >= 1.0 && *s <= 1638.0),
+         font: if f.code { Some(MONO_FONT.to_string()) } else { f.font.clone().filter(|s| !s.is_empty()) },
+         shading: f.background,
++        spacing: f.metrics.spacing,
++        scale: f.metrics.scale,
++        position: f.metrics.position,
++        kern: f.metrics.kern,
+         ..Default::default()
+     }
+ }
+@@ -606,6 +663,8 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
+     out.indent_right = sp.right;
+     out.indent_first = sp.first;
+     out.contextual_spacing = sp.contextual;
++    out.widow_control = sp.widow;
++    out.keep_lines = sp.keep_lines;
+     if !p.tabs.is_empty() {
+         out.tabs = Some(p.tabs.clone());
+     }
+@@ -918,6 +977,8 @@ impl<'a> Builder<'a> {
+         tb.props.indent = t.indent;
+         tb.props.align = t.align;
+         tb.props.cell_margins = t.margins;
++        tb.props.float = t.float;
++        tb.props.fixed = t.autofit == Some(false);
+         tb.rows.clear();
+         for (ri, r) in t.rows.iter().enumerate().filter(|(_, r)| !r.is_empty()).take(wordcraft_doc::table::MAX_ROWS) {
+             let mut row = wordcraft_doc::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };
+@@ -950,6 +1011,7 @@ impl<'a> Builder<'a> {
+                         shading: c.shading,
+                         borders: c.borders,
+                         valign: c.valign,
++                        margins: c.margins,
+                         ..Default::default()
+                     },
+                     blocks,
+@@ -1026,6 +1088,8 @@ fn apply_look(doc: &mut Document, kind: Kind, look: &Look) {
+         indent_right: sp.right,
+         indent_first: sp.first,
+         contextual_spacing: sp.contextual,
++        widow_control: sp.widow,
++        keep_lines: sp.keep_lines,
+         ..Default::default()
+     };
+     if kind == Kind::Normal {
+@@ -1124,9 +1188,7 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
+         size: e.size,
+         font: if code || in_code { None } else { e.shown_font().map(str::to_string) },
+         background: e.highlight.and_then(|h| h.rgb()).or(e.shading),
+-        ins: None,
+-        del: None,
+-        fmt_change: None,
++        ..Default::default()
+     }
+ }
+ 
+@@ -1201,6 +1263,7 @@ fn full_fmt(rc: &ResolvedChar) -> Fmt {
+         size: Some(rc.size),
+         font: (!code).then(|| rc.font.clone()),
+         background: rc.highlight.or(rc.shading),
++        metrics: Metrics { spacing: Some(rc.spacing), scale: Some(rc.scale), position: Some(rc.position), kern: Some(rc.kern) },
+         ..Default::default()
+     }
+ }
+@@ -1227,6 +1290,7 @@ pub fn fmt_over(full: Fmt, look: &Fmt) -> Fmt {
+         size: full.size.filter(|s| look.size != Some(*s)),
+         font: if differs(&full.font, &look.font) { full.font } else { None },
+         background: full.background.filter(|b| look.background != Some(*b)),
++        metrics: full.metrics.over(look.metrics),
+         ..full
+     }
+ }
+@@ -1241,6 +1305,8 @@ fn full_spacing(rp: &ResolvedPara) -> Spacing {
+         right: Some(rp.indent_right),
+         first: Some(rp.indent_first),
+         contextual: Some(rp.contextual_spacing),
++        widow: Some(rp.widow_control),
++        keep_lines: Some(rp.keep_lines),
+     }
+ }
+ 
+@@ -1565,6 +1631,7 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
+     let style = t.props.style.as_deref().filter(|_| rich).and_then(|id| doc.styles.table_style(id));
+     let band = style.as_ref().and_then(|s| s.parts.band_size).unwrap_or(1);
+     let (nrows, ncols) = (t.rows.len(), t.cols().max(1));
++    let margins = t.props.cell_margins.or(style.as_ref().and_then(|s| s.parts.cell_margins)).unwrap_or([0.0, 5.4, 0.0, 5.4]);
+     let mut rows = Vec::new();
+     for (ri, r) in t.rows.iter().enumerate() {
+         let header = r.props.header || (!rich && ri == 0 && t.props.look.header_row && t.rows.len() > 1);
+@@ -1600,6 +1667,7 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
+                 shading,
+                 borders,
+                 valign,
++                margins: Some(c.props.resolved_margins(margins)).filter(|m| rich && *m != margins),
+             });
+         }
+         rows.push(cells);
+@@ -1610,11 +1678,12 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
+         t.props.style.is_none() && !visible(&t.props.borders) && t.rows.iter().flat_map(|r| &r.cells).all(|c| !visible(&c.props.borders));
+     let mut out = FTable { rows, widths: t.grid.clone(), borderless, ..Default::default() };
+     if rich {
+-        let margins = t.props.cell_margins.or(style.as_ref().and_then(|s| s.parts.cell_margins)).unwrap_or([0.0, 5.4, 0.0, 5.4]);
+         // Up to Word 2010 a table hangs out by its cell margin; from 2013 its edge is at the indent.
+         let hang = if doc.settings.compat_mode < 15 { margins[1] } else { 0.0 };
+         out.indent = Some(t.props.indent.unwrap_or(0.0) - hang);
+         out.align = t.props.align;
++        out.float = t.props.float;
++        out.autofit = Some(!t.props.fixed);
+         out.margins = Some(margins);
+         out.heights = t
+             .rows
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index c05a91f8..a6262855 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -179,6 +179,19 @@ fn text_props(f: &Fmt) -> String {
+     } else if let Some(fam) = &f.font {
+         p.push_str(&format!(" fo:font-family=\"'{}'\"", x(&fam.replace('\'', ""))));
+     }
++    // shortcut: raised and lowered text is left out; ODF has it in percent of the size, which a
++    // run that takes its size from the style doesn't know here.
++    match f.metrics.spacing {
++        Some(0.0) => p.push_str(" fo:letter-spacing=\"normal\""),
++        Some(v) => p.push_str(&format!(" fo:letter-spacing=\"{}\"", pt(v))),
++        None => {}
++    }
++    if let Some(v) = f.metrics.scale {
++        p.push_str(&format!(" style:text-scale=\"{}%\"", v.round()));
++    }
++    if let Some(k) = f.metrics.kern {
++        p.push_str(&format!(" style:letter-kerning=\"{}\"", k > 0.0 && f.size.is_none_or(|s| s >= k)));
++    }
+     p
+ }
+ 
+@@ -215,6 +228,13 @@ fn spacing_props(s: &Spacing, base: &Spacing) -> String {
+         Some(LineSpacing::AtLeast(v)) => p.push_str(&format!(" fo:line-height=\"normal\" style:line-height-at-least=\"{}\"", pt(v))),
+         None => {}
+     }
++    if let Some(on) = s.widow.filter(|_| s.widow != base.widow) {
++        let n = if on { 2 } else { 0 };
++        p.push_str(&format!(" fo:widows=\"{n}\" fo:orphans=\"{n}\""));
++    }
++    if let Some(on) = s.keep_lines.filter(|_| s.keep_lines != base.keep_lines) {
++        p.push_str(&format!(" fo:keep-together=\"{}\"", if on { "always" } else { "auto" }));
++    }
+     p
+ }
+ 
+@@ -802,10 +822,10 @@ impl Writer {
+         }
+     }
+ 
+-    /// The style of a cell: its padding (the table's `margins`), borders, shading and alignment.
++    /// The style of a cell: its padding (else the table's `margins`), borders, shading and alignment.
+     fn cell_style(&mut self, c: &Cell, margins: [f32; 4], borderless: bool) -> String {
+         let mut props = String::new();
+-        for (side, v) in ["top", "left", "bottom", "right"].into_iter().zip(margins) {
++        for (side, v) in ["top", "left", "bottom", "right"].into_iter().zip(c.margins.unwrap_or(margins)) {
+             props.push_str(&format!(" fo:padding-{side}=\"{}\"", pt(v)));
+         }
+         match c.borders {
+@@ -836,7 +856,14 @@ impl Writer {
+         } else {
+             vec![468.0 / cols as f32; cols]
+         };
+-        let mut place = match t.align {
++        // A table has no place of its own in ODF: a floating one keeps where it is across the page.
++        use wordcraft_doc::para::FloatAlign;
++        let across = t.float.and_then(|f| f.h_align).and_then(|a| match a {
++            FloatAlign::Center => Some(Align::Center),
++            FloatAlign::End => Some(Align::Right),
++            _ => None,
++        });
++        let mut place = match across.or(t.align) {
+             Some(Align::Center) => " table:align=\"center\"".to_string(),
+             Some(Align::Right) => " table:align=\"right\"".to_string(),
+             _ => format!(" table:align=\"left\" fo:margin-left=\"{}\"", pt(t.indent.unwrap_or(0.0))),
+@@ -1005,17 +1032,17 @@ impl Writer {
+ 
+     /// The headers and footers of a master page: `parts` are the ids of the header's and footer's
+     /// default, first-page and even-page text; what the pages differ in and has no text is blank.
+-    fn master_parts(&mut self, doc: &Document, parts: &[[Option<u32>; 3]; 2], title: bool) -> [String; 2] {
++    fn master_parts(&mut self, doc: &Document, parts: &[[Option<u32>; 3]; 2]) -> [String; 2] {
+         let even = doc.settings.even_odd_headers;
+         let looks = self.looks.clone();
+         std::array::from_fn(|k| {
+             let tag = if k == 0 { "header" } else { "footer" };
+-            let [default, first, left] = parts.get(k).copied().unwrap_or_default();
+-            if default.is_none() && (first.is_none() || !title) && (left.is_none() || !even) {
++            let [default, _, left] = parts.get(k).copied().unwrap_or_default();
++            if default.is_none() && (left.is_none() || !even) {
+                 return String::new();
+             }
+             let mut o = String::new();
+-            for (suffix, id, on) in [("", default, true), ("-left", left, even), ("-first", first, title)] {
++            for (suffix, id, on) in [("", default, true), ("-left", left, even)] {
+                 if on {
+                     // Sections mostly share their headers.
+                     if !self.stories.contains_key(&id) {
+@@ -1157,9 +1184,13 @@ fn columns_xml(c: &Columns) -> String {
+     format!("<style:columns fo:column-count=\"{}\" fo:column-gap=\"{}\">{sep}</style:columns>", c.count.clamp(1, 45), pt(c.space))
+ }
+ 
+-/// One master page per entry of `pages` (name, setup), each with its own page layout `pm1`, `pm2`…
+-/// (§16.5, §16.9); the first is the default one, "Standard".
+-fn styles_xml(pages: &[(String, SectionProps, [String; 2])], looks: &Looks, tab: f32, parts: &Writer) -> String {
++/// A page style to write: name, setup, header and footer, and those of the pages after the first
++/// when it has its own.
++type PageStyle = (String, SectionProps, [String; 2], Option<[String; 2]>);
++
++/// One master page per entry of `pages`, each with its own page layout `pm1`, `pm2`… (§16.5, §16.9);
++/// the first is the default one, "Standard".
++fn styles_xml(pages: &[PageStyle], looks: &Looks, tab: f32, parts: &Writer) -> String {
+     let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}>{}<office:styles>", parts.font_faces());
+     let normal = looks.of(Kind::Normal);
+     // Every value, so that nothing is left to a reader's own defaults.
+@@ -1188,7 +1219,7 @@ fn styles_xml(pages: &[(String, SectionProps, [String; 2])], looks: &Looks, tab:
+     }
+     s.push_str("</office:styles><office:automatic-styles>");
+     s.push_str(&parts.automatic_styles());
+-    for (i, (_, sec, text)) in pages.iter().enumerate() {
++    for (i, (_, sec, text, _)) in pages.iter().enumerate() {
+         // A page of several columns carries them in its layout.
+         let cols = if sec.columns.count > 1 { columns_xml(&sec.columns) } else { String::new() };
+         // With a header the page's margin is the header's distance, and the header takes the rest.
+@@ -1219,12 +1250,17 @@ fn styles_xml(pages: &[(String, SectionProps, [String; 2])], looks: &Looks, tab:
+         ));
+     }
+     s.push_str("</office:automatic-styles><office:master-styles>");
+-    for (i, (name, _, [header, footer])) in pages.iter().enumerate() {
++    for (i, (name, _, [header, footer], next)) in pages.iter().enumerate() {
++        let (name, layout) = (x(name), i + 1);
++        let follow = if next.is_some() { format!(" style:next-style-name=\"{name}Next\"") } else { String::new() };
+         s.push_str(&format!(
+-            "<style:master-page style:name=\"{}\" style:page-layout-name=\"pm{}\">{header}{footer}</style:master-page>",
+-            x(name),
+-            i + 1
++            "<style:master-page style:name=\"{name}\" style:page-layout-name=\"pm{layout}\"{follow}>{header}{footer}</style:master-page>"
+         ));
++        if let Some([header, footer]) = next {
++            s.push_str(&format!(
++                "<style:master-page style:name=\"{name}Next\" style:page-layout-name=\"pm{layout}\">{header}{footer}</style:master-page>"
++            ));
++        }
+     }
+     s.push_str("</office:master-styles></office:document-styles>\n");
+     s
+@@ -1289,7 +1325,7 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
+     let mut body = String::new();
+     let sections = flow_sections(&flow.blocks, &doc.last_section);
+     // One master page per section that starts a page; the first one is "Standard".
+-    let mut pages: Vec<(String, SectionProps, [String; 2])> = Vec::new();
++    let mut pages: Vec<PageStyle> = Vec::new();
+     // The columns of the page in force: a continuous section with others is a `text:section`.
+     let mut page_cols = Columns::default();
+     for (k, (sec, range)) in sections.iter().enumerate() {
+@@ -1301,11 +1337,28 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
+         let new_page = k == 0 || sec.start != SectionStart::Continuous;
+         if new_page {
+             let name = if k == 0 { "Standard".to_string() } else { format!("Page{}", pages.len() + 1) };
+-            let text = hw.master_parts(doc, &parts, sec.title_page);
+-            pages.push((name.clone(), sec.clone(), text));
++            let mut text = hw.master_parts(doc, &parts);
++            let mut next = None;
++            if sec.title_page {
++                // A first page of its own is a page style that the usual one follows: Word calls a
++                // file with `style:header-first` (ODF 1.3) corrupt.
++                let mut first = hw.master_parts(doc, &parts.map(|[_, first, _]| [first, None, None]));
++                for (k, tag) in ["header", "footer"].into_iter().enumerate() {
++                    // They share a layout, so both have the area or neither has.
++                    let empty = format!("<style:{tag}><text:p/></style:{tag}>");
++                    match (first[k].is_empty(), text[k].is_empty()) {
++                        (true, false) => first[k] = empty,
++                        (false, true) => text[k] = empty,
++                        _ => {}
++                    }
++                }
++                next = Some(std::mem::replace(&mut text, first));
++            }
++            pages.push((name.clone(), sec.clone(), text, next));
+             page_cols = sec.columns.clone();
+-            // The first section needs its paragraph to name the page only to restart numbering.
+-            if k > 0 || sec.page_num_start.is_some() {
++            // The first section needs its paragraph to name the page only to restart numbering, and
++            // for Word when another page style follows.
++            if k > 0 || sec.page_num_start.is_some() || sec.title_page {
+                 w.pending_start = Some((name, sec.page_num_start));
+             }
+         }
+@@ -1396,6 +1449,7 @@ struct FmtDelta {
+     size: Option<f32>,
+     font: Option<String>,
+     code: Option<bool>,
++    metrics: model::Metrics,
+ }
+ 
+ impl FmtDelta {
+@@ -1404,6 +1458,7 @@ impl FmtDelta {
+             ($($k:ident),*) => { $( if let Some(v) = self.$k.clone() { f.$k = v; } )* };
+         }
+         set!(bold, italic, underline, strike, sup, sub);
++        f.metrics = self.metrics.or(f.metrics);
+         // A style names either a fixed-width font or another one.
+         if self.code == Some(true) {
+             f.code = true;
+@@ -1544,6 +1599,8 @@ impl StyleInfo {
+                 }
+             }),
+             contextual: get(a, "style:contextual-spacing").or_else(|| get(a, "loext:contextual-spacing")).map(|v| v == "true"),
++            widow: get(a, "fo:widows").or_else(|| get(a, "fo:orphans")).and_then(|v| v.trim().parse::<u32>().ok()).map(|n| n > 1),
++            keep_lines: get(a, "fo:keep-together").map(|v| v == "always"),
+         };
+         self.spacing = own.or(self.spacing);
+     }
+@@ -1733,6 +1790,15 @@ impl Styles {
+                         if let Some(sz) = get(&a, "fo:font-size").and_then(length).filter(|v| *v >= 1.0 && *v <= 1638.0) {
+                             d.size = Some(sz);
+                         }
++                        if let Some(v) = get(&a, "fo:letter-spacing") {
++                            d.metrics.spacing = if v == "normal" { Some(0.0) } else { length(v).map(|v| v.clamp(-1584.0, 1584.0)) };
++                        }
++                        if let Some(v) = get(&a, "style:text-scale").and_then(|v| v.trim().trim_end_matches('%').parse::<f32>().ok()) {
++                            d.metrics.scale = Some(v.clamp(1.0, 600.0));
++                        }
++                        if let Some(v) = get(&a, "style:letter-kerning") {
++                            d.metrics.kern = Some(if v == "true" { 1.0 } else { 0.0 });
++                        }
+                         if let Some(fam) = get(&a, "fo:font-family").or_else(|| get(&a, "style:font-name")) {
+                             let fam = fam.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string();
+                             if model::is_mono(&fam) || get(&a, "style:font-pitch") == Some("fixed") {
+@@ -1990,6 +2056,7 @@ impl Styles {
+             if defaults {
+                 l.align = l.align.or(Some(Align::Left));
+                 l.fmt.size = l.fmt.size.or(Some(12.0));
++                l.fmt.metrics = l.fmt.metrics.or(model::Metrics::OFF);
+                 l.spacing = l.spacing.or(UNSET);
+             }
+             l
+@@ -2036,6 +2103,8 @@ const UNSET: Spacing = Spacing {
+     right: Some(0.0),
+     first: Some(0.0),
+     contextual: Some(false),
++    widow: None,
++    keep_lines: Some(false),
+ };
+ 
+ #[derive(Default)]
+@@ -2066,6 +2135,8 @@ impl TableB {
+             align: self.align,
+             margins: self.margins,
+             heights: self.heights,
++            float: None,
++            autofit: None,
+         }
+     }
+ }
+@@ -2798,11 +2869,13 @@ impl<'a> Body<'a> {
+                 let span = get(a, "table:number-columns-spanned").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, 63);
+                 let rows = get(a, "table:number-rows-spanned").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1).clamp(1, 1000);
+                 let (cell, margins) = get(a, "table:style-name").and_then(|s| self.styles.cell(s)).unzip();
++                let mut own = None;
+                 if let Some(t) = self.tables.last_mut() {
+                     t.hcover = span as usize - 1;
+                     t.margins = t.margins.or(margins);
++                    own = margins.filter(|m| Some(*m) != t.margins);
+                 }
+-                self.cells.push(Cell { colspan: span, rowspan: rows, ..cell.unwrap_or_default() });
++                self.cells.push(Cell { colspan: span, rowspan: rows, margins: own, ..cell.unwrap_or_default() });
+                 self.containers.push(Vec::new());
+                 self.lists_saved.push((std::mem::take(&mut self.lists), std::mem::take(&mut self.item_used)));
+             }
+@@ -3340,9 +3413,9 @@ struct Layout {
+     areas: [Option<f32>; 2],
+ }
+ 
+-/// A master page being read: its name, layout and the numbers of its headers' and footers' texts
+-/// (default, first page, even pages).
+-type Master = (String, String, [[Option<u32>; 3]; 2]);
++/// A master page being read: its name, layout, the one the next page has, and the numbers of its
++/// headers' and footers' texts (default, first page, even pages).
++type Master = (String, String, Option<String>, [[Option<u32>; 3]; 2]);
+ 
+ fn read_pages(xml: &[u8]) -> Pages {
+     let mut layouts: HashMap<String, Layout> = HashMap::new();
+@@ -3404,12 +3477,12 @@ fn read_pages(xml: &[u8]) -> Pages {
+                 }
+                 "master-page" if masters.len() < MAX_SECTIONS => {
+                     if let (Some(n), Some(l)) = (get(&a, "style:name"), get(&a, "style:page-layout-name")) {
+-                        masters.push((n.to_string(), l.to_string(), Default::default()));
++                        masters.push((n.to_string(), l.to_string(), get(&a, "style:next-style-name").map(String::from), Default::default()));
+                     }
+                 }
+                 part @ ("header" | "header-first" | "header-left" | "footer" | "footer-first" | "footer-left") if q.starts_with("style:") => {
+                     let on = get(&a, "style:display") != Some("false");
+-                    if let Some((_, _, parts)) = masters.last_mut().filter(|_| on) {
++                    if let Some((_, _, _, parts)) = masters.last_mut().filter(|_| on) {
+                         let slot = match part.rsplit('-').next() {
+                             Some("first") => 1,
+                             Some("left") => 2,
+@@ -3431,8 +3504,9 @@ fn read_pages(xml: &[u8]) -> Pages {
+             Ev::Text(_) => {}
+         }
+     });
+-    pages.even = masters.iter().any(|(_, _, p)| p.iter().any(|s| s[2].is_some()));
+-    for (name, layout, mut parts) in masters {
++    pages.even = masters.iter().any(|(.., p)| p.iter().any(|s| s[2].is_some()));
++    let by_name: HashMap<String, (String, [[Option<u32>; 3]; 2])> = masters.iter().map(|(n, l, _, p)| (n.clone(), (l.clone(), *p))).collect();
++    for (name, layout, next, mut parts) in masters {
+         let Some(l) = layouts.get(&layout) else { continue };
+         let mut sec = SectionProps::default();
+         apply_layout(&l.attrs, &mut sec);
+@@ -3441,9 +3515,19 @@ fn read_pages(xml: &[u8]) -> Pages {
+             sec.columns = c.clone();
+         }
+         sec.title_page = parts.iter().any(|p| p[1].is_some());
++        // A page style that another one of the same layout follows is that one's first page (how
++        // Word and LibreOffice give a first page headers of its own).
++        let follows = next.filter(|n| *n != name).and_then(|n| by_name.get(&n)).filter(|(l, p)| *l == layout && *p != parts);
++        let own_first = !sec.title_page && follows.is_some();
++        if let Some((_, rest)) = follows.filter(|_| own_first) {
++            for (p, r) in parts.iter_mut().zip(rest) {
++                *p = [r[0], p[0], r[2]];
++            }
++            sec.title_page = true;
++        }
+         for (k, p) in parts.iter_mut().enumerate() {
+             // Pages with nothing of their own have what the others do.
+-            if sec.title_page {
++            if sec.title_page && !own_first {
+                 p[1] = p[1].or(p[0]);
+             }
+             if pages.even {
+@@ -3590,6 +3674,34 @@ mod tests {
+         }
+     }
+ 
++    /// Word calls a file with `style:header-first` corrupt; it and LibreOffice write a first page
++    /// of its own as a page style that another one follows.
++    #[test]
++    fn a_first_page_of_its_own_is_a_page_style_the_usual_one_follows() {
++        let styles = format!(
++            r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="L"><style:page-layout-properties fo:margin-top="36pt"/><style:header-style><style:header-footer-properties fo:min-height="24pt"/></style:header-style></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Rest" style:page-layout-name="L"><style:header><text:p>Usual</text:p></style:header></style:master-page><style:master-page style:name="Title" style:next-style-name="Rest" style:page-layout-name="L"/></office:master-styles></office:document-styles>"#
++        );
++        let content = format!(
++            r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P" style:family="paragraph" style:master-page-name="Title"/></office:automatic-styles><office:body><office:text><text:p text:style-name="P">One</text:p></office:text></office:body></office:document-content>"#
++        );
++        let mut doc = import(&package(&content, Some(&styles))).unwrap();
++        for round in 0..3 {
++            let sec = &doc.last_section;
++            let text = |id: Option<u32>| {
++                id.map(|id| doc.parts[&id].blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<String>()).unwrap_or_default()
++            };
++            assert!(sec.title_page, "round {round}");
++            assert_eq!((text(sec.headers.default).as_str(), text(sec.headers.first).as_str()), ("Usual", ""), "round {round}");
++            assert!((sec.header - 36.0).abs() < 0.1 && (sec.margin_top - 60.0).abs() < 0.1, "round {round}: {} {}", sec.header, sec.margin_top);
++            let file = export(&doc).unwrap();
++            let xml = |n: &str| String::from_utf8(read_entry(&mut archive(&file), n).unwrap()).unwrap();
++            let (content, styles) = (xml("content.xml"), xml("styles.xml"));
++            assert!(!styles.contains("header-first") && styles.contains("style:next-style-name=\"StandardNext\""), "round {round}: {styles}");
++            assert!(content.contains("style:master-page-name=\"Standard\""), "round {round}");
++            doc = import(&file).unwrap();
++        }
++    }
++
+     #[test]
+     fn headers_notes_and_comments_go_both_ways() {
+         stories(|d| export(d).unwrap(), |b| import(b).unwrap());
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index ccac096c..543c2414 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -22,9 +22,12 @@ use std::collections::HashMap;
+ 
+ use wordcraft_doc::{Align, Document, Rgb};
+ 
+-use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, VAlign};
++use wordcraft_doc::para::{Anchor, FloatAlign};
++use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, TableFloat, VAlign};
+ 
+-use crate::model::{self, Auto, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Para, RevMark, Spacing, make_img};
++use crate::model::{
++    self, Auto, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Metrics, Para, RevMark, Spacing, make_img,
++};
+ 
+ /// Deepest group nesting we track; deeper groups share the innermost state.
+ const MAX_GROUPS: usize = 512;
+@@ -180,6 +183,12 @@ fn spacing_words(s: &Spacing) -> String {
+     if s.contextual == Some(true) {
+         o.push_str("\\contextualspace");
+     }
++    if s.widow == Some(true) {
++        o.push_str("\\widctlpar");
++    }
++    if s.keep_lines == Some(true) {
++        o.push_str("\\keep");
++    }
+     for (v, words) in [(s.before, ["sb", ""]), (s.after, ["sa", ""]), (s.first, ["fi", ""]), (s.left, ["li", "lin"]), (s.right, ["ri", "rin"])] {
+         let v = v.map_or(0, tw);
+         for w in words.into_iter().filter(|w| v != 0 && !w.is_empty()) {
+@@ -273,6 +282,40 @@ fn align_word(a: Option<Align>) -> &'static str {
+     }
+ }
+ 
++/// The character spacing, width, position and kerning words for what `m` sets.
++fn metric_words(m: Metrics) -> String {
++    let mut o = String::new();
++    let mut put = |word: &str, v: Option<f32>, unit: f32| {
++        if let Some(v) = v {
++            o.push_str(&format!("\\{word}{}", (v * unit).round() as i32));
++        }
++    };
++    put("expndtw", m.spacing, 20.0);
++    put("charscalex", m.scale, 1.0);
++    match m.position {
++        Some(v) if v < 0.0 => put("dn", Some(-v), 2.0),
++        v => put("up", v, 2.0),
++    }
++    put("kerning", m.kern, 2.0);
++    o
++}
++
++/// Take a character spacing, width, position or kerning word into `m`; false = another word.
++fn read_metric(m: &mut Metrics, w: &str, param: Option<i32>) -> bool {
++    let v = |default: i32, unit: f32| Some((param.unwrap_or(default) as f32 / unit).clamp(-1584.0, 1584.0));
++    match w {
++        "expndtw" => m.spacing = v(0, 20.0),
++        // The older word, in quarter points, which Word writes before the exact one.
++        "expnd" => m.spacing = v(0, 4.0),
++        "charscalex" => m.scale = v(100, 1.0).map(|s| s.clamp(1.0, 600.0)),
++        "up" => m.position = v(6, 2.0),
++        "dn" => m.position = v(6, 2.0).map(|p| -p),
++        "kerning" => m.kern = v(0, 2.0).map(|k| k.max(0.0)),
++        _ => return false,
++    }
++    true
++}
++
+ impl Writer {
+     fn look(&self, kind: Kind) -> Look {
+         if self.looks.0.is_empty() { plain_look(kind) } else { self.looks.of(kind) }
+@@ -282,7 +325,10 @@ impl Writer {
+     /// the default font, isn't named.
+     fn look_words(&mut self, look: &Look) -> String {
+         let font = look.fmt.font.clone().filter(|f| self.t.font(f) != 0);
+-        spacing_words(&look.spacing) + &self.char_ctl(&Fmt { font, link: None, ..look.fmt.clone() })
++        // `\plain` has none of the metrics; a style based on Normal may switch Normal's off.
++        let m = look.fmt.metrics;
++        let metrics = m.over(Metrics::OFF).or(m.over(self.look(Kind::Normal).fmt.metrics));
++        spacing_words(&look.spacing) + &self.char_ctl(&Fmt { font, link: None, metrics, ..look.fmt.clone() })
+     }
+ 
+     /// The `\stylesheet`.
+@@ -447,7 +493,7 @@ impl Writer {
+             let i = old.background.map_or(0, |c| self.t.color(c));
+             ctl.push_str(&format!("\\chcbpat{i}"));
+         }
+-        ctl
++        ctl + &metric_words(old.metrics.or(Metrics::OFF).over(cur.metrics.or(Metrics::OFF)))
+     }
+ 
+     /// Character formatting control words of `f` (no revision marks).
+@@ -489,7 +535,7 @@ impl Writer {
+             let i = self.t.color(c);
+             ctl.push_str(&format!("\\chcbpat{i}"));
+         }
+-        ctl
++        ctl + &metric_words(f.metrics)
+     }
+ 
+     fn picture(&mut self, img: &model::Img, out: &mut String) {
+@@ -778,10 +824,12 @@ impl Writer {
+         };
+         // `\trleft` is where the text of the first cell starts; the table's edge is a cell margin before it.
+         let pad = t.margins.unwrap_or([0.0, 5.4, 0.0, 5.4]);
+-        let left = t.indent.map_or(0, |i| tw(i + pad[1]));
++        // Word adds it to the place of a floating table that is aligned, not placed.
++        let indent = t.indent.filter(|_| t.float.is_none_or(|f| f.h_align.is_none()));
++        let left = indent.map_or(0, |i| tw(i + pad[1]));
+         for (ri, row) in t.rows.iter().enumerate() {
+             out.push_str(&format!("\\trowd\\trgaph{}\\trleft{left}", tw(pad[1])));
+-            if t.indent.is_some() {
++            if indent.is_some() {
+                 out.push_str(&format!("\\tblind{left}\\tblindtype3"));
+             }
+             if t.margins.is_some() {
+@@ -794,6 +842,12 @@ impl Writer {
+                 Some(Align::Right) => out.push_str("\\trqr"),
+                 _ => {}
+             }
++            if t.autofit == Some(true) {
++                out.push_str(&format!("\\trautofit1\\trftsWidth3\\trwWidth{}", widths.iter().sum::<f32>().round() as i64));
++            }
++            if let Some(f) = &t.float {
++                out.push_str(&float_words(f));
++            }
+             if let Some((h, exact)) = t.heights.get(ri).copied().flatten() {
+                 out.push_str(&format!("\\trrh{}{}", if exact { "-" } else { "" }, tw(h)));
+             }
+@@ -804,8 +858,10 @@ impl Writer {
+             let mut x = left as f32;
+             for c in row {
+                 let span = c.colspan.clamp(1, 63) as usize;
+-                for k in g..(g + span).min(widths.len()) {
+-                    x += widths.get(k).copied().unwrap_or(0.0);
++                let w: f32 = widths.get(g..(g + span).min(widths.len())).map_or(0.0, |w| w.iter().sum());
++                x += w;
++                if t.autofit == Some(true) {
++                    out.push_str(&format!("\\clftsWidth3\\clwWidth{}", w.round() as i64));
+                 }
+                 g += span;
+                 if c.covered {
+@@ -823,6 +879,11 @@ impl Writer {
+                     let i = self.t.color(s);
+                     out.push_str(&format!("\\clcbpat{i}"));
+                 }
++                if let Some(m) = c.margins {
++                    for (side, v) in CELL_PAD.into_iter().zip(m) {
++                        out.push_str(&format!("\\clpad{side}{}\\clpadf{side}3", tw(v)));
++                    }
++                }
+                 out.push_str(&format!("\\cellx{}", x.round() as i64));
+             }
+             out.push('\n');
+@@ -838,6 +899,38 @@ impl Writer {
+     }
+ }
+ 
++/// The letters of `\clpad…` for a cell's top, left, bottom and right margin: Word has the first two
++/// the other way round than the specification.
++const CELL_PAD: [&str; 4] = ["l", "t", "b", "r"];
++
++/// The words that place a floating table (`\tpvpara`, `\tposx`… and the distances from text).
++fn float_words(f: &TableFloat) -> String {
++    let rel = |a: Anchor, text| match a {
++        Anchor::Page => "pg",
++        Anchor::Margin => "mrg",
++        _ => text,
++    };
++    let at = |axis: &str, v: f32, align: Option<FloatAlign>, start: &str, end: &str| match align {
++        Some(FloatAlign::Start) => format!("\\tpos{axis}{start}"),
++        Some(FloatAlign::Center) => format!("\\tpos{axis}c"),
++        Some(FloatAlign::End) => format!("\\tpos{axis}{end}"),
++        Some(FloatAlign::Inside) => format!("\\tpos{axis}{}", if axis == "x" { "i" } else { "in" }),
++        Some(FloatAlign::Outside) => format!("\\tpos{axis}{}", if axis == "x" { "o" } else { "out" }),
++        None if v < 0.0 => format!("\\tposneg{axis}{}", tw(v)),
++        None => format!("\\tpos{axis}{}", tw(v)),
++    };
++    let mut s = format!("\\tpv{}\\tph{}", rel(f.v_rel, "para"), rel(f.h_rel, "col"));
++    s.push_str(&at("x", f.x, f.h_align, "l", "r"));
++    s.push_str(&at("y", f.y, f.v_align, "t", "b"));
++    for (side, v) in ["Left", "Top", "Right", "Bottom"].into_iter().zip(f.dist_from_text()) {
++        s.push_str(&format!("\\tdfrmtxt{side}{}", tw(v)));
++    }
++    if !f.overlap {
++        s.push_str("\\tabsnoovrlp1");
++    }
++    s
++}
++
+ fn level_def((ordered, left, first): ListLevel, l: usize, fonts: &[String]) -> String {
+     let (indent, first) = (tw(left), tw(first));
+     if ordered {
+@@ -946,6 +1039,12 @@ pub fn export(doc: &Document) -> String {
+     if doc.settings.even_odd_headers {
+         body.insert_str(0, "\\facingp ");
+     }
++    // Without it Word doesn't break a line after a hyphen between Cyrillic words.
++    body.insert_str(0, "\\jexpand ");
++    // Without it Word adds a paragraph's space after to the next one's space before.
++    if !doc.settings.sum_paragraph_spacing {
++        body.insert_str(0, "\\htmautsp ");
++    }
+     export_with(&flow.meta, &w, &stylesheet, &body, &doc.last_section)
+ }
+ 
+@@ -1154,6 +1253,9 @@ struct St {
+     ri: Option<i32>,
+     fi: Option<i32>,
+     contextual: bool,
++    /// `\widctlpar` or `\nowidctlpar`; without either the document's `\widowctrl` counts.
++    widow: Option<bool>,
++    keep: bool,
+     keepn: bool,
+     tabs: Vec<TabStop>,
+     /// The kind and leader the next `\tx` takes.
+@@ -1192,6 +1294,8 @@ impl Default for St {
+             ri: None,
+             fi: None,
+             contextual: false,
++            widow: None,
++            keep: false,
+             keepn: false,
+             tabs: Vec::new(),
+             tab_next: Default::default(),
+@@ -1209,6 +1313,13 @@ struct CellDef {
+     /// width and `\brdrcf` colour).
+     borders: wordcraft_doc::props::Borders,
+     valign: Option<VAlign>,
++    /// The cell's own margins (top, left, bottom, right).
++    pad: [Option<i32>; 4],
++}
++
++/// A place in twips as points, within what a page can hold.
++fn twips_pt(v: i32) -> f32 {
++    (v as f32 / 20.0).clamp(-1584.0, 1584.0)
+ }
+ 
+ /// A table row's own formatting (`\trowd` resets it), twips.
+@@ -1224,9 +1335,17 @@ struct RowFmt {
+     /// `\trrh`: at least so high, or when negative exactly.
+     height: i32,
+     align: Option<Align>,
++    float: Option<TableFloat>,
++    /// `\trautofit1`: columns grow with their content.
++    autofit: bool,
+ }
+ 
+ impl RowFmt {
++    /// The place of a floating table, which its first word makes.
++    fn float(&mut self) -> &mut TableFloat {
++        self.float.get_or_insert(TableFloat { v_rel: Anchor::Margin, overlap: true, ..Default::default() })
++    }
++
+     /// Default cell margins, points, when the row names them.
+     fn margins(&self) -> Option<[f32; 4]> {
+         let side = |i: usize| self.pad[i].or(if i % 2 == 1 { self.gaph } else { None });
+@@ -1373,6 +1492,10 @@ struct Reader {
+     page_done: bool,
+     /// `\facingp`: headers of even pages count.
+     facing: bool,
++    /// `\widowctrl`: widow control where a paragraph doesn't say.
++    widow: bool,
++    /// `\htmautsp`: of two paragraphs' spaces that meet, the larger one counts, not the sum.
++    html_spacing: bool,
+     atn_text: String,
+     /// What is known of the comment whose text comes next.
+     comment: model::Comment,
+@@ -1777,6 +1900,7 @@ impl Reader {
+             out.size = out.size.or(d.size);
+             out.font = out.font.or(d.font);
+             out.color = out.color.or(d.color);
++            out.metrics = out.metrics.or(d.metrics);
+             cur = d.based_on;
+         }
+         out
+@@ -1795,6 +1919,7 @@ impl Reader {
+             f.italic = d.italic.unwrap_or(false);
+             f.size = Some(d.size.unwrap_or(12.0));
+             f.color = self.color(d.color.unwrap_or(0));
++            f.metrics = d.metrics.or(Metrics::OFF);
+         }
+         // A font is matched the way `\f` sets a run's: a monospaced one is the code font.
+         if let Some(name) = d.font.and_then(|i| self.fonts.get(&i)) {
+@@ -1843,6 +1968,9 @@ impl Reader {
+         if !base.code && same(&f.font, &style_font) {
+             f.font = None;
+         }
++        let metrics = if matches!(kind, Kind::Normal | Kind::Rule) { self.file_style(0).metrics.or(Metrics::OFF) } else { base.metrics };
++        // Without a look of the file's the style is WordCraft's own.
++        f.metrics = if metrics == Metrics::default() { f.metrics.over(Metrics::OFF) } else { f.metrics.or(Metrics::OFF).over(metrics) };
+         if base.color.is_some() {
+             f.color = if f.color == base.color { None } else { f.color.or(Some(Rgb(0, 0, 0))) };
+         }
+@@ -1855,7 +1983,12 @@ impl Reader {
+         let pt = |v: Option<i32>| Some((v.unwrap_or(0) as f32 / 20.0).clamp(0.0, 1584.0));
+         let of = |d: &StyleDef| Spacing { before: pt(d.before), after: pt(d.after), line: Some(line_spacing(d.sl, d.slmult)), ..Default::default() };
+         let spacing = of(&self.style_defs.get(&0).copied().unwrap_or_default());
+-        let normal = Look { fmt: Fmt { size: Some(size), font: font.clone(), ..Default::default() }, spacing, ..Default::default() };
++        let spacing = Spacing { widow: Some(self.widow), ..spacing };
++        let normal = Look {
++            fmt: Fmt { size: Some(size), font: font.clone(), metrics: self.file_style(0).metrics.or(Metrics::OFF), ..Default::default() },
++            spacing,
++            ..Default::default()
++        };
+         let mut all = vec![(Kind::Normal, normal)];
+         for &(kind, id) in &self.kind_styles {
+             let d = self.file_style(id);
+@@ -2163,6 +2296,10 @@ impl Reader {
+             c.shading = d.shading;
+             c.borders = d.borders.any_visible().then_some(d.borders);
+             c.valign = d.valign;
++            if d.pad.iter().any(Option::is_some) {
++                let table = self.row_fmt.margins().unwrap_or([0.0, 5.4, 0.0, 5.4]);
++                c.margins = Some(std::array::from_fn(|i| d.pad[i].map_or(table[i], |v| (v as f32 / 20.0).clamp(0.0, 1584.0))));
++            }
+             c.header = self.row_header;
+             match d.vmerge {
+                 1 => c.rowspan = 2,
+@@ -2211,6 +2348,8 @@ impl Reader {
+                 align: first.align,
+                 margins,
+                 heights,
++                float: first.float,
++                autofit: Some(first.autofit),
+             }));
+         }
+     }
+@@ -2392,6 +2531,7 @@ impl Reader {
+                     "fs" => d.size = (pv > 0).then(|| (pv as f32 / 2.0).clamp(1.0, 1638.0)),
+                     "f" => d.font = Some(pv),
+                     "cf" => d.color = Some(pv),
++                    _ if read_metric(&mut d.metrics, w, p) => {}
+                     "sb" => d.before = Some(pv),
+                     "sa" => d.after = Some(pv),
+                     "sl" => d.sl = pv,
+@@ -2537,6 +2677,7 @@ impl Reader {
+             "crdate" => self.st.chg_c.date = pv as u32,
+             "prauth" => self.st.chg_p.auth = pv,
+             "prdate" => self.st.chg_p.date = pv as u32,
++            _ if read_metric(&mut self.st.fmt.metrics, w, p) => {}
+             "b" => self.st.fmt.bold = on,
+             "i" => self.st.fmt.italic = on,
+             "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd" => {
+@@ -2544,11 +2685,11 @@ impl Reader {
+             }
+             "ulnone" => self.st.fmt.underline = false,
+             "strike" | "striked" => self.st.fmt.strike = on,
+-            "super" | "up" => {
++            "super" => {
+                 self.st.fmt.sup = on;
+                 self.st.fmt.sub = false;
+             }
+-            "sub" | "dn" => {
++            "sub" => {
+                 self.st.fmt.sub = on;
+                 self.st.fmt.sup = false;
+             }
+@@ -2614,6 +2755,33 @@ impl Reader {
+             "trqc" => self.row_fmt.align = Some(Align::Center),
+             "trqr" => self.row_fmt.align = Some(Align::Right),
+             "trqj" | "trql" => self.row_fmt.align = None,
++            "clpadl" => self.def_cur.pad[0] = Some(pv),
++            "clpadt" => self.def_cur.pad[1] = Some(pv),
++            "clpadb" => self.def_cur.pad[2] = Some(pv),
++            "clpadr" => self.def_cur.pad[3] = Some(pv),
++            "tphpg" => self.row_fmt.float().h_rel = Anchor::Page,
++            "tphmrg" => self.row_fmt.float().h_rel = Anchor::Margin,
++            "tphcol" => self.row_fmt.float().h_rel = Anchor::Column,
++            "tpvpg" => self.row_fmt.float().v_rel = Anchor::Page,
++            "tpvmrg" => self.row_fmt.float().v_rel = Anchor::Margin,
++            "tpvpara" => self.row_fmt.float().v_rel = Anchor::Paragraph,
++            "tposx" | "tposnegx" => self.row_fmt.float().x = twips_pt(pv),
++            "tposy" | "tposnegy" => self.row_fmt.float().y = twips_pt(pv),
++            "tposxl" => self.row_fmt.float().h_align = Some(FloatAlign::Start),
++            "tposxc" => self.row_fmt.float().h_align = Some(FloatAlign::Center),
++            "tposxr" => self.row_fmt.float().h_align = Some(FloatAlign::End),
++            "tposxi" => self.row_fmt.float().h_align = Some(FloatAlign::Inside),
++            "tposxo" => self.row_fmt.float().h_align = Some(FloatAlign::Outside),
++            "tposyt" => self.row_fmt.float().v_align = Some(FloatAlign::Start),
++            "tposyc" => self.row_fmt.float().v_align = Some(FloatAlign::Center),
++            "tposyb" => self.row_fmt.float().v_align = Some(FloatAlign::End),
++            "tposyin" => self.row_fmt.float().v_align = Some(FloatAlign::Inside),
++            "tposyout" => self.row_fmt.float().v_align = Some(FloatAlign::Outside),
++            "tdfrmtxtLeft" => self.row_fmt.float().dist[0] = twips_pt(pv).max(0.0),
++            "tdfrmtxtTop" => self.row_fmt.float().dist[1] = twips_pt(pv).max(0.0),
++            "tdfrmtxtRight" => self.row_fmt.float().dist[2] = twips_pt(pv).max(0.0),
++            "tdfrmtxtBottom" => self.row_fmt.float().dist[3] = twips_pt(pv).max(0.0),
++            "tabsnoovrlp" => self.row_fmt.float().overlap = !on,
+             "clvertalc" => self.def_cur.valign = Some(VAlign::Center),
+             "clvertalb" => self.def_cur.valign = Some(VAlign::Bottom),
+             "trowd" => {
+@@ -2637,6 +2805,11 @@ impl Reader {
+             "fi" => self.st.fi = Some(pv),
+             "contextualspace" => self.st.contextual = on,
+             "keepn" => self.st.keepn = on,
++            "keep" => self.st.keep = on,
++            "widctlpar" => self.st.widow = Some(on),
++            "nowidctlpar" => self.st.widow = Some(false),
++            "widowctrl" => self.widow = on,
++            "trautofit" => self.row_fmt.autofit = on,
+             "tqc" => self.st.tab_next.0 = TabAlign::Center,
+             "tqr" => self.st.tab_next.0 = TabAlign::Right,
+             "tqdec" => self.st.tab_next.0 = TabAlign::Decimal,
+@@ -2707,6 +2880,7 @@ impl Reader {
+             }
+             "field" => self.start_field(),
+             "facingp" => self.facing = on,
++            "htmautsp" => self.html_spacing = on,
+             "chpgn" if self.st.dest == Dest::Body => self.auto(Auto::Page),
+             "chftn" if self.st.dest == Dest::Body => match &self.note {
+                 Some(_) => self.auto(Auto::Note),
+@@ -2765,6 +2939,7 @@ fn styled(base: &Fmt, f: &Fmt) -> Fmt {
+     if !e.code && e.font.is_none() {
+         e.code = base.code;
+     }
++    e.metrics = e.metrics.or(base.metrics);
+     e
+ }
+ 
+@@ -2779,6 +2954,7 @@ struct StyleDef {
+     font: Option<i32>,
+     /// A `\colortbl` index.
+     color: Option<i32>,
++    metrics: Metrics,
+     /// Spacing (twips) and Keep with next, which paragraphs of the style repeat.
+     before: Option<i32>,
+     after: Option<i32>,
+@@ -2841,6 +3017,10 @@ fn is_format_word(w: &str) -> bool {
+             | "striked"
+             | "super"
+             | "up"
++            | "expnd"
++            | "expndtw"
++            | "charscalex"
++            | "kerning"
+             | "sub"
+             | "dn"
+             | "nosupersub"
+@@ -2873,6 +3053,9 @@ fn is_format_word(w: &str) -> bool {
+             | "rin"
+             | "fi"
+             | "contextualspace"
++            | "widctlpar"
++            | "nowidctlpar"
++            | "keep"
+             | "keepn"
+             | "tx"
+             | "tb"
+@@ -2901,6 +3084,10 @@ fn is_char_format_word(w: &str) -> bool {
+             | "striked"
+             | "super"
+             | "up"
++            | "expnd"
++            | "expndtw"
++            | "charscalex"
++            | "kerning"
+             | "sub"
+             | "dn"
+             | "nosupersub"
+@@ -2942,6 +3129,8 @@ fn spacing(st: &St) -> Spacing {
+         first: st.fi.map(pt),
+         // Our list style leaves the space between its items out; RTF does when it says so.
+         contextual: (st.contextual || st.ls.is_some()).then_some(st.contextual),
++        widow: st.widow,
++        keep_lines: st.keep.then_some(true),
+     }
+ }
+ 
+@@ -3040,6 +3229,7 @@ struct Parsed {
+     /// Each section's headers and footers, in order, the last section's last.
+     headers_footers: Vec<Vec<(HeaderFooter, Vec<FBlock>)>>,
+     facing: bool,
++    html_spacing: bool,
+ }
+ 
+ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
+@@ -3239,6 +3429,7 @@ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
+     Ok(Parsed {
+         flow: Flow { blocks, meta: r.meta, looks, comments: r.comments },
+         facing: r.facing,
++        html_spacing: r.html_spacing,
+         page: r.page,
+         last_section,
+         default_font,
+@@ -3310,9 +3501,10 @@ fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>]) -> Vec<f32> {
+ 
+ /// Parse RTF bytes into a document.
+ pub fn import(bytes: &[u8]) -> Result<Document, String> {
+-    let Parsed { flow, last_section, headers_footers, facing, .. } = parse_full(bytes)?;
++    let Parsed { flow, last_section, headers_footers, facing, html_spacing, .. } = parse_full(bytes)?;
+     let mut doc = model::to_doc_in(&flow, last_section);
+     doc.settings.even_odd_headers = facing;
++    doc.settings.sum_paragraph_spacing = !html_spacing;
+     // Each section's own headers and footers; those it leaves out stay linked to the previous.
+     let mut sets = Vec::with_capacity(headers_footers.len());
+     for parts in &headers_footers {
+@@ -3362,6 +3554,65 @@ mod tests {
+             .collect()
+     }
+ 
++    /// A cell's own margins, a floating table's place and how paragraph spaces meet, as Word writes
++    /// them (`\clpadl` is a cell's top margin, `\clpadt` its left one).
++    /// Kerned text is narrower: without `\\kerning` Word widened a table column to fit its text.
++    #[test]
++    fn character_metrics_go_both_ways() {
++        let mut doc = Document::from_text("plain wide");
++        doc.styles.default_chr.kern = Some(1.0);
++        let set = wordcraft_doc::CharProps { spacing: Some(2.0), scale: Some(80.0), position: Some(-3.0), kern: Some(0.0), ..Default::default() };
++        let (a, b) = (wordcraft_doc::Pos::body(0, 6), wordcraft_doc::Pos::body(0, 10));
++        doc.format_range(&a, &b, &|c| c.overlay(&set)).unwrap();
++        let odt = crate::odt::import(&crate::odt::export(&doc).unwrap()).unwrap();
++        for (name, back, position) in [("rtf", import(export(&doc).as_bytes()).unwrap(), -3.0), ("odt", odt, 0.0)] {
++            let wordcraft_doc::Block::Para(p) = &*back.body[0] else { panic!("{name}") };
++            let at = |i: usize| {
++                let c = back.styles.resolve_char(p.props.style.as_deref(), p.props_at(i));
++                (c.spacing, c.scale, c.position, c.kern)
++            };
++            assert_eq!(at(1), (0.0, 100.0, 0.0, 1.0), "{name}");
++            assert_eq!(at(8), (2.0, 80.0, position, 0.0), "{name}");
++        }
++        // A file that says nothing of kerning has none.
++        assert_eq!(import(br"{\rtf1 a\par}").unwrap().styles.default_chr.kern, Some(0.0));
++        assert!(export(&doc).contains("\\jexpand"));
++    }
++
++    #[test]
++    fn cell_margins_floating_tables_and_meeting_spaces_go_both_ways() {
++        let rtf = br"{\rtf1\ansi\htmautsp\trowd\trgaph108\trleft0\trpaddl108\trpaddr108\tpvpara\tphmrg\tposxc\tposnegy-100\tdfrmtxtLeft180\tdfrmtxtRight180\tabsnoovrlp1\trautofit1\clpadl80\clpadt100\clpadfl3\clpadft3\cellx2000\cellx4000\pard\intbl a\cell b\cell\row\pard\nowidctlpar\keep x\par\pard\widctlpar y\par}";
++        // The paragraphs whose lines stay together; the first one may leave a single line behind.
++        let kept = |d: &Document| -> Vec<(String, Option<bool>)> {
++            let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).filter(|p| !p.plain_text().is_empty()).collect();
++            let widow = |p: &wordcraft_doc::Paragraph| d.styles.resolve_para(&p.props).widow_control;
++            assert_eq!(paras.iter().map(|p| widow(p)).collect::<Vec<_>>(), [false, true]);
++            paras.iter().map(|p| (p.plain_text(), p.props.keep_lines.filter(|k| *k))).collect()
++        };
++        let mut doc = import(rtf).unwrap();
++        for round in 0..2 {
++            assert!(!doc.settings.sum_paragraph_spacing, "round {round}");
++            let t = doc.body.iter().find_map(|b| if let wordcraft_doc::Block::Table(t) = &**b { Some(t) } else { None }).unwrap();
++            let f = t.props.float.unwrap();
++            assert_eq!(
++                (f.v_rel, f.h_rel, f.h_align, f.y, f.dist, f.overlap),
++                (Anchor::Paragraph, Anchor::Margin, Some(FloatAlign::Center), -5.0, [9.0, 0.0, 9.0, 0.0], false)
++            );
++            assert_eq!((t.rows[0].cells[0].props.margins, t.rows[0].cells[1].props.margins), (Some([4.0, 5.0, 0.0, 5.4]), None), "round {round}");
++            assert!(!t.props.fixed, "round {round}");
++            assert_eq!(kept(&doc), [("x".into(), Some(true)), ("y".into(), None)], "round {round}");
++            doc = import(export(&doc).as_bytes()).unwrap();
++        }
++        // ODF keeps the cell's margins and that the table is centred.
++        let doc = crate::odt::import(&crate::odt::export(&doc).unwrap()).unwrap();
++        let t = doc.body.iter().find_map(|b| if let wordcraft_doc::Block::Table(t) = &**b { Some(t) } else { None }).unwrap();
++        assert_eq!(t.props.align, Some(Align::Center));
++        assert_eq!(kept(&doc)[0], ("x".into(), Some(true)));
++        let m = |c: usize| t.rows[0].cells[c].props.margins.or(t.props.cell_margins);
++        assert_eq!((m(0), m(1)), (Some([4.0, 5.0, 0.0, 5.4]), Some([0.0, 5.4, 0.0, 5.4])));
++        assert!(import(br"{\rtf1\ansi a\par}").unwrap().settings.sum_paragraph_spacing);
++    }
++
+     #[test]
+     fn basic_reader() {
+         let rtf = br#"{\rtf1\ansi{\fonttbl{\f0 Arial;}{\f1 Courier New;}}{\colortbl;\red255\green0\blue0;}{\stylesheet{\s0 Normal;}{\s1 heading 1;}}

@@ -22,9 +22,12 @@ use std::collections::HashMap;
 
 use wordcraft_doc::{Align, Document, Rgb};
 
-use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, VAlign};
+use wordcraft_doc::para::{Anchor, FloatAlign};
+use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, TableFloat, VAlign};
 
-use crate::model::{self, Auto, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Para, RevMark, Spacing, make_img};
+use crate::model::{
+    self, Auto, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Metrics, Para, RevMark, Spacing, make_img,
+};
 
 /// Deepest group nesting we track; deeper groups share the innermost state.
 const MAX_GROUPS: usize = 512;
@@ -180,6 +183,12 @@ fn spacing_words(s: &Spacing) -> String {
     if s.contextual == Some(true) {
         o.push_str("\\contextualspace");
     }
+    if s.widow == Some(true) {
+        o.push_str("\\widctlpar");
+    }
+    if s.keep_lines == Some(true) {
+        o.push_str("\\keep");
+    }
     for (v, words) in [(s.before, ["sb", ""]), (s.after, ["sa", ""]), (s.first, ["fi", ""]), (s.left, ["li", "lin"]), (s.right, ["ri", "rin"])] {
         let v = v.map_or(0, tw);
         for w in words.into_iter().filter(|w| v != 0 && !w.is_empty()) {
@@ -273,6 +282,40 @@ fn align_word(a: Option<Align>) -> &'static str {
     }
 }
 
+/// The character spacing, width, position and kerning words for what `m` sets.
+fn metric_words(m: Metrics) -> String {
+    let mut o = String::new();
+    let mut put = |word: &str, v: Option<f32>, unit: f32| {
+        if let Some(v) = v {
+            o.push_str(&format!("\\{word}{}", (v * unit).round() as i32));
+        }
+    };
+    put("expndtw", m.spacing, 20.0);
+    put("charscalex", m.scale, 1.0);
+    match m.position {
+        Some(v) if v < 0.0 => put("dn", Some(-v), 2.0),
+        v => put("up", v, 2.0),
+    }
+    put("kerning", m.kern, 2.0);
+    o
+}
+
+/// Take a character spacing, width, position or kerning word into `m`; false = another word.
+fn read_metric(m: &mut Metrics, w: &str, param: Option<i32>) -> bool {
+    let v = |default: i32, unit: f32| Some((param.unwrap_or(default) as f32 / unit).clamp(-1584.0, 1584.0));
+    match w {
+        "expndtw" => m.spacing = v(0, 20.0),
+        // The older word, in quarter points, which Word writes before the exact one.
+        "expnd" => m.spacing = v(0, 4.0),
+        "charscalex" => m.scale = v(100, 1.0).map(|s| s.clamp(1.0, 600.0)),
+        "up" => m.position = v(6, 2.0),
+        "dn" => m.position = v(6, 2.0).map(|p| -p),
+        "kerning" => m.kern = v(0, 2.0).map(|k| k.max(0.0)),
+        _ => return false,
+    }
+    true
+}
+
 impl Writer {
     fn look(&self, kind: Kind) -> Look {
         if self.looks.0.is_empty() { plain_look(kind) } else { self.looks.of(kind) }
@@ -282,7 +325,10 @@ impl Writer {
     /// the default font, isn't named.
     fn look_words(&mut self, look: &Look) -> String {
         let font = look.fmt.font.clone().filter(|f| self.t.font(f) != 0);
-        spacing_words(&look.spacing) + &self.char_ctl(&Fmt { font, link: None, ..look.fmt.clone() })
+        // `\plain` has none of the metrics; a style based on Normal may switch Normal's off.
+        let m = look.fmt.metrics;
+        let metrics = m.over(Metrics::OFF).or(m.over(self.look(Kind::Normal).fmt.metrics));
+        spacing_words(&look.spacing) + &self.char_ctl(&Fmt { font, link: None, metrics, ..look.fmt.clone() })
     }
 
     /// The `\stylesheet`.
@@ -447,7 +493,7 @@ impl Writer {
             let i = old.background.map_or(0, |c| self.t.color(c));
             ctl.push_str(&format!("\\chcbpat{i}"));
         }
-        ctl
+        ctl + &metric_words(old.metrics.or(Metrics::OFF).over(cur.metrics.or(Metrics::OFF)))
     }
 
     /// Character formatting control words of `f` (no revision marks).
@@ -489,7 +535,7 @@ impl Writer {
             let i = self.t.color(c);
             ctl.push_str(&format!("\\chcbpat{i}"));
         }
-        ctl
+        ctl + &metric_words(f.metrics)
     }
 
     fn picture(&mut self, img: &model::Img, out: &mut String) {
@@ -778,10 +824,12 @@ impl Writer {
         };
         // `\trleft` is where the text of the first cell starts; the table's edge is a cell margin before it.
         let pad = t.margins.unwrap_or([0.0, 5.4, 0.0, 5.4]);
-        let left = t.indent.map_or(0, |i| tw(i + pad[1]));
+        // Word adds it to the place of a floating table that is aligned, not placed.
+        let indent = t.indent.filter(|_| t.float.is_none_or(|f| f.h_align.is_none()));
+        let left = indent.map_or(0, |i| tw(i + pad[1]));
         for (ri, row) in t.rows.iter().enumerate() {
             out.push_str(&format!("\\trowd\\trgaph{}\\trleft{left}", tw(pad[1])));
-            if t.indent.is_some() {
+            if indent.is_some() {
                 out.push_str(&format!("\\tblind{left}\\tblindtype3"));
             }
             if t.margins.is_some() {
@@ -794,6 +842,12 @@ impl Writer {
                 Some(Align::Right) => out.push_str("\\trqr"),
                 _ => {}
             }
+            if t.autofit == Some(true) {
+                out.push_str(&format!("\\trautofit1\\trftsWidth3\\trwWidth{}", widths.iter().sum::<f32>().round() as i64));
+            }
+            if let Some(f) = &t.float {
+                out.push_str(&float_words(f));
+            }
             if let Some((h, exact)) = t.heights.get(ri).copied().flatten() {
                 out.push_str(&format!("\\trrh{}{}", if exact { "-" } else { "" }, tw(h)));
             }
@@ -804,8 +858,10 @@ impl Writer {
             let mut x = left as f32;
             for c in row {
                 let span = c.colspan.clamp(1, 63) as usize;
-                for k in g..(g + span).min(widths.len()) {
-                    x += widths.get(k).copied().unwrap_or(0.0);
+                let w: f32 = widths.get(g..(g + span).min(widths.len())).map_or(0.0, |w| w.iter().sum());
+                x += w;
+                if t.autofit == Some(true) {
+                    out.push_str(&format!("\\clftsWidth3\\clwWidth{}", w.round() as i64));
                 }
                 g += span;
                 if c.covered {
@@ -823,6 +879,11 @@ impl Writer {
                     let i = self.t.color(s);
                     out.push_str(&format!("\\clcbpat{i}"));
                 }
+                if let Some(m) = c.margins {
+                    for (side, v) in CELL_PAD.into_iter().zip(m) {
+                        out.push_str(&format!("\\clpad{side}{}\\clpadf{side}3", tw(v)));
+                    }
+                }
                 out.push_str(&format!("\\cellx{}", x.round() as i64));
             }
             out.push('\n');
@@ -836,6 +897,38 @@ impl Writer {
             out.push_str("\\row\n");
         }
     }
+}
+
+/// The letters of `\clpad…` for a cell's top, left, bottom and right margin: Word has the first two
+/// the other way round than the specification.
+const CELL_PAD: [&str; 4] = ["l", "t", "b", "r"];
+
+/// The words that place a floating table (`\tpvpara`, `\tposx`… and the distances from text).
+fn float_words(f: &TableFloat) -> String {
+    let rel = |a: Anchor, text| match a {
+        Anchor::Page => "pg",
+        Anchor::Margin => "mrg",
+        _ => text,
+    };
+    let at = |axis: &str, v: f32, align: Option<FloatAlign>, start: &str, end: &str| match align {
+        Some(FloatAlign::Start) => format!("\\tpos{axis}{start}"),
+        Some(FloatAlign::Center) => format!("\\tpos{axis}c"),
+        Some(FloatAlign::End) => format!("\\tpos{axis}{end}"),
+        Some(FloatAlign::Inside) => format!("\\tpos{axis}{}", if axis == "x" { "i" } else { "in" }),
+        Some(FloatAlign::Outside) => format!("\\tpos{axis}{}", if axis == "x" { "o" } else { "out" }),
+        None if v < 0.0 => format!("\\tposneg{axis}{}", tw(v)),
+        None => format!("\\tpos{axis}{}", tw(v)),
+    };
+    let mut s = format!("\\tpv{}\\tph{}", rel(f.v_rel, "para"), rel(f.h_rel, "col"));
+    s.push_str(&at("x", f.x, f.h_align, "l", "r"));
+    s.push_str(&at("y", f.y, f.v_align, "t", "b"));
+    for (side, v) in ["Left", "Top", "Right", "Bottom"].into_iter().zip(f.dist_from_text()) {
+        s.push_str(&format!("\\tdfrmtxt{side}{}", tw(v)));
+    }
+    if !f.overlap {
+        s.push_str("\\tabsnoovrlp1");
+    }
+    s
 }
 
 fn level_def((ordered, left, first): ListLevel, l: usize, fonts: &[String]) -> String {
@@ -945,6 +1038,12 @@ pub fn export(doc: &Document) -> String {
     }
     if doc.settings.even_odd_headers {
         body.insert_str(0, "\\facingp ");
+    }
+    // Without it Word doesn't break a line after a hyphen between Cyrillic words.
+    body.insert_str(0, "\\jexpand ");
+    // Without it Word adds a paragraph's space after to the next one's space before.
+    if !doc.settings.sum_paragraph_spacing {
+        body.insert_str(0, "\\htmautsp ");
     }
     export_with(&flow.meta, &w, &stylesheet, &body, &doc.last_section)
 }
@@ -1154,6 +1253,9 @@ struct St {
     ri: Option<i32>,
     fi: Option<i32>,
     contextual: bool,
+    /// `\widctlpar` or `\nowidctlpar`; without either the document's `\widowctrl` counts.
+    widow: Option<bool>,
+    keep: bool,
     keepn: bool,
     tabs: Vec<TabStop>,
     /// The kind and leader the next `\tx` takes.
@@ -1192,6 +1294,8 @@ impl Default for St {
             ri: None,
             fi: None,
             contextual: false,
+            widow: None,
+            keep: false,
             keepn: false,
             tabs: Vec::new(),
             tab_next: Default::default(),
@@ -1209,6 +1313,13 @@ struct CellDef {
     /// width and `\brdrcf` colour).
     borders: wordcraft_doc::props::Borders,
     valign: Option<VAlign>,
+    /// The cell's own margins (top, left, bottom, right).
+    pad: [Option<i32>; 4],
+}
+
+/// A place in twips as points, within what a page can hold.
+fn twips_pt(v: i32) -> f32 {
+    (v as f32 / 20.0).clamp(-1584.0, 1584.0)
 }
 
 /// A table row's own formatting (`\trowd` resets it), twips.
@@ -1224,9 +1335,17 @@ struct RowFmt {
     /// `\trrh`: at least so high, or when negative exactly.
     height: i32,
     align: Option<Align>,
+    float: Option<TableFloat>,
+    /// `\trautofit1`: columns grow with their content.
+    autofit: bool,
 }
 
 impl RowFmt {
+    /// The place of a floating table, which its first word makes.
+    fn float(&mut self) -> &mut TableFloat {
+        self.float.get_or_insert(TableFloat { v_rel: Anchor::Margin, overlap: true, ..Default::default() })
+    }
+
     /// Default cell margins, points, when the row names them.
     fn margins(&self) -> Option<[f32; 4]> {
         let side = |i: usize| self.pad[i].or(if i % 2 == 1 { self.gaph } else { None });
@@ -1373,6 +1492,10 @@ struct Reader {
     page_done: bool,
     /// `\facingp`: headers of even pages count.
     facing: bool,
+    /// `\widowctrl`: widow control where a paragraph doesn't say.
+    widow: bool,
+    /// `\htmautsp`: of two paragraphs' spaces that meet, the larger one counts, not the sum.
+    html_spacing: bool,
     atn_text: String,
     /// What is known of the comment whose text comes next.
     comment: model::Comment,
@@ -1777,6 +1900,7 @@ impl Reader {
             out.size = out.size.or(d.size);
             out.font = out.font.or(d.font);
             out.color = out.color.or(d.color);
+            out.metrics = out.metrics.or(d.metrics);
             cur = d.based_on;
         }
         out
@@ -1795,6 +1919,7 @@ impl Reader {
             f.italic = d.italic.unwrap_or(false);
             f.size = Some(d.size.unwrap_or(12.0));
             f.color = self.color(d.color.unwrap_or(0));
+            f.metrics = d.metrics.or(Metrics::OFF);
         }
         // A font is matched the way `\f` sets a run's: a monospaced one is the code font.
         if let Some(name) = d.font.and_then(|i| self.fonts.get(&i)) {
@@ -1843,6 +1968,9 @@ impl Reader {
         if !base.code && same(&f.font, &style_font) {
             f.font = None;
         }
+        let metrics = if matches!(kind, Kind::Normal | Kind::Rule) { self.file_style(0).metrics.or(Metrics::OFF) } else { base.metrics };
+        // Without a look of the file's the style is WordCraft's own.
+        f.metrics = if metrics == Metrics::default() { f.metrics.over(Metrics::OFF) } else { f.metrics.or(Metrics::OFF).over(metrics) };
         if base.color.is_some() {
             f.color = if f.color == base.color { None } else { f.color.or(Some(Rgb(0, 0, 0))) };
         }
@@ -1855,7 +1983,12 @@ impl Reader {
         let pt = |v: Option<i32>| Some((v.unwrap_or(0) as f32 / 20.0).clamp(0.0, 1584.0));
         let of = |d: &StyleDef| Spacing { before: pt(d.before), after: pt(d.after), line: Some(line_spacing(d.sl, d.slmult)), ..Default::default() };
         let spacing = of(&self.style_defs.get(&0).copied().unwrap_or_default());
-        let normal = Look { fmt: Fmt { size: Some(size), font: font.clone(), ..Default::default() }, spacing, ..Default::default() };
+        let spacing = Spacing { widow: Some(self.widow), ..spacing };
+        let normal = Look {
+            fmt: Fmt { size: Some(size), font: font.clone(), metrics: self.file_style(0).metrics.or(Metrics::OFF), ..Default::default() },
+            spacing,
+            ..Default::default()
+        };
         let mut all = vec![(Kind::Normal, normal)];
         for &(kind, id) in &self.kind_styles {
             let d = self.file_style(id);
@@ -2163,6 +2296,10 @@ impl Reader {
             c.shading = d.shading;
             c.borders = d.borders.any_visible().then_some(d.borders);
             c.valign = d.valign;
+            if d.pad.iter().any(Option::is_some) {
+                let table = self.row_fmt.margins().unwrap_or([0.0, 5.4, 0.0, 5.4]);
+                c.margins = Some(std::array::from_fn(|i| d.pad[i].map_or(table[i], |v| (v as f32 / 20.0).clamp(0.0, 1584.0))));
+            }
             c.header = self.row_header;
             match d.vmerge {
                 1 => c.rowspan = 2,
@@ -2211,6 +2348,8 @@ impl Reader {
                 align: first.align,
                 margins,
                 heights,
+                float: first.float,
+                autofit: Some(first.autofit),
             }));
         }
     }
@@ -2392,6 +2531,7 @@ impl Reader {
                     "fs" => d.size = (pv > 0).then(|| (pv as f32 / 2.0).clamp(1.0, 1638.0)),
                     "f" => d.font = Some(pv),
                     "cf" => d.color = Some(pv),
+                    _ if read_metric(&mut d.metrics, w, p) => {}
                     "sb" => d.before = Some(pv),
                     "sa" => d.after = Some(pv),
                     "sl" => d.sl = pv,
@@ -2537,6 +2677,7 @@ impl Reader {
             "crdate" => self.st.chg_c.date = pv as u32,
             "prauth" => self.st.chg_p.auth = pv,
             "prdate" => self.st.chg_p.date = pv as u32,
+            _ if read_metric(&mut self.st.fmt.metrics, w, p) => {}
             "b" => self.st.fmt.bold = on,
             "i" => self.st.fmt.italic = on,
             "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd" => {
@@ -2544,11 +2685,11 @@ impl Reader {
             }
             "ulnone" => self.st.fmt.underline = false,
             "strike" | "striked" => self.st.fmt.strike = on,
-            "super" | "up" => {
+            "super" => {
                 self.st.fmt.sup = on;
                 self.st.fmt.sub = false;
             }
-            "sub" | "dn" => {
+            "sub" => {
                 self.st.fmt.sub = on;
                 self.st.fmt.sup = false;
             }
@@ -2614,6 +2755,33 @@ impl Reader {
             "trqc" => self.row_fmt.align = Some(Align::Center),
             "trqr" => self.row_fmt.align = Some(Align::Right),
             "trqj" | "trql" => self.row_fmt.align = None,
+            "clpadl" => self.def_cur.pad[0] = Some(pv),
+            "clpadt" => self.def_cur.pad[1] = Some(pv),
+            "clpadb" => self.def_cur.pad[2] = Some(pv),
+            "clpadr" => self.def_cur.pad[3] = Some(pv),
+            "tphpg" => self.row_fmt.float().h_rel = Anchor::Page,
+            "tphmrg" => self.row_fmt.float().h_rel = Anchor::Margin,
+            "tphcol" => self.row_fmt.float().h_rel = Anchor::Column,
+            "tpvpg" => self.row_fmt.float().v_rel = Anchor::Page,
+            "tpvmrg" => self.row_fmt.float().v_rel = Anchor::Margin,
+            "tpvpara" => self.row_fmt.float().v_rel = Anchor::Paragraph,
+            "tposx" | "tposnegx" => self.row_fmt.float().x = twips_pt(pv),
+            "tposy" | "tposnegy" => self.row_fmt.float().y = twips_pt(pv),
+            "tposxl" => self.row_fmt.float().h_align = Some(FloatAlign::Start),
+            "tposxc" => self.row_fmt.float().h_align = Some(FloatAlign::Center),
+            "tposxr" => self.row_fmt.float().h_align = Some(FloatAlign::End),
+            "tposxi" => self.row_fmt.float().h_align = Some(FloatAlign::Inside),
+            "tposxo" => self.row_fmt.float().h_align = Some(FloatAlign::Outside),
+            "tposyt" => self.row_fmt.float().v_align = Some(FloatAlign::Start),
+            "tposyc" => self.row_fmt.float().v_align = Some(FloatAlign::Center),
+            "tposyb" => self.row_fmt.float().v_align = Some(FloatAlign::End),
+            "tposyin" => self.row_fmt.float().v_align = Some(FloatAlign::Inside),
+            "tposyout" => self.row_fmt.float().v_align = Some(FloatAlign::Outside),
+            "tdfrmtxtLeft" => self.row_fmt.float().dist[0] = twips_pt(pv).max(0.0),
+            "tdfrmtxtTop" => self.row_fmt.float().dist[1] = twips_pt(pv).max(0.0),
+            "tdfrmtxtRight" => self.row_fmt.float().dist[2] = twips_pt(pv).max(0.0),
+            "tdfrmtxtBottom" => self.row_fmt.float().dist[3] = twips_pt(pv).max(0.0),
+            "tabsnoovrlp" => self.row_fmt.float().overlap = !on,
             "clvertalc" => self.def_cur.valign = Some(VAlign::Center),
             "clvertalb" => self.def_cur.valign = Some(VAlign::Bottom),
             "trowd" => {
@@ -2637,6 +2805,11 @@ impl Reader {
             "fi" => self.st.fi = Some(pv),
             "contextualspace" => self.st.contextual = on,
             "keepn" => self.st.keepn = on,
+            "keep" => self.st.keep = on,
+            "widctlpar" => self.st.widow = Some(on),
+            "nowidctlpar" => self.st.widow = Some(false),
+            "widowctrl" => self.widow = on,
+            "trautofit" => self.row_fmt.autofit = on,
             "tqc" => self.st.tab_next.0 = TabAlign::Center,
             "tqr" => self.st.tab_next.0 = TabAlign::Right,
             "tqdec" => self.st.tab_next.0 = TabAlign::Decimal,
@@ -2707,6 +2880,7 @@ impl Reader {
             }
             "field" => self.start_field(),
             "facingp" => self.facing = on,
+            "htmautsp" => self.html_spacing = on,
             "chpgn" if self.st.dest == Dest::Body => self.auto(Auto::Page),
             "chftn" if self.st.dest == Dest::Body => match &self.note {
                 Some(_) => self.auto(Auto::Note),
@@ -2765,6 +2939,7 @@ fn styled(base: &Fmt, f: &Fmt) -> Fmt {
     if !e.code && e.font.is_none() {
         e.code = base.code;
     }
+    e.metrics = e.metrics.or(base.metrics);
     e
 }
 
@@ -2779,6 +2954,7 @@ struct StyleDef {
     font: Option<i32>,
     /// A `\colortbl` index.
     color: Option<i32>,
+    metrics: Metrics,
     /// Spacing (twips) and Keep with next, which paragraphs of the style repeat.
     before: Option<i32>,
     after: Option<i32>,
@@ -2841,6 +3017,10 @@ fn is_format_word(w: &str) -> bool {
             | "striked"
             | "super"
             | "up"
+            | "expnd"
+            | "expndtw"
+            | "charscalex"
+            | "kerning"
             | "sub"
             | "dn"
             | "nosupersub"
@@ -2873,6 +3053,9 @@ fn is_format_word(w: &str) -> bool {
             | "rin"
             | "fi"
             | "contextualspace"
+            | "widctlpar"
+            | "nowidctlpar"
+            | "keep"
             | "keepn"
             | "tx"
             | "tb"
@@ -2901,6 +3084,10 @@ fn is_char_format_word(w: &str) -> bool {
             | "striked"
             | "super"
             | "up"
+            | "expnd"
+            | "expndtw"
+            | "charscalex"
+            | "kerning"
             | "sub"
             | "dn"
             | "nosupersub"
@@ -2942,6 +3129,8 @@ fn spacing(st: &St) -> Spacing {
         first: st.fi.map(pt),
         // Our list style leaves the space between its items out; RTF does when it says so.
         contextual: (st.contextual || st.ls.is_some()).then_some(st.contextual),
+        widow: st.widow,
+        keep_lines: st.keep.then_some(true),
     }
 }
 
@@ -3040,6 +3229,7 @@ struct Parsed {
     /// Each section's headers and footers, in order, the last section's last.
     headers_footers: Vec<Vec<(HeaderFooter, Vec<FBlock>)>>,
     facing: bool,
+    html_spacing: bool,
 }
 
 fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
@@ -3239,6 +3429,7 @@ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
     Ok(Parsed {
         flow: Flow { blocks, meta: r.meta, looks, comments: r.comments },
         facing: r.facing,
+        html_spacing: r.html_spacing,
         page: r.page,
         last_section,
         default_font,
@@ -3310,9 +3501,10 @@ fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>]) -> Vec<f32> {
 
 /// Parse RTF bytes into a document.
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
-    let Parsed { flow, last_section, headers_footers, facing, .. } = parse_full(bytes)?;
+    let Parsed { flow, last_section, headers_footers, facing, html_spacing, .. } = parse_full(bytes)?;
     let mut doc = model::to_doc_in(&flow, last_section);
     doc.settings.even_odd_headers = facing;
+    doc.settings.sum_paragraph_spacing = !html_spacing;
     // Each section's own headers and footers; those it leaves out stay linked to the previous.
     let mut sets = Vec::with_capacity(headers_footers.len());
     for parts in &headers_footers {
@@ -3360,6 +3552,65 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    /// A cell's own margins, a floating table's place and how paragraph spaces meet, as Word writes
+    /// them (`\clpadl` is a cell's top margin, `\clpadt` its left one).
+    /// Kerned text is narrower: without `\\kerning` Word widened a table column to fit its text.
+    #[test]
+    fn character_metrics_go_both_ways() {
+        let mut doc = Document::from_text("plain wide");
+        doc.styles.default_chr.kern = Some(1.0);
+        let set = wordcraft_doc::CharProps { spacing: Some(2.0), scale: Some(80.0), position: Some(-3.0), kern: Some(0.0), ..Default::default() };
+        let (a, b) = (wordcraft_doc::Pos::body(0, 6), wordcraft_doc::Pos::body(0, 10));
+        doc.format_range(&a, &b, &|c| c.overlay(&set)).unwrap();
+        let odt = crate::odt::import(&crate::odt::export(&doc).unwrap()).unwrap();
+        for (name, back, position) in [("rtf", import(export(&doc).as_bytes()).unwrap(), -3.0), ("odt", odt, 0.0)] {
+            let wordcraft_doc::Block::Para(p) = &*back.body[0] else { panic!("{name}") };
+            let at = |i: usize| {
+                let c = back.styles.resolve_char(p.props.style.as_deref(), p.props_at(i));
+                (c.spacing, c.scale, c.position, c.kern)
+            };
+            assert_eq!(at(1), (0.0, 100.0, 0.0, 1.0), "{name}");
+            assert_eq!(at(8), (2.0, 80.0, position, 0.0), "{name}");
+        }
+        // A file that says nothing of kerning has none.
+        assert_eq!(import(br"{\rtf1 a\par}").unwrap().styles.default_chr.kern, Some(0.0));
+        assert!(export(&doc).contains("\\jexpand"));
+    }
+
+    #[test]
+    fn cell_margins_floating_tables_and_meeting_spaces_go_both_ways() {
+        let rtf = br"{\rtf1\ansi\htmautsp\trowd\trgaph108\trleft0\trpaddl108\trpaddr108\tpvpara\tphmrg\tposxc\tposnegy-100\tdfrmtxtLeft180\tdfrmtxtRight180\tabsnoovrlp1\trautofit1\clpadl80\clpadt100\clpadfl3\clpadft3\cellx2000\cellx4000\pard\intbl a\cell b\cell\row\pard\nowidctlpar\keep x\par\pard\widctlpar y\par}";
+        // The paragraphs whose lines stay together; the first one may leave a single line behind.
+        let kept = |d: &Document| -> Vec<(String, Option<bool>)> {
+            let paras: Vec<_> = d.body.iter().filter_map(|b| b.as_para()).filter(|p| !p.plain_text().is_empty()).collect();
+            let widow = |p: &wordcraft_doc::Paragraph| d.styles.resolve_para(&p.props).widow_control;
+            assert_eq!(paras.iter().map(|p| widow(p)).collect::<Vec<_>>(), [false, true]);
+            paras.iter().map(|p| (p.plain_text(), p.props.keep_lines.filter(|k| *k))).collect()
+        };
+        let mut doc = import(rtf).unwrap();
+        for round in 0..2 {
+            assert!(!doc.settings.sum_paragraph_spacing, "round {round}");
+            let t = doc.body.iter().find_map(|b| if let wordcraft_doc::Block::Table(t) = &**b { Some(t) } else { None }).unwrap();
+            let f = t.props.float.unwrap();
+            assert_eq!(
+                (f.v_rel, f.h_rel, f.h_align, f.y, f.dist, f.overlap),
+                (Anchor::Paragraph, Anchor::Margin, Some(FloatAlign::Center), -5.0, [9.0, 0.0, 9.0, 0.0], false)
+            );
+            assert_eq!((t.rows[0].cells[0].props.margins, t.rows[0].cells[1].props.margins), (Some([4.0, 5.0, 0.0, 5.4]), None), "round {round}");
+            assert!(!t.props.fixed, "round {round}");
+            assert_eq!(kept(&doc), [("x".into(), Some(true)), ("y".into(), None)], "round {round}");
+            doc = import(export(&doc).as_bytes()).unwrap();
+        }
+        // ODF keeps the cell's margins and that the table is centred.
+        let doc = crate::odt::import(&crate::odt::export(&doc).unwrap()).unwrap();
+        let t = doc.body.iter().find_map(|b| if let wordcraft_doc::Block::Table(t) = &**b { Some(t) } else { None }).unwrap();
+        assert_eq!(t.props.align, Some(Align::Center));
+        assert_eq!(kept(&doc)[0], ("x".into(), Some(true)));
+        let m = |c: usize| t.rows[0].cells[c].props.margins.or(t.props.cell_margins);
+        assert_eq!((m(0), m(1)), (Some([4.0, 5.0, 0.0, 5.4]), Some([0.0, 5.4, 0.0, 5.4])));
+        assert!(import(br"{\rtf1\ansi a\par}").unwrap().settings.sum_paragraph_spacing);
     }
 
     #[test]
