@@ -111,6 +111,16 @@ impl NumLocale {
         }
     }
 
+    /// The morning and afternoon marks of `AM/PM` formats: Excel uz shows the Windows ones (office patch 0944).
+    /// Windows has none for ru, and Excel shows the English ones there.
+    pub fn am_pm(self) -> [&'static str; 2] {
+        match self {
+            NumLocale::EnUs | NumLocale::Ru => ["AM", "PM"],
+            NumLocale::UzLatn => ["TO", "TK"],
+            NumLocale::UzCyrl => ["ТО", "ТК"],
+        }
+    }
+
     /// What the built-in date formats show as. Excel shows ids 14-17 and 22 in the reader's own forms
     /// (measured on ru-RU: `10.12.2026`-style `dd.mm.yyyy`, `12.окт.26`, `12.окт`, `окт.26`, `dd.mm.yyyy h:mm`); the
     /// stored code never changes. `None` keeps the code (en-US, and every other code). Q1 (owner, 2026-10-21): uz is like ru.

@@ -70,6 +70,15 @@ fn localize(t: &str, sys: DateSystem, loc: NumLocale) -> Option<String> {
     if let Some(inner) = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
         return localize(inner.trim(), sys, loc).map(|o| format!("({o})"));
     }
+    // `3:04 TK`, as an `AM/PM` format shows it in uz; the colon keeps a number and a word (`5 to`) text.
+    if t.contains(':') && loc.am_pm() != NumLocale::EnUs.am_pm() {
+        let upper = t.to_uppercase();
+        for (own, en) in loc.am_pm().into_iter().zip(NumLocale::EnUs.am_pm()) {
+            if let Some(time) = upper.strip_suffix(own).filter(|x| x.trim_end().ends_with(|c: char| c.is_ascii_digit())) {
+                return localize(&format!("{} {en}", time.trim_end()), sys, loc);
+            }
+        }
+    }
     let ok = |o: String| parse_numeric(&o, sys).is_some().then_some(o);
     if let Some(d) = localize_date(t, loc).and_then(ok) {
         return Some(d);

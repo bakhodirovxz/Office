@@ -48,3 +48,30 @@ fn locale_tags_name_months_for_a_non_english_interface_only() {
     // a currency symbol with an LCID keeps both jobs
     assert_eq!(show(3.5, "[$₽-419] 0.0", NumLocale::Ru), "₽ 3,5");
 }
+
+/// Excel uz shows the Windows marks for `AM/PM` (measured, docs/phase3/numlocale.md), and what a cell shows
+/// reads back as the same time (a CSV written and opened again).
+#[test]
+fn am_pm_marks_follow_the_locale_and_read_back() {
+    let (am, pm) = (10.5 / 24.0, 15.0 / 24.0 + 4.0 / 1440.0);
+    for (loc, a, p) in [
+        (NumLocale::EnUs, "10:30 AM", "3:04 PM"),
+        (NumLocale::Ru, "10:30 AM", "3:04 PM"),
+        (NumLocale::UzLatn, "10:30 TO", "3:04 TK"),
+        (NumLocale::UzCyrl, "10:30 ТО", "3:04 ТК"),
+    ] {
+        assert_eq!(show(am, "h:mm AM/PM", loc), a, "{loc:?}");
+        assert_eq!(show(pm, "h:mm AM/PM", loc), p, "{loc:?}");
+        for (v, code) in [(am, "h:mm AM/PM"), (pm, "h:mm AM/PM"), (D + pm, "dd.mm.yyyy h:mm AM/PM")] {
+            if loc == NumLocale::EnUs && v > 1.0 {
+                continue;
+            }
+            let text = show(v, code, loc);
+            let back = gridcraft_core::parse::parse_input_in(&text, DateSystem::D1900, loc).value;
+            assert!(matches!(back, Value::Number(n) if (n - v).abs() < 1e-9), "{loc:?} {text}: {back:?}");
+        }
+    }
+    let read = |s: &str| gridcraft_core::parse::parse_input_in(s, DateSystem::D1900, NumLocale::UzLatn).value;
+    assert_eq!(read("5 to"), Value::text("5 to"));
+    assert!(matches!(read("3:04 PM"), Value::Number(_)));
+}

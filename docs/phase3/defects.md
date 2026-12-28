@@ -119,7 +119,7 @@ changes a stored value: the converter's outputs (xlsx, csv) keep the same number
 - Fix: two strings per uz locale in `NumLocale`, used by `DatePart::AmPm`, plus a golden row per uz locale. A carried gridcraft
   patch with a REGISTER row.
 - Severity low: only the 12-hour format codes are affected, and only in the display, CSV and PDF text.
-- **Carried to Phase 8.**
+- **Fixed 2026-12-28 (Phase 8, gridcraft/0944).** The marks are also read back, so a CSV written in uz keeps its times.
 
 ### D9. Auto-assigned formats of typed dates and times differ from Excel uz
 

@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: AM/PM formats show the Uzbek marks for uz readers, and typed marks are read
+
+D8 (docs/phase3/defects.md): Excel uz shows `3:04 TK` (Cyrillic `ТК`) for `h:mm AM/PM`, ours showed `3:04 PM`. `NumLocale::am_pm` holds the marks, the renderer uses them, and `localize` reads them back when the text has a colon, so a CSV written in uz opens with the same times. En-US and ru are unchanged. Test `am_pm_marks_follow_the_locale_and_read_back`.
+---
+
+diff --git a/crates/core/src/locale.rs b/crates/core/src/locale.rs
+index 0a9eefd6..6e4e1b73 100644
+--- a/crates/core/src/locale.rs
++++ b/crates/core/src/locale.rs
+@@ -111,6 +111,16 @@ impl NumLocale {
+         }
+     }
+ 
++    /// The morning and afternoon marks of `AM/PM` formats: Excel uz shows the Windows ones (office patch 0944).
++    /// Windows has none for ru, and Excel shows the English ones there.
++    pub fn am_pm(self) -> [&'static str; 2] {
++        match self {
++            NumLocale::EnUs | NumLocale::Ru => ["AM", "PM"],
++            NumLocale::UzLatn => ["TO", "TK"],
++            NumLocale::UzCyrl => ["ТО", "ТК"],
++        }
++    }
++
+     /// What the built-in date formats show as. Excel shows ids 14-17 and 22 in the reader's own forms
+     /// (measured on ru-RU: `10.12.2026`-style `dd.mm.yyyy`, `12.окт.26`, `12.окт`, `окт.26`, `dd.mm.yyyy h:mm`); the
+     /// stored code never changes. `None` keeps the code (en-US, and every other code). Q1 (owner, 2026-10-21): uz is like ru.
+diff --git a/crates/core/src/parse.rs b/crates/core/src/parse.rs
+index 26a3e9ea..e0d11d5c 100644
+--- a/crates/core/src/parse.rs
++++ b/crates/core/src/parse.rs
+@@ -70,6 +70,15 @@ fn localize(t: &str, sys: DateSystem, loc: NumLocale) -> Option<String> {
+     if let Some(inner) = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+         return localize(inner.trim(), sys, loc).map(|o| format!("({o})"));
+     }
++    // `3:04 TK`, as an `AM/PM` format shows it in uz; the colon keeps a number and a word (`5 to`) text.
++    if t.contains(':') && loc.am_pm() != NumLocale::EnUs.am_pm() {
++        let upper = t.to_uppercase();
++        for (own, en) in loc.am_pm().into_iter().zip(NumLocale::EnUs.am_pm()) {
++            if let Some(time) = upper.strip_suffix(own).filter(|x| x.trim_end().ends_with(|c: char| c.is_ascii_digit())) {
++                return localize(&format!("{} {en}", time.trim_end()), sys, loc);
++            }
++        }
++    }
+     let ok = |o: String| parse_numeric(&o, sys).is_some().then_some(o);
+     if let Some(d) = localize_date(t, loc).and_then(ok) {
+         return Some(d);
+diff --git a/crates/numfmt/src/render.rs b/crates/numfmt/src/render.rs
+index 46d28406..33787b94 100644
+--- a/crates/numfmt/src/render.rs
++++ b/crates/numfmt/src/render.rs
+@@ -130,7 +130,7 @@ pub(crate) fn render_date(sec: &Section, v: f64, sys: DateSystem, loc: NumLocale
+                     DatePart::ElapsedH(n) => pad(total_ms / 3_600_000, n),
+                     DatePart::ElapsedM(n) => pad(total_ms / 60_000, n),
+                     DatePart::ElapsedS(n) => pad(total_ms / 1000, n),
+-                    DatePart::AmPm => (if hour >= 12 { "PM" } else { "AM" }).to_string(),
++                    DatePart::AmPm => names.am_pm()[usize::from(hour >= 12)].to_string(),
+                     DatePart::AP(a, p) => (if hour >= 12 { p } else { a }).to_string(),
+                 };
+                 out.push(&s);
+diff --git a/crates/numfmt/tests/locale_names.rs b/crates/numfmt/tests/locale_names.rs
+index 3a95ba0a..fc24aee8 100644
+--- a/crates/numfmt/tests/locale_names.rs
++++ b/crates/numfmt/tests/locale_names.rs
+@@ -48,3 +48,30 @@ fn locale_tags_name_months_for_a_non_english_interface_only() {
+     // a currency symbol with an LCID keeps both jobs
+     assert_eq!(show(3.5, "[$₽-419] 0.0", NumLocale::Ru), "₽ 3,5");
+ }
++
++/// Excel uz shows the Windows marks for `AM/PM` (measured, docs/phase3/numlocale.md), and what a cell shows
++/// reads back as the same time (a CSV written and opened again).
++#[test]
++fn am_pm_marks_follow_the_locale_and_read_back() {
++    let (am, pm) = (10.5 / 24.0, 15.0 / 24.0 + 4.0 / 1440.0);
++    for (loc, a, p) in [
++        (NumLocale::EnUs, "10:30 AM", "3:04 PM"),
++        (NumLocale::Ru, "10:30 AM", "3:04 PM"),
++        (NumLocale::UzLatn, "10:30 TO", "3:04 TK"),
++        (NumLocale::UzCyrl, "10:30 ТО", "3:04 ТК"),
++    ] {
++        assert_eq!(show(am, "h:mm AM/PM", loc), a, "{loc:?}");
++        assert_eq!(show(pm, "h:mm AM/PM", loc), p, "{loc:?}");
++        for (v, code) in [(am, "h:mm AM/PM"), (pm, "h:mm AM/PM"), (D + pm, "dd.mm.yyyy h:mm AM/PM")] {
++            if loc == NumLocale::EnUs && v > 1.0 {
++                continue;
++            }
++            let text = show(v, code, loc);
++            let back = gridcraft_core::parse::parse_input_in(&text, DateSystem::D1900, loc).value;
++            assert!(matches!(back, Value::Number(n) if (n - v).abs() < 1e-9), "{loc:?} {text}: {back:?}");
++        }
++    }
++    let read = |s: &str| gridcraft_core::parse::parse_input_in(s, DateSystem::D1900, NumLocale::UzLatn).value;
++    assert_eq!(read("5 to"), Value::text("5 to"));
++    assert!(matches!(read("3:04 PM"), Value::Number(_)));
++}
