@@ -154,6 +154,9 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
     }
     doc.body.clear();
     doc.styles = fmt::stylesheet(&raw_styles, &fonts);
+    if let Some(font) = fib.pair(fib::pair::STSHF).and_then(|(f, l)| stsh::default_font(&table, f, l)).and_then(|i| fonts.get(i)) {
+        doc.styles.default_chr.font = Some(font.clone());
+    }
     doc.numbering = list::parse(&table, &fib, &fonts);
     let sheet: StyleSheet = doc.styles.clone();
     let sects = sections::parse(&word, &table, &fib);

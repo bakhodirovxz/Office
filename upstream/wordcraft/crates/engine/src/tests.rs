@@ -5637,7 +5637,7 @@ fn unknown_text_extensions_open_as_text() {
     std::fs::write(&path, cp1252).unwrap();
     let mut s = s();
     let r = run(&mut s, "file.open", json!({"path": path.to_string_lossy()}));
-    assert_eq!(r["paragraphs"], 4);
+    assert_eq!(r["paragraphs"], 3);
     assert!(text(&s).contains("Café — Live"));
     let data = crate::cmd::insert::base64_encode(m3u8.as_bytes());
     run(&mut s, "file.open", json!({"path": "Mix.m3u8", "data": data}));

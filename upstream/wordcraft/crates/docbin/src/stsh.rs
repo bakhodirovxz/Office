@@ -105,6 +105,15 @@ pub(crate) fn parse(table: &[u8], fc: u32, lcb: u32) -> Result<Vec<RawStyle>, Do
     Ok(out)
 }
 
+/// The document's default font (`ftcAsci` of the `Stshif`, [MS-DOC] §2.9.273): the font table
+/// index text has when no style or run names a font. `None` when the header is too short.
+pub(crate) fn default_font(table: &[u8], fc: u32, lcb: u32) -> Option<usize> {
+    let stsh = table.get(fc as usize..(fc as usize).checked_add(lcb as usize)?)?;
+    let cb = usize::from(u16::from_le_bytes([*stsh.first()?, *stsh.get(1)?]));
+    let ftc = stsh.get(2..2 + cb)?.get(12..14)?;
+    Some(usize::from(u16::from_le_bytes([ftc[0], ftc[1]])))
+}
+
 /// Font names from the `SttbfFfn` at `table[fc..fc+lcb]` ([MS-DOC] §2.9.286): an STTB
 /// (§2.2.4) whose entries are FFN records (§2.9.82). Each entry is a length (`cchData`: a
 /// one-byte byte count in the non-extended table the spec requires, a two-byte count of

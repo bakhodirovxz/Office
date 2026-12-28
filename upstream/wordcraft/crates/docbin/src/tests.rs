@@ -2330,3 +2330,15 @@ fn sprm_t_cell_width_twips_and_percentage() {
     assert_eq!(table.rows[0].cells[1].props.width, Some(72.0));
     assert_eq!(table.rows[0].cells[2].props.width_pct, Some(50.0));
 }
+
+/// The default font is `ftcAsci` of the stylesheet header, not the first name of the font table (which
+/// Word nearly always makes Times New Roman). A Word 97 header cut short names none.
+#[test]
+fn default_font_comes_from_the_stylesheet_header() {
+    let mut stshi = vec![0u8; 18];
+    stshi[12] = 4; // ftcAsci
+    let table = [&[0xAA, 0xAA], (stshi.len() as u16).to_le_bytes().as_slice(), &stshi].concat();
+    assert_eq!(crate::stsh::default_font(&table, 2, 20), Some(4));
+    assert_eq!(crate::stsh::default_font(&stsh_bytes(&[]), 0, 6), None);
+    assert_eq!(crate::stsh::default_font(&table, 2, 900), None);
+}
