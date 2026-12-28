@@ -1,26 +1,34 @@
-//! Data-only OpenDocument Spreadsheet import. Formula caches become constants; styles and
-//! other ODF features are deliberately not translated. All fixtures are authored in Rust.
+//! OpenDocument Spreadsheet import: values, formulas, cell and page styles, conditional formats and
+//! names (`ods_look` reads what the styles and the formulas mean). All fixtures are authored in Rust.
 //! Format reference: ODF 1.3, part 3, sections 6.1 and 9.1:
 //! <https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html>.
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month, serial_from_ymd};
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
+use gridcraft_formula::adjust::shift_relative_wrapping;
+use gridcraft_model::style::StyleTable;
+use gridcraft_model::{
+    Anchor, AnchorMode, AutoFilter, Cell, CondFormat, DefinedName, FormulaRuns, Image, LineInfo, NumFmt, Sheet, StyleId, Workbook,
+};
 use quick_xml::NsReader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::ResolveResult;
 
+use crate::ods_look::{Condition, Looks, address, formula, px};
 use crate::package::{MAX_ENTRIES, Package};
+use crate::xml::start_el;
 use crate::{IoError, ReadReport};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 const OFFICE: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const TABLE: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 const TEXT: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+const DRAW: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 const CALC_EXT: &[u8] = b"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0";
 const MANIFEST: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 const MAX_CELLS: u64 = 1_000_000;
@@ -28,6 +36,13 @@ const MAX_MERGES: u64 = 100_000;
 const MAX_CELL_TEXT: usize = 1024 * 1024;
 const MAX_TEXT: u64 = 64 * 1024 * 1024;
 const MAX_SHEETS: usize = 1024;
+/// Charts and pictures read, and the bytes of the pictures.
+const MAX_OBJECTS: usize = 4096;
+const MAX_PICTURES: usize = 256 * 1024 * 1024;
+/// Blank cells kept for their look alone.
+const MAX_STYLED_BLANKS: u64 = 200_000;
+/// A run of lines this long is the rest of the sheet: it says what a default line is.
+const REST: u32 = 200;
 
 /// Reads only the small, exact mimetype entry, including when the ZIP uses compression.
 /// Looking at a filename or at arbitrary bytes inside the archive is not sufficient.
@@ -44,9 +59,9 @@ pub(crate) fn has_mimetype(bytes: &[u8]) -> bool {
     (&mut file).take(MIME.len() as u64 + 1).read_to_end(&mut value).is_ok() && value == MIME
 }
 
-/// Imports ODS sheets, typed values, displayed text and merges. Cached formula results are
-/// imported as constants, so editing their inputs does not recalculate the original formula.
-/// Always inspect the returned warnings. Saving to ODS is not supported.
+/// Imports ODS sheets: values, formulas, merges, styles, conditional formats, names and page setup.
+/// A formula with no counterpart keeps its saved result as a constant. Always inspect the returned
+/// warnings. Saving to ODS is not supported.
 pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     let mut package = Package::open(bytes)?;
     if !has_mimetype(bytes) {
@@ -56,12 +71,101 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         check_manifest(&manifest)?;
     }
     let content = package.read("content.xml")?.ok_or_else(|| IoError::Format("ODS content.xml is missing".into()))?;
-    let mut import = Import::new();
+    let mut looks = Looks::default();
+    let mut lost = false;
+    for part in [package.read("styles.xml")?.as_deref(), Some(content.as_slice())].into_iter().flatten() {
+        lost |= looks.read(part).is_err();
+    }
+    let mut import = Import::new(looks);
+    if lost {
+        import.report.warn("Some ODS styles are damaged and were not read.");
+    }
     import.parse(&content)?;
     if import.wb.sheets.is_empty() {
         return Err(IoError::Format("ODS contains no worksheets".into()));
     }
+    objects(&mut package, &mut import)?;
+    if let Some(settings) = package.read("settings.xml")? {
+        view_settings(&settings, &mut import.wb);
+    }
     Ok((import.wb, import.report))
+}
+
+/// Reads the charts and pictures the sheets show.
+fn objects(package: &mut Package, import: &mut Import) -> Result<(), IoError> {
+    let mut left = MAX_PICTURES;
+    for f in std::mem::take(&mut import.frames) {
+        let part = |href: &str| href.trim_start_matches("./").trim_end_matches('/').to_string();
+        let chart = match &f.object {
+            Some(object) => package.read(&format!("{}/content.xml", part(object)))?.and_then(|xml| crate::ods_chart::chart(&xml)),
+            None => None,
+        };
+        // An object that is no chart may come with a picture of itself.
+        let picture = match (&chart, &f.image) {
+            (None, Some(image)) => package.read(&part(image))?,
+            _ => None,
+        };
+        let mime = match picture.as_deref() {
+            Some([0x89, b'P', b'N', b'G', ..]) => "image/png",
+            Some([0xFF, 0xD8, 0xFF, ..]) => "image/jpeg",
+            _ => "",
+        };
+        let id = import.wb.next_object_id();
+        let Some(sheet) = import.wb.sheet_mut(f.sheet) else { continue };
+        let (cell, dx, dy) = match f.cell {
+            Some(cell) => (cell, f.x, f.y),
+            None => {
+                let cell = CellRef::new(sheet.row_at(f.y), sheet.col_at(f.x));
+                (cell, f.x - sheet.col_left(cell.col), f.y - sheet.row_top(cell.row))
+            }
+        };
+        let anchor = Anchor { cell, dx: dx as f32, dy: dy as f32, width: f.width as f32, height: f.height as f32, mode: f.mode };
+        match (chart, picture) {
+            (Some(chart), _) => sheet.charts.push(gridcraft_model::Chart { id, anchor, ..chart }),
+            (None, Some(data)) if !mime.is_empty() && data.len() <= left => {
+                left -= data.len();
+                sheet.images.push(Image { id, anchor, data, mime: mime.into(), alt: f.name });
+            }
+            _ => import.report.warn("Some ODS charts, pictures or other objects are of a kind that is not imported."),
+        }
+    }
+    Ok(())
+}
+
+/// The active sheet, zoom, gridlines and frozen panes from `settings.xml`.
+fn view_settings(part: &[u8], wb: &mut Workbook) {
+    use crate::xml::El;
+    fn find<'a>(el: &'a El, name: &str) -> Option<&'a El> {
+        el.children.iter().find_map(|c| if c.attr("name") == Some(name) { Some(c) } else { find(c, name) })
+    }
+    let Ok(root) = crate::xml::parse(part) else { return };
+    let Some(views) = find(&root, "Views") else { return };
+    if let Some(i) = find(views, "ActiveTable").and_then(|t| wb.sheets.iter().position(|s| s.name == t.text)) {
+        wb.active_sheet = i;
+    }
+    for table in find(views, "Tables").into_iter().flat_map(|t| &t.children) {
+        let Some(i) = wb.sheets.iter().position(|s| Some(s.name.as_str()) == table.attr("name")) else { continue };
+        let Some(sheet) = wb.sheet_mut(i) else { continue };
+        let number = |name: &str| find(table, name).and_then(|v| v.text.trim().parse::<u32>().ok());
+        if let Some(zoom) = number("ZoomValue") {
+            sheet.zoom = zoom.clamp(10, 400) as u16;
+        }
+        if let Some(grid) = find(table, "ShowGrid") {
+            sheet.show_gridlines = grid.text.trim() == "true";
+        }
+        // Mode 2 is a frozen split, its position the first line below or right of it.
+        let frozen = |axis: &str, max: u32| {
+            number(&format!("{axis}SplitMode"))
+                .filter(|m| *m == 2)
+                .and_then(|_| number(&format!("{axis}SplitPosition")))
+                .filter(|n| *n < max)
+                .unwrap_or(0)
+        };
+        let (rows, cols) = (frozen("Vertical", MAX_ROWS), frozen("Horizontal", MAX_COLS));
+        if rows > 0 || cols > 0 {
+            sheet.freeze = Some((rows, cols));
+        }
+    }
 }
 
 fn is_ns(ns: ResolveResult<'_>, expected: &[u8]) -> bool {
@@ -142,7 +246,21 @@ enum Tag {
     Body,
     Spreadsheet,
     Table,
+    Columns,
+    HeaderColumns,
+    Column,
     Rows,
+    HeaderRows,
+    RowGroup,
+    NamedExpressions,
+    NamedExpression,
+    DatabaseRange,
+    ConditionalFormat,
+    Condition,
+    Shapes,
+    Frame,
+    Object,
+    Picture,
     Row,
     Cell,
     Covered,
@@ -168,10 +286,34 @@ fn tag(reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>) -> Tag {
     if is_ns(ns.clone(), TABLE) {
         return match local {
             b"table" => Tag::Table,
-            b"table-row-group" | b"table-header-rows" | b"table-rows" => Tag::Rows,
+            b"table-column-group" | b"table-columns" => Tag::Columns,
+            b"table-header-columns" => Tag::HeaderColumns,
+            b"table-column" => Tag::Column,
+            b"table-row-group" => Tag::RowGroup,
+            b"table-header-rows" => Tag::HeaderRows,
+            b"table-rows" => Tag::Rows,
+            b"shapes" => Tag::Shapes,
+            b"named-expressions" => Tag::NamedExpressions,
+            b"named-range" | b"named-expression" => Tag::NamedExpression,
+            b"database-range" => Tag::DatabaseRange,
             b"table-row" => Tag::Row,
             b"table-cell" => Tag::Cell,
             b"covered-table-cell" => Tag::Covered,
+            _ => Tag::Other,
+        };
+    }
+    if is_ns(ns.clone(), DRAW) {
+        return match local {
+            b"frame" => Tag::Frame,
+            b"object" => Tag::Object,
+            b"image" => Tag::Picture,
+            _ => Tag::Other,
+        };
+    }
+    if is_ns(ns.clone(), CALC_EXT) {
+        return match local {
+            b"conditional-format" => Tag::ConditionalFormat,
+            b"condition" => Tag::Condition,
             _ => Tag::Other,
         };
     }
@@ -188,16 +330,43 @@ fn tag(reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>) -> Tag {
     Tag::Other
 }
 
+/// A chart or a picture: what it shows and where it is, in pixels from its cell or its sheet.
+struct Frame {
+    sheet: usize,
+    cell: Option<CellRef>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    mode: AnchorMode,
+    name: String,
+    object: Option<String>,
+    image: Option<String>,
+}
 struct SheetDraft {
     sheet: Sheet,
     depth: usize,
     row: u32,
+    col: u32,
+    /// Column runs: the first column, the one after the last, and the style of cells that name none.
+    cols: Vec<(u32, u32, String)>,
+    lines: [Vec<(u32, u32, LineInfo)>; 2],
+    runs: FormulaRuns,
+    /// The cells of each style with conditions, by its name.
+    mapped: Vec<(String, Vec<RangeRef>)>,
+    /// The cells the conditions being read are for.
+    target: Vec<RangeRef>,
 }
 struct RowDraft {
     depth: usize,
     repeat: u32,
     col: u32,
     cells: Vec<RepeatedCell>,
+    info: LineInfo,
+    /// A page starts at it.
+    breaks: bool,
+    style: Option<String>,
+    mapped: Vec<(String, u32, u32)>,
 }
 struct RepeatedCell {
     col: u32,
@@ -205,6 +374,7 @@ struct RepeatedCell {
     width: u32,
     height: u32,
     cell: Cell,
+    formula: Option<(gridcraft_formula::Expr, Option<(u32, u32)>)>,
 }
 struct CellDraft {
     depth: usize,
@@ -214,7 +384,10 @@ struct CellDraft {
     covered: bool,
     kind: Option<String>,
     raw: Option<String>,
-    formula: bool,
+    formula: Option<String>,
+    /// The rows and columns of an array formula.
+    matrix: Option<(u32, u32)>,
+    style: Option<String>,
     text: String,
     paragraph: Option<usize>,
     paragraphs: usize,
@@ -231,17 +404,51 @@ struct Import {
     cells: u64,
     merges: u64,
     text: u64,
-    formats: Vec<(&'static str, StyleId)>,
+    blanks: u64,
+    looks: Looks,
+    /// Cell styles by name: the model's, and whether it has conditions.
+    styles: HashMap<String, (StyleId, bool)>,
+    formats: Vec<(&'static str, StyleId, StyleId)>,
+    filters: Vec<(Option<String>, RangeRef)>,
+    frames: Vec<Frame>,
     spreadsheet_seen: bool,
 }
 
 impl Import {
-    fn new() -> Self {
+    fn new(looks: Looks) -> Self {
         let mut wb = Workbook::new();
         wb.sheets.clear();
+        wb.styles = StyleTable::with_default(looks.cell("Default"));
         let mut report = ReadReport::default();
-        report.warn("ODS data-only import: formulas become their saved results and will not recalculate. Source formatting, charts, images and other features are not imported. Save a new .xlsx file; ODS saving is not supported.");
-        Self { wb, report, stack: vec![], sheet: None, row: None, cell: None, cells: 0, merges: 0, text: 0, formats: vec![], spreadsheet_seen: false }
+        report.warn("ODS import: comments, links, shapes and data validation are not imported. Save a new .xlsx file; ODS saving is not supported.");
+        Self {
+            wb,
+            report,
+            stack: vec![],
+            sheet: None,
+            row: None,
+            cell: None,
+            cells: 0,
+            merges: 0,
+            text: 0,
+            blanks: 0,
+            looks,
+            styles: HashMap::new(),
+            formats: vec![],
+            filters: vec![],
+            frames: vec![],
+            spreadsheet_seen: false,
+        }
+    }
+
+    /// The model's style for a cell style of the file, and whether it has conditions.
+    fn style(&mut self, name: &str) -> (StyleId, bool) {
+        if let Some(known) = self.styles.get(name) {
+            return *known;
+        }
+        let made = (self.wb.styles.intern(self.looks.cell(name)), !self.looks.conditions(name).is_empty());
+        self.styles.insert(name.to_string(), made);
+        made
     }
 
     fn parse(&mut self, bytes: &[u8]) -> Result<(), IoError> {
@@ -326,11 +533,95 @@ impl Import {
                 }
                 let mut sheet = Sheet::new(name);
                 sheet.print.paper.clear();
-                self.sheet = Some(SheetDraft { sheet, depth, row: 0 });
+                if let Some(style) = attr(reader, e, TABLE, b"style-name")? {
+                    self.looks.sheet(&style, &mut sheet);
+                }
+                if let Some(ranges) = attr(reader, e, TABLE, b"print-ranges")? {
+                    let mut all = ranges.split_whitespace();
+                    // shortcut: a sheet name with a space splits here and gives no area, read quoted names when a file has one.
+                    sheet.print.print_area = all.next().filter(|_| all.next().is_none()).and_then(address).map(|(_, r)| r);
+                }
+                let draft = SheetDraft {
+                    sheet,
+                    depth,
+                    row: 0,
+                    col: 0,
+                    cols: vec![],
+                    lines: [vec![], vec![]],
+                    runs: FormulaRuns::default(),
+                    mapped: vec![],
+                    target: vec![],
+                };
+                self.sheet = Some(draft);
             }
-            Tag::Row if self.sheet.as_ref().is_some_and(|s| self.stack.get(s.depth + 1..).is_some_and(|p| p.iter().all(|t| *t == Tag::Rows))) => {
-                self.row =
-                    Some(RowDraft { depth, repeat: positive(attr(reader, e, TABLE, b"number-rows-repeated")?, 1, u32::MAX)?, col: 0, cells: vec![] });
+            Tag::Column if self.within(&[Tag::Columns, Tag::HeaderColumns]) => self.column(&start_el(e))?,
+            Tag::Row if self.within(&[Tag::Rows, Tag::HeaderRows, Tag::RowGroup]) => {
+                let el = start_el(e);
+                let mut info = self.line("table-row", &el);
+                info.outline = self.stack.iter().filter(|t| **t == Tag::RowGroup).count().min(7) as u8;
+                self.row = Some(RowDraft {
+                    depth,
+                    repeat: positive(attr(reader, e, TABLE, b"number-rows-repeated")?, 1, u32::MAX)?,
+                    col: 0,
+                    cells: vec![],
+                    info,
+                    breaks: el.attr("style-name").is_some_and(|n| self.looks.line("table-row", n).2),
+                    style: attr(reader, e, TABLE, b"default-cell-style-name")?,
+                    mapped: vec![],
+                });
+            }
+            Tag::NamedExpression if self.stack.last() == Some(&Tag::NamedExpressions) => self.name(&start_el(e)),
+            Tag::Frame if self.sheet.is_some() && matches!(self.stack.last(), Some(Tag::Cell | Tag::Shapes)) && self.frames.len() < MAX_OBJECTS => {
+                let el = start_el(e);
+                let place = self.sheet.as_ref().zip(self.row.as_ref()).filter(|_| self.stack.last() == Some(&Tag::Cell));
+                let cell = place.map(|(s, r)| CellRef::new(s.row.min(MAX_ROWS - 1), r.col.min(MAX_COLS - 1)));
+                let at = |key: &str, max: f64| el.attr(key).and_then(px).unwrap_or(0.0).clamp(0.0, max);
+                self.frames.push(Frame {
+                    sheet: self.wb.sheets.len(),
+                    cell,
+                    x: at("x", 1e8),
+                    y: at("y", 1e8),
+                    width: at("width", 1e5),
+                    height: at("height", 1e5),
+                    mode: if el.attr("end-cell-address").is_some() { AnchorMode::MoveAndSize } else { AnchorMode::MoveOnly },
+                    name: el.attr("name").unwrap_or_default().to_string(),
+                    object: None,
+                    image: None,
+                });
+            }
+            Tag::Object | Tag::Picture if self.stack.last() == Some(&Tag::Frame) => {
+                let at = (self.sheet.is_some() && self.stack.iter().rev().nth(1).is_some_and(|t| matches!(t, Tag::Cell | Tag::Shapes)))
+                    .then(|| self.frames.last_mut())
+                    .flatten();
+                if let Some(frame) = at {
+                    let slot = if t == Tag::Object { &mut frame.object } else { &mut frame.image };
+                    if slot.is_none() {
+                        *slot = start_el(e).attr("href").map(str::to_string);
+                    }
+                }
+            }
+            Tag::DatabaseRange => {
+                let el = start_el(e);
+                if el.attr_bool("display-filter-buttons") == Some(true) {
+                    self.filters.extend(el.attr("target-range-address").and_then(address));
+                }
+            }
+            Tag::ConditionalFormat => {
+                if let Some(sheet) = self.sheet.as_mut() {
+                    let el = start_el(e);
+                    sheet.target =
+                        el.attr("target-range-address").into_iter().flat_map(str::split_whitespace).filter_map(address).map(|(_, r)| r).collect();
+                }
+            }
+            Tag::Condition => {
+                let el = start_el(e);
+                let rule = el.attr("value").and_then(|v| self.looks.condition(v, &el));
+                if let Some(sheet) = self.sheet.as_mut() {
+                    match rule {
+                        Some(rule) => add_rules(&mut sheet.sheet, sheet.target.clone(), vec![rule]),
+                        None => self.report.warn(LOST_CONDITIONS),
+                    }
+                }
             }
             Tag::Cell | Tag::Covered if self.row.as_ref().is_some_and(|r| depth == r.depth + 1) => {
                 let kind = if attr(reader, e, CALC_EXT, b"value-type")?.as_deref() == Some("error") {
@@ -353,7 +644,13 @@ impl Import {
                     covered: t == Tag::Covered,
                     kind,
                     raw: attr(reader, e, OFFICE, key)?,
-                    formula: attr(reader, e, TABLE, b"formula")?.is_some(),
+                    formula: attr(reader, e, TABLE, b"formula")?,
+                    matrix: match (attr(reader, e, TABLE, b"number-matrix-rows-spanned")?, attr(reader, e, TABLE, b"number-matrix-columns-spanned")?)
+                    {
+                        (None, None) => None,
+                        (rows, cols) => Some((positive(rows, 1, MAX_ROWS)?, positive(cols, 1, MAX_COLS)?)),
+                    },
+                    style: attr(reader, e, TABLE, b"style-name")?,
                     text: String::new(),
                     paragraph: None,
                     paragraphs: 0,
@@ -407,6 +704,72 @@ impl Import {
         Ok(())
     }
 
+    /// Whether the elements between the sheet and here are all of `groups`.
+    fn within(&self, groups: &[Tag]) -> bool {
+        self.sheet.as_ref().is_some_and(|s| self.stack.get(s.depth + 1..).is_some_and(|p| p.iter().all(|t| groups.contains(t))))
+    }
+
+    /// The size and visibility of a column or a row.
+    fn line(&self, family: &str, el: &crate::xml::El) -> LineInfo {
+        let (size, custom, _) = el.attr("style-name").map_or((None, false, false), |n| self.looks.line(family, n));
+        let hidden = matches!(el.attr("visibility"), Some("collapse" | "filter"));
+        LineInfo { size, hidden, custom: custom && family == "table-row", ..LineInfo::default() }
+    }
+
+    fn column(&mut self, el: &crate::xml::El) -> Result<(), IoError> {
+        let repeat = positive(el.attr("number-columns-repeated").map(str::to_string), 1, u32::MAX)?;
+        let name = el.attr("default-cell-style-name").unwrap_or("Default").to_string();
+        let mut info = self.line("table-column", el);
+        info.outline = self.stack.iter().filter(|t| **t == Tag::Columns).count().min(7) as u8;
+        let style = self.style(&name).0;
+        info.style = Some(style).filter(|s| *s != StyleId::DEFAULT);
+        let breaks = el.attr("style-name").is_some_and(|n| self.looks.line("table-column", n).2);
+        let header = self.stack.last() == Some(&Tag::HeaderColumns);
+        let Some(sheet) = self.sheet.as_mut() else { return Ok(()) };
+        let (first, end) = (sheet.col, sheet.col.saturating_add(repeat).min(MAX_COLS));
+        if first < end {
+            sheet.cols.push((first, end, name));
+            sheet.lines[0].push((first, end, info));
+            if breaks && first > 0 {
+                sheet.sheet.print.col_breaks.push(first);
+            }
+            if header {
+                let from = sheet.sheet.print.title_cols.map_or(first, |(a, _)| a);
+                sheet.sheet.print.title_cols = Some((from, end - 1));
+            }
+        }
+        sheet.col = end;
+        Ok(())
+    }
+
+    /// A named range or expression, or the print area and titles Excel keeps as names.
+    fn name(&mut self, el: &crate::xml::El) {
+        let Some(name) = el.attr("name") else { return };
+        let text = match (el.attr("cell-range-address"), el.attr("expression")) {
+            (Some(range), _) => formula(&format!("of:=[{range}]")),
+            (None, Some(text)) => formula(&if text.contains(":=") { text.to_string() } else { format!("of:={text}") }),
+            _ => None,
+        };
+        let base = el.attr("base-cell-address").and_then(address).map_or(CellRef::new(0, 0), |(_, r)| r.start);
+        let expr = text.as_deref().and_then(|t| gridcraft_formula::parse(t).ok());
+        let (Some(text), Some(expr)) = (text, expr) else {
+            self.report.warn("Some ODS names use features with no counterpart and were skipped.");
+            return;
+        };
+        match (name, self.sheet.as_mut()) {
+            ("Print_Area", Some(s)) => s.sheet.print.print_area = crate::read::parse_print_area(&text),
+            ("Print_Titles", Some(s)) => (s.sheet.print.title_rows, s.sheet.print.title_cols) = crate::read::parse_print_titles(&text),
+            ("_FilterDatabase" | "_xlnm._FilterDatabase", _) => {}
+            (_, sheet) => self.wb.names.push(DefinedName {
+                name: name.to_string(),
+                scope: sheet.map(|_| self.wb.sheets.len()),
+                formula: gridcraft_formula::print(&shift_relative_wrapping(expr, -i64::from(base.row), -i64::from(base.col))),
+                comment: String::new(),
+                hidden: false,
+            }),
+        }
+    }
+
     fn captures_text(&self) -> bool {
         self.cell
             .as_ref()
@@ -453,32 +816,105 @@ impl Import {
         if self.sheet.as_ref().is_some_and(|s| s.depth == depth)
             && let Some(sheet) = self.sheet.take()
         {
-            self.wb.sheets.push(Arc::new(sheet.sheet));
+            let sheet = self.finish_sheet(sheet);
+            self.wb.sheets.push(Arc::new(sheet));
+        }
+        if self.stack.is_empty() {
+            for (name, range) in std::mem::take(&mut self.filters) {
+                if let Some(i) = self.wb.sheets.iter().position(|s| Some(&s.name) == name.as_ref())
+                    && let Some(sheet) = self.wb.sheet_mut(i)
+                {
+                    sheet.autofilter = Some(AutoFilter { range, criteria: vec![] });
+                }
+            }
         }
         Ok(())
+    }
+
+    fn finish_sheet(&mut self, draft: SheetDraft) -> Sheet {
+        let SheetDraft { mut sheet, lines: [cols, rows], mapped, .. } = draft;
+        let rest =
+            |lines: &[(u32, u32, LineInfo)]| lines.iter().rev().find(|(a, b, _)| b - a >= REST).and_then(|(_, _, i)| i.size.filter(|_| !i.hidden));
+        sheet.default_col_width = rest(&cols).unwrap_or(sheet.default_col_width);
+        sheet.default_row_height = rest(&rows).unwrap_or(sheet.default_row_height);
+        for (lines, map, usual) in [(cols, &mut sheet.cols, sheet.default_col_width), (rows, &mut sheet.rows, sheet.default_row_height)] {
+            for (first, end, mut info) in lines {
+                if info.size.is_some_and(|s| (s - usual).abs() <= 0.5) {
+                    (info.size, info.custom) = (None, false);
+                }
+                if info != LineInfo::default() && first < end {
+                    map.insert_span(first, end - 1, info);
+                }
+            }
+        }
+        // LibreOffice writes its conditions both ways; its own way holds more.
+        if sheet.cond_formats.is_empty() {
+            for (name, ranges) in mapped {
+                add_rules(&mut sheet, ranges, self.looks.conditions(&name));
+            }
+        }
+        sheet
     }
 
     fn finish_cell(&mut self) -> Result<(), IoError> {
         let Some(draft) = self.cell.take() else { return Ok(()) };
-        let cell = self.convert(&draft);
+        let formula = draft.formula.as_deref().and_then(formula).and_then(|t| gridcraft_formula::parse(&t).ok());
+        let (value, format) = self.convert(&draft, formula.is_some());
         let (width, height) = if draft.covered { (1, 1) } else { (draft.width, draft.height) };
-        let Some(row) = self.row.as_mut() else { return Ok(()) };
-        let kept = !cell.is_blank() || width > 1 || height > 1;
+        let Some(first) = self.row.as_ref().map(|r| r.col) else { return Ok(()) };
+        let data = value != Value::Empty || formula.is_some() || width > 1 || height > 1;
         // Writers pad rows with blank repeats up to their own (possibly wider) sheet edge;
         // blank cells past ours carry no data, so clip them instead of rejecting the file.
-        let end = match row.col.checked_add(draft.repeat).filter(|n| *n <= MAX_COLS) {
+        let end = match first.checked_add(draft.repeat).filter(|n| *n <= MAX_COLS) {
             Some(end) => end,
-            None if !kept => MAX_COLS,
+            None if !data => MAX_COLS,
             None => return Err(IoError::TooLarge("ODS row exceeds worksheet width".into())),
         };
-        if kept {
-            row.cells.push(RepeatedCell { col: row.col, repeat: draft.repeat, width, height, cell });
+        // A cell that names no style has the row's, or else its column's.
+        let own = draft.style.clone().or_else(|| self.row.as_ref().and_then(|r| r.style.clone()));
+        let mut col = first;
+        while col < end {
+            let run = self.sheet.as_ref().and_then(|s| s.cols.iter().find(|(a, b, _)| (*a..*b).contains(&col)));
+            let (until, column) = run.map_or((end, "Default".to_string()), |(_, b, n)| ((*b).min(end), n.clone()));
+            let name = own.clone().unwrap_or_else(|| column.clone());
+            let (id, mapped) = self.style(&name);
+            let style = format.map_or(id, |f| self.formatted(id, f));
+            let shown = style != self.style(&column).0;
+            let Some(row) = self.row.as_mut() else { return Ok(()) };
+            if mapped {
+                row.mapped.push((name, col, until - 1));
+            }
+            if !data && shown && until - col >= REST {
+                // The rest of the row: its look is the row's.
+                row.info.style = Some(style);
+            } else if data || shown {
+                let cell = Cell { style, ..Cell::value(value.clone()) };
+                let formula = formula.clone().map(|f| (f, draft.matrix));
+                row.cells.push(RepeatedCell { col, repeat: until - col, width, height, cell, formula });
+            }
+            col = until;
         }
-        row.col = end;
+        if let Some(row) = self.row.as_mut() {
+            row.col = end;
+        }
         Ok(())
     }
 
-    fn convert(&mut self, draft: &CellDraft) -> Cell {
+    /// `style` with the format of a value that names none.
+    fn formatted(&mut self, style: StyleId, code: &'static str) -> StyleId {
+        if self.wb.styles.get(style).num_fmt != NumFmt::default() {
+            return style;
+        }
+        if let Some((.., id)) = self.formats.iter().find(|(f, s, _)| *f == code && *s == style) {
+            return *id;
+        }
+        let id = self.wb.styles.derive(style, |s| s.num_fmt = NumFmt::new(code));
+        self.formats.push((code, style, id));
+        id
+    }
+
+    /// The value of a cell, and the number format it has when its style names none.
+    fn convert(&mut self, draft: &CellDraft, live: bool) -> (Value, Option<&'static str>) {
         let raw = draft.raw.as_deref();
         let mut format = None;
         let value = match draft.kind.as_deref() {
@@ -493,8 +929,10 @@ impl Import {
                 Some("false" | "0") => Some(Value::Bool(false)),
                 _ => None,
             },
-            Some("string") if raw.is_some() || draft.paragraphs > 0 || !draft.formula => Some(Value::Text(Arc::from(raw.unwrap_or(&draft.text)))),
-            Some("void") if !draft.formula => Some(Value::Empty),
+            Some("string") if raw.is_some() || draft.paragraphs > 0 || draft.formula.is_none() => {
+                Some(Value::Text(Arc::from(raw.unwrap_or(&draft.text))))
+            }
+            Some("void") if draft.formula.is_none() => Some(Value::Empty),
             Some("date") => raw.and_then(parse_date).map(|(n, f)| {
                 format = Some(f);
                 Value::Number(n)
@@ -503,26 +941,22 @@ impl Import {
                 format = Some("[h]:mm:ss.000");
                 Value::Number(n)
             }),
-            None if !draft.formula => Some(if draft.text.is_empty() { Value::Empty } else { Value::Text(Arc::from(draft.text.as_str())) }),
+            None if draft.formula.is_none() => Some(if draft.text.is_empty() { Value::Empty } else { Value::Text(Arc::from(draft.text.as_str())) }),
             _ => None,
         };
+        if live {
+            // Calculated when the workbook opens; an error's saved text is not a value.
+            return (value.unwrap_or(Value::Empty), format);
+        }
+        if draft.formula.is_some() {
+            self.report.warn("Some ODS formulas have no counterpart here; their saved results were kept as values and will not recalculate.");
+        }
         let value = value.unwrap_or_else(|| {
             self.report.warn("Some ODS values or formula caches were unsupported or missing; their displayed text (or raw value) was kept as text. A formula without either is marked [Unavailable ODS formula result].");
-            let text = if !draft.text.is_empty() { draft.text.as_str() } else if let Some(raw) = raw { raw } else if draft.formula { "[Unavailable ODS formula result]" } else { "[Unsupported ODS value]" };
+            let text = if !draft.text.is_empty() { draft.text.as_str() } else if let Some(raw) = raw { raw } else if draft.formula.is_some() { "[Unavailable ODS formula result]" } else { "[Unsupported ODS value]" };
             Value::Text(Arc::from(text))
         });
-        let style = match format {
-            Some(code) => match self.formats.iter().find(|(f, _)| *f == code) {
-                Some((_, id)) => *id,
-                None => {
-                    let id = self.wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(code));
-                    self.formats.push((code, id));
-                    id
-                }
-            },
-            None => StyleId::DEFAULT,
-        };
-        Cell { style, ..Cell::value(value) }
+        (value, format)
     }
 
     fn finish_row(&mut self) -> Result<(), IoError> {
@@ -534,15 +968,47 @@ impl Import {
             None if row.cells.is_empty() => MAX_ROWS,
             None => return Err(IoError::TooLarge("ODS exceeds worksheet height".into())),
         };
+        if sheet.row < end {
+            sheet.lines[1].push((sheet.row, end, row.info));
+            if row.breaks && sheet.row > 0 {
+                sheet.sheet.print.row_breaks.push(sheet.row);
+            }
+            // Header rows are the ones every printed page repeats.
+            if self.stack.last() == Some(&Tag::HeaderRows) {
+                let from = sheet.sheet.print.title_rows.map_or(sheet.row, |(a, _)| a);
+                sheet.sheet.print.title_rows = Some((from, end - 1));
+            }
+            for (name, first, last) in row.mapped {
+                let range = RangeRef::new(CellRef::new(sheet.row, first), CellRef::new(end - 1, last));
+                let at = sheet.mapped.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
+                    sheet.mapped.push((name, vec![]));
+                    sheet.mapped.len() - 1
+                });
+                let Some((_, ranges)) = sheet.mapped.get_mut(at) else { continue };
+                // The same columns of the row above.
+                match ranges.iter_mut().rev().take(16).find(|r| r.end.row + 1 == range.start.row && (r.start.col, r.end.col) == (first, last)) {
+                    Some(above) => above.end.row = range.end.row,
+                    None => ranges.push(range),
+                }
+            }
+        }
         for entry in row.cells {
             let count = u64::from(entry.repeat) * u64::from(row.repeat);
-            if !entry.cell.is_blank() {
+            if entry.cell.value != Value::Empty || entry.formula.is_some() {
                 self.cells = self.cells.saturating_add(count);
                 if let Value::Text(t) = &entry.cell.value {
                     self.text = self.text.saturating_add(count.saturating_mul(t.len() as u64));
                 }
             }
             let merged = entry.width > 1 || entry.height > 1;
+            if !merged && entry.formula.is_none() && entry.cell.value == Value::Empty {
+                self.blanks = self.blanks.saturating_add(count);
+                if self.blanks > MAX_STYLED_BLANKS {
+                    self.blanks -= count;
+                    self.report.warn("The formatting of some large empty areas was not imported.");
+                    continue;
+                }
+            }
             if merged {
                 self.merges = self.merges.saturating_add(count);
             }
@@ -560,8 +1026,17 @@ impl Import {
             for r in sheet.row..end {
                 for c in entry.col..entry.col + entry.repeat {
                     let pos = CellRef::new(r, c);
-                    if !entry.cell.is_blank() {
-                        sheet.sheet.cells.set(pos, entry.cell.clone());
+                    let mut cell = entry.cell.clone();
+                    if let Some((expr, matrix)) = &entry.formula {
+                        let mut f = sheet.runs.formula(pos, expr.clone());
+                        if let Some((rows, cols)) = matrix {
+                            let corner = CellRef::new((r + rows - 1).min(MAX_ROWS - 1), (c + cols - 1).min(MAX_COLS - 1));
+                            f.set_array(Some(RangeRef::new(pos, corner)));
+                        }
+                        cell.formula = Some(Arc::new(f));
+                    }
+                    if !cell.is_blank() {
+                        sheet.sheet.cells.set(pos, cell);
                     }
                     if merged {
                         sheet.sheet.merges.push(RangeRef::new(pos, CellRef::new(r + entry.height - 1, c + entry.width - 1)));
@@ -571,6 +1046,20 @@ impl Import {
         }
         sheet.row = end;
         Ok(())
+    }
+}
+
+const LOST_CONDITIONS: &str = "Some ODS conditional formats have no counterpart and were skipped.";
+
+/// Adds the conditions of `ranges`, the first one the strongest.
+fn add_rules(sheet: &mut Sheet, ranges: Vec<RangeRef>, conditions: Vec<Condition>) {
+    let Some(first) = ranges.first().map(|r| CellRef::new(r.start.row, ranges.iter().map(|r| r.start.col).min().unwrap_or(r.start.col))) else {
+        return;
+    };
+    for rule in conditions.into_iter().filter_map(|c| c.rule(first)) {
+        // The first condition that holds is the only one used.
+        let priority = sheet.cond_formats.len() as u32 + 1;
+        sheet.cond_formats.push(CondFormat { ranges: ranges.clone(), rule, priority, stop_if_true: true });
     }
 }
 

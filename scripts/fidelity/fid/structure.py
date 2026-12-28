@@ -120,7 +120,7 @@ def structure(path):
                 d["images"] = _n(r"<draw:image", c); d["comments"] = _n(r"<office:annotation[ >]", c)
                 d["revisions"] = _n(r"<text:changed-region", c); d["footnotes"] = _n(r"<text:note ", c)
                 d["headers_footers"] = _n(r"<style:(?:header|footer)>", st); d["charts"] = _n(r"<chart:chart", c)
-                d["formulas"] = _n(r"table:formula=", c); d["merged"] = _n(r"number-(?:columns|rows)-spanned", c)
+                d["formulas"] = _n(r"table:formula=", c); d["merged"] = _n(r'<table:table-cell [^>]*number-(?:columns|rows)-spanned="(?!1")', c)
         elif ext == "rtf":
             t = p.read_bytes().decode("latin-1")
             d["paragraphs"] = _n(r"\\par[ \\\r\n]", t)

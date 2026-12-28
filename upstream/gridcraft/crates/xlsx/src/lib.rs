@@ -22,6 +22,8 @@ mod feature_bags;
 mod fmla;
 mod linked;
 mod ods;
+mod ods_chart;
+mod ods_look;
 mod package;
 mod passthrough;
 mod pivot;

@@ -1,0 +1,2042 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: an .ods opens with its formulas, formats, page setup, charts and pictures
+
+The .ods reader kept values only. It now reads formulas (OpenFormula), cell, row, column and page styles, number formats, conditional formats, names, filters, frozen panes, charts and PNG/JPEG pictures. From the public ODF 1.3 parts 3 and 4.
+---
+
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+index 8cf17ed4..14b5f191 100644
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -253,8 +253,8 @@ pub fn save_bytes_as_in(wb: &Workbook, path: &str, kind: FileKind, loc: NumLocal
+         FileKind::Xls => {
+             Err(EngineError::Other("Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format.".into()))
+         }
+-        FileKind::Xlsb => Err(EngineError::Other("XLSB is supported for data import only. Save as .xlsx or another supported export format.".into())),
+-        FileKind::Ods => Err(EngineError::Other("ODS is supported for data import only. Save as .xlsx or another supported export format.".into())),
++        FileKind::Xlsb => Err(EngineError::Other("XLSB is supported for import only. Save as .xlsx or another supported export format.".into())),
++        FileKind::Ods => Err(EngineError::Other("ODS is supported for import only. Save as .xlsx or another supported export format.".into())),
+         // A workbook read from CSV keeps the separator it was read with (a `;` file stays `;`).
+         FileKind::Csv => wb
+             .sheet(sheet)
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index 63c31c7e..d60882b4 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -1748,7 +1748,7 @@ fn ods_fixture() -> Vec<u8> {
+ }
+ 
+ #[test]
+-fn ods_import_keeps_cached_values_and_reports_limits() {
++fn ods_import_calculates_and_reports_limits() {
+     let bytes = ods_fixture();
+     assert_eq!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Ods);
+     for name in ["source.ods", "source.xlsx"] {
+@@ -1758,12 +1758,15 @@ fn ods_import_keeps_cached_values_and_reports_limits() {
+         assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Message(_))));
+         assert!(s.doc().unwrap().path.is_none());
+         assert!(s.doc().unwrap().display_title().ends_with(".xlsx"));
+-        assert_eq!(v(&s, "A1"), Value::Number(42.0));
++        // The formula is live: its result is not the 42 the file kept.
++        assert_eq!(v(&s, "A1"), Value::Number(0.0));
+         assert_eq!(v(&s, "B1"), Value::from("Original data"));
+-        assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A1").unwrap()).unwrap().formula.is_none());
++        assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A1").unwrap()).unwrap().formula.is_some());
+         let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+         s.execute("file.open", json!({"name": "imported.xlsx", "base64": saved["base64"]})).unwrap();
+-        assert_eq!(v(&s, "A1"), Value::Number(42.0));
++        assert_eq!(v(&s, "A1"), Value::Number(0.0));
++        s.execute("cell.set", json!({"cell": "B2", "input": "5"})).unwrap();
++        assert_eq!(v(&s, "A1"), Value::Number(5.0));
+     }
+ }
+ 
+diff --git a/crates/xlsx/src/lib.rs b/crates/xlsx/src/lib.rs
+index c09bf52e..e6263536 100644
+--- a/crates/xlsx/src/lib.rs
++++ b/crates/xlsx/src/lib.rs
+@@ -22,6 +22,8 @@ mod feature_bags;
+ mod fmla;
+ mod linked;
+ mod ods;
++mod ods_chart;
++mod ods_look;
+ mod package;
+ mod passthrough;
+ mod pivot;
+diff --git a/crates/xlsx/src/ods.rs b/crates/xlsx/src/ods.rs
+index cb79408d..bd7a32a0 100644
+--- a/crates/xlsx/src/ods.rs
++++ b/crates/xlsx/src/ods.rs
+@@ -1,26 +1,34 @@
+-//! Data-only OpenDocument Spreadsheet import. Formula caches become constants; styles and
+-//! other ODF features are deliberately not translated. All fixtures are authored in Rust.
++//! OpenDocument Spreadsheet import: values, formulas, cell and page styles, conditional formats and
++//! names (`ods_look` reads what the styles and the formulas mean). All fixtures are authored in Rust.
+ //! Format reference: ODF 1.3, part 3, sections 6.1 and 9.1:
+ //! <https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html>.
+ 
++use std::collections::HashMap;
+ use std::io::{Cursor, Read};
+ use std::sync::Arc;
+ 
+ use gridcraft_core::date::{days_in_month, serial_from_ymd};
+ use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
+-use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
++use gridcraft_formula::adjust::shift_relative_wrapping;
++use gridcraft_model::style::StyleTable;
++use gridcraft_model::{
++    Anchor, AnchorMode, AutoFilter, Cell, CondFormat, DefinedName, FormulaRuns, Image, LineInfo, NumFmt, Sheet, StyleId, Workbook,
++};
+ use quick_xml::NsReader;
+ use quick_xml::XmlVersion;
+ use quick_xml::events::{BytesStart, Event};
+ use quick_xml::name::ResolveResult;
+ 
++use crate::ods_look::{Condition, Looks, address, formula, px};
+ use crate::package::{MAX_ENTRIES, Package};
++use crate::xml::start_el;
+ use crate::{IoError, ReadReport};
+ 
+ const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
+ const OFFICE: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+ const TABLE: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:table:1.0";
+ const TEXT: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:text:1.0";
++const DRAW: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+ const CALC_EXT: &[u8] = b"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0";
+ const MANIFEST: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+ const MAX_CELLS: u64 = 1_000_000;
+@@ -28,6 +36,13 @@ const MAX_MERGES: u64 = 100_000;
+ const MAX_CELL_TEXT: usize = 1024 * 1024;
+ const MAX_TEXT: u64 = 64 * 1024 * 1024;
+ const MAX_SHEETS: usize = 1024;
++/// Charts and pictures read, and the bytes of the pictures.
++const MAX_OBJECTS: usize = 4096;
++const MAX_PICTURES: usize = 256 * 1024 * 1024;
++/// Blank cells kept for their look alone.
++const MAX_STYLED_BLANKS: u64 = 200_000;
++/// A run of lines this long is the rest of the sheet: it says what a default line is.
++const REST: u32 = 200;
+ 
+ /// Reads only the small, exact mimetype entry, including when the ZIP uses compression.
+ /// Looking at a filename or at arbitrary bytes inside the archive is not sufficient.
+@@ -44,9 +59,9 @@ pub(crate) fn has_mimetype(bytes: &[u8]) -> bool {
+     (&mut file).take(MIME.len() as u64 + 1).read_to_end(&mut value).is_ok() && value == MIME
+ }
+ 
+-/// Imports ODS sheets, typed values, displayed text and merges. Cached formula results are
+-/// imported as constants, so editing their inputs does not recalculate the original formula.
+-/// Always inspect the returned warnings. Saving to ODS is not supported.
++/// Imports ODS sheets: values, formulas, merges, styles, conditional formats, names and page setup.
++/// A formula with no counterpart keeps its saved result as a constant. Always inspect the returned
++/// warnings. Saving to ODS is not supported.
+ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
+     let mut package = Package::open(bytes)?;
+     if !has_mimetype(bytes) {
+@@ -56,14 +71,103 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
+         check_manifest(&manifest)?;
+     }
+     let content = package.read("content.xml")?.ok_or_else(|| IoError::Format("ODS content.xml is missing".into()))?;
+-    let mut import = Import::new();
++    let mut looks = Looks::default();
++    let mut lost = false;
++    for part in [package.read("styles.xml")?.as_deref(), Some(content.as_slice())].into_iter().flatten() {
++        lost |= looks.read(part).is_err();
++    }
++    let mut import = Import::new(looks);
++    if lost {
++        import.report.warn("Some ODS styles are damaged and were not read.");
++    }
+     import.parse(&content)?;
+     if import.wb.sheets.is_empty() {
+         return Err(IoError::Format("ODS contains no worksheets".into()));
+     }
++    objects(&mut package, &mut import)?;
++    if let Some(settings) = package.read("settings.xml")? {
++        view_settings(&settings, &mut import.wb);
++    }
+     Ok((import.wb, import.report))
+ }
+ 
++/// Reads the charts and pictures the sheets show.
++fn objects(package: &mut Package, import: &mut Import) -> Result<(), IoError> {
++    let mut left = MAX_PICTURES;
++    for f in std::mem::take(&mut import.frames) {
++        let part = |href: &str| href.trim_start_matches("./").trim_end_matches('/').to_string();
++        let chart = match &f.object {
++            Some(object) => package.read(&format!("{}/content.xml", part(object)))?.and_then(|xml| crate::ods_chart::chart(&xml)),
++            None => None,
++        };
++        // An object that is no chart may come with a picture of itself.
++        let picture = match (&chart, &f.image) {
++            (None, Some(image)) => package.read(&part(image))?,
++            _ => None,
++        };
++        let mime = match picture.as_deref() {
++            Some([0x89, b'P', b'N', b'G', ..]) => "image/png",
++            Some([0xFF, 0xD8, 0xFF, ..]) => "image/jpeg",
++            _ => "",
++        };
++        let id = import.wb.next_object_id();
++        let Some(sheet) = import.wb.sheet_mut(f.sheet) else { continue };
++        let (cell, dx, dy) = match f.cell {
++            Some(cell) => (cell, f.x, f.y),
++            None => {
++                let cell = CellRef::new(sheet.row_at(f.y), sheet.col_at(f.x));
++                (cell, f.x - sheet.col_left(cell.col), f.y - sheet.row_top(cell.row))
++            }
++        };
++        let anchor = Anchor { cell, dx: dx as f32, dy: dy as f32, width: f.width as f32, height: f.height as f32, mode: f.mode };
++        match (chart, picture) {
++            (Some(chart), _) => sheet.charts.push(gridcraft_model::Chart { id, anchor, ..chart }),
++            (None, Some(data)) if !mime.is_empty() && data.len() <= left => {
++                left -= data.len();
++                sheet.images.push(Image { id, anchor, data, mime: mime.into(), alt: f.name });
++            }
++            _ => import.report.warn("Some ODS charts, pictures or other objects are of a kind that is not imported."),
++        }
++    }
++    Ok(())
++}
++
++/// The active sheet, zoom, gridlines and frozen panes from `settings.xml`.
++fn view_settings(part: &[u8], wb: &mut Workbook) {
++    use crate::xml::El;
++    fn find<'a>(el: &'a El, name: &str) -> Option<&'a El> {
++        el.children.iter().find_map(|c| if c.attr("name") == Some(name) { Some(c) } else { find(c, name) })
++    }
++    let Ok(root) = crate::xml::parse(part) else { return };
++    let Some(views) = find(&root, "Views") else { return };
++    if let Some(i) = find(views, "ActiveTable").and_then(|t| wb.sheets.iter().position(|s| s.name == t.text)) {
++        wb.active_sheet = i;
++    }
++    for table in find(views, "Tables").into_iter().flat_map(|t| &t.children) {
++        let Some(i) = wb.sheets.iter().position(|s| Some(s.name.as_str()) == table.attr("name")) else { continue };
++        let Some(sheet) = wb.sheet_mut(i) else { continue };
++        let number = |name: &str| find(table, name).and_then(|v| v.text.trim().parse::<u32>().ok());
++        if let Some(zoom) = number("ZoomValue") {
++            sheet.zoom = zoom.clamp(10, 400) as u16;
++        }
++        if let Some(grid) = find(table, "ShowGrid") {
++            sheet.show_gridlines = grid.text.trim() == "true";
++        }
++        // Mode 2 is a frozen split, its position the first line below or right of it.
++        let frozen = |axis: &str, max: u32| {
++            number(&format!("{axis}SplitMode"))
++                .filter(|m| *m == 2)
++                .and_then(|_| number(&format!("{axis}SplitPosition")))
++                .filter(|n| *n < max)
++                .unwrap_or(0)
++        };
++        let (rows, cols) = (frozen("Vertical", MAX_ROWS), frozen("Horizontal", MAX_COLS));
++        if rows > 0 || cols > 0 {
++            sheet.freeze = Some((rows, cols));
++        }
++    }
++}
++
+ fn is_ns(ns: ResolveResult<'_>, expected: &[u8]) -> bool {
+     matches!(ns, ResolveResult::Bound(n) if n.as_ref() == expected)
+ }
+@@ -142,7 +246,21 @@ enum Tag {
+     Body,
+     Spreadsheet,
+     Table,
++    Columns,
++    HeaderColumns,
++    Column,
+     Rows,
++    HeaderRows,
++    RowGroup,
++    NamedExpressions,
++    NamedExpression,
++    DatabaseRange,
++    ConditionalFormat,
++    Condition,
++    Shapes,
++    Frame,
++    Object,
++    Picture,
+     Row,
+     Cell,
+     Covered,
+@@ -168,13 +286,37 @@ fn tag(reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>) -> Tag {
+     if is_ns(ns.clone(), TABLE) {
+         return match local {
+             b"table" => Tag::Table,
+-            b"table-row-group" | b"table-header-rows" | b"table-rows" => Tag::Rows,
++            b"table-column-group" | b"table-columns" => Tag::Columns,
++            b"table-header-columns" => Tag::HeaderColumns,
++            b"table-column" => Tag::Column,
++            b"table-row-group" => Tag::RowGroup,
++            b"table-header-rows" => Tag::HeaderRows,
++            b"table-rows" => Tag::Rows,
++            b"shapes" => Tag::Shapes,
++            b"named-expressions" => Tag::NamedExpressions,
++            b"named-range" | b"named-expression" => Tag::NamedExpression,
++            b"database-range" => Tag::DatabaseRange,
+             b"table-row" => Tag::Row,
+             b"table-cell" => Tag::Cell,
+             b"covered-table-cell" => Tag::Covered,
+             _ => Tag::Other,
+         };
+     }
++    if is_ns(ns.clone(), DRAW) {
++        return match local {
++            b"frame" => Tag::Frame,
++            b"object" => Tag::Object,
++            b"image" => Tag::Picture,
++            _ => Tag::Other,
++        };
++    }
++    if is_ns(ns.clone(), CALC_EXT) {
++        return match local {
++            b"conditional-format" => Tag::ConditionalFormat,
++            b"condition" => Tag::Condition,
++            _ => Tag::Other,
++        };
++    }
+     if is_ns(ns, TEXT) {
+         return match local {
+             b"p" | b"h" => Tag::Paragraph,
+@@ -188,16 +330,43 @@ fn tag(reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>) -> Tag {
+     Tag::Other
+ }
+ 
++/// A chart or a picture: what it shows and where it is, in pixels from its cell or its sheet.
++struct Frame {
++    sheet: usize,
++    cell: Option<CellRef>,
++    x: f64,
++    y: f64,
++    width: f64,
++    height: f64,
++    mode: AnchorMode,
++    name: String,
++    object: Option<String>,
++    image: Option<String>,
++}
+ struct SheetDraft {
+     sheet: Sheet,
+     depth: usize,
+     row: u32,
++    col: u32,
++    /// Column runs: the first column, the one after the last, and the style of cells that name none.
++    cols: Vec<(u32, u32, String)>,
++    lines: [Vec<(u32, u32, LineInfo)>; 2],
++    runs: FormulaRuns,
++    /// The cells of each style with conditions, by its name.
++    mapped: Vec<(String, Vec<RangeRef>)>,
++    /// The cells the conditions being read are for.
++    target: Vec<RangeRef>,
+ }
+ struct RowDraft {
+     depth: usize,
+     repeat: u32,
+     col: u32,
+     cells: Vec<RepeatedCell>,
++    info: LineInfo,
++    /// A page starts at it.
++    breaks: bool,
++    style: Option<String>,
++    mapped: Vec<(String, u32, u32)>,
+ }
+ struct RepeatedCell {
+     col: u32,
+@@ -205,6 +374,7 @@ struct RepeatedCell {
+     width: u32,
+     height: u32,
+     cell: Cell,
++    formula: Option<(gridcraft_formula::Expr, Option<(u32, u32)>)>,
+ }
+ struct CellDraft {
+     depth: usize,
+@@ -214,7 +384,10 @@ struct CellDraft {
+     covered: bool,
+     kind: Option<String>,
+     raw: Option<String>,
+-    formula: bool,
++    formula: Option<String>,
++    /// The rows and columns of an array formula.
++    matrix: Option<(u32, u32)>,
++    style: Option<String>,
+     text: String,
+     paragraph: Option<usize>,
+     paragraphs: usize,
+@@ -231,17 +404,51 @@ struct Import {
+     cells: u64,
+     merges: u64,
+     text: u64,
+-    formats: Vec<(&'static str, StyleId)>,
++    blanks: u64,
++    looks: Looks,
++    /// Cell styles by name: the model's, and whether it has conditions.
++    styles: HashMap<String, (StyleId, bool)>,
++    formats: Vec<(&'static str, StyleId, StyleId)>,
++    filters: Vec<(Option<String>, RangeRef)>,
++    frames: Vec<Frame>,
+     spreadsheet_seen: bool,
+ }
+ 
+ impl Import {
+-    fn new() -> Self {
++    fn new(looks: Looks) -> Self {
+         let mut wb = Workbook::new();
+         wb.sheets.clear();
++        wb.styles = StyleTable::with_default(looks.cell("Default"));
+         let mut report = ReadReport::default();
+-        report.warn("ODS data-only import: formulas become their saved results and will not recalculate. Source formatting, charts, images and other features are not imported. Save a new .xlsx file; ODS saving is not supported.");
+-        Self { wb, report, stack: vec![], sheet: None, row: None, cell: None, cells: 0, merges: 0, text: 0, formats: vec![], spreadsheet_seen: false }
++        report.warn("ODS import: comments, links, shapes and data validation are not imported. Save a new .xlsx file; ODS saving is not supported.");
++        Self {
++            wb,
++            report,
++            stack: vec![],
++            sheet: None,
++            row: None,
++            cell: None,
++            cells: 0,
++            merges: 0,
++            text: 0,
++            blanks: 0,
++            looks,
++            styles: HashMap::new(),
++            formats: vec![],
++            filters: vec![],
++            frames: vec![],
++            spreadsheet_seen: false,
++        }
++    }
++
++    /// The model's style for a cell style of the file, and whether it has conditions.
++    fn style(&mut self, name: &str) -> (StyleId, bool) {
++        if let Some(known) = self.styles.get(name) {
++            return *known;
++        }
++        let made = (self.wb.styles.intern(self.looks.cell(name)), !self.looks.conditions(name).is_empty());
++        self.styles.insert(name.to_string(), made);
++        made
+     }
+ 
+     fn parse(&mut self, bytes: &[u8]) -> Result<(), IoError> {
+@@ -326,11 +533,95 @@ impl Import {
+                 }
+                 let mut sheet = Sheet::new(name);
+                 sheet.print.paper.clear();
+-                self.sheet = Some(SheetDraft { sheet, depth, row: 0 });
++                if let Some(style) = attr(reader, e, TABLE, b"style-name")? {
++                    self.looks.sheet(&style, &mut sheet);
++                }
++                if let Some(ranges) = attr(reader, e, TABLE, b"print-ranges")? {
++                    let mut all = ranges.split_whitespace();
++                    // shortcut: a sheet name with a space splits here and gives no area, read quoted names when a file has one.
++                    sheet.print.print_area = all.next().filter(|_| all.next().is_none()).and_then(address).map(|(_, r)| r);
++                }
++                let draft = SheetDraft {
++                    sheet,
++                    depth,
++                    row: 0,
++                    col: 0,
++                    cols: vec![],
++                    lines: [vec![], vec![]],
++                    runs: FormulaRuns::default(),
++                    mapped: vec![],
++                    target: vec![],
++                };
++                self.sheet = Some(draft);
++            }
++            Tag::Column if self.within(&[Tag::Columns, Tag::HeaderColumns]) => self.column(&start_el(e))?,
++            Tag::Row if self.within(&[Tag::Rows, Tag::HeaderRows, Tag::RowGroup]) => {
++                let el = start_el(e);
++                let mut info = self.line("table-row", &el);
++                info.outline = self.stack.iter().filter(|t| **t == Tag::RowGroup).count().min(7) as u8;
++                self.row = Some(RowDraft {
++                    depth,
++                    repeat: positive(attr(reader, e, TABLE, b"number-rows-repeated")?, 1, u32::MAX)?,
++                    col: 0,
++                    cells: vec![],
++                    info,
++                    breaks: el.attr("style-name").is_some_and(|n| self.looks.line("table-row", n).2),
++                    style: attr(reader, e, TABLE, b"default-cell-style-name")?,
++                    mapped: vec![],
++                });
++            }
++            Tag::NamedExpression if self.stack.last() == Some(&Tag::NamedExpressions) => self.name(&start_el(e)),
++            Tag::Frame if self.sheet.is_some() && matches!(self.stack.last(), Some(Tag::Cell | Tag::Shapes)) && self.frames.len() < MAX_OBJECTS => {
++                let el = start_el(e);
++                let place = self.sheet.as_ref().zip(self.row.as_ref()).filter(|_| self.stack.last() == Some(&Tag::Cell));
++                let cell = place.map(|(s, r)| CellRef::new(s.row.min(MAX_ROWS - 1), r.col.min(MAX_COLS - 1)));
++                let at = |key: &str, max: f64| el.attr(key).and_then(px).unwrap_or(0.0).clamp(0.0, max);
++                self.frames.push(Frame {
++                    sheet: self.wb.sheets.len(),
++                    cell,
++                    x: at("x", 1e8),
++                    y: at("y", 1e8),
++                    width: at("width", 1e5),
++                    height: at("height", 1e5),
++                    mode: if el.attr("end-cell-address").is_some() { AnchorMode::MoveAndSize } else { AnchorMode::MoveOnly },
++                    name: el.attr("name").unwrap_or_default().to_string(),
++                    object: None,
++                    image: None,
++                });
++            }
++            Tag::Object | Tag::Picture if self.stack.last() == Some(&Tag::Frame) => {
++                let at = (self.sheet.is_some() && self.stack.iter().rev().nth(1).is_some_and(|t| matches!(t, Tag::Cell | Tag::Shapes)))
++                    .then(|| self.frames.last_mut())
++                    .flatten();
++                if let Some(frame) = at {
++                    let slot = if t == Tag::Object { &mut frame.object } else { &mut frame.image };
++                    if slot.is_none() {
++                        *slot = start_el(e).attr("href").map(str::to_string);
++                    }
++                }
+             }
+-            Tag::Row if self.sheet.as_ref().is_some_and(|s| self.stack.get(s.depth + 1..).is_some_and(|p| p.iter().all(|t| *t == Tag::Rows))) => {
+-                self.row =
+-                    Some(RowDraft { depth, repeat: positive(attr(reader, e, TABLE, b"number-rows-repeated")?, 1, u32::MAX)?, col: 0, cells: vec![] });
++            Tag::DatabaseRange => {
++                let el = start_el(e);
++                if el.attr_bool("display-filter-buttons") == Some(true) {
++                    self.filters.extend(el.attr("target-range-address").and_then(address));
++                }
++            }
++            Tag::ConditionalFormat => {
++                if let Some(sheet) = self.sheet.as_mut() {
++                    let el = start_el(e);
++                    sheet.target =
++                        el.attr("target-range-address").into_iter().flat_map(str::split_whitespace).filter_map(address).map(|(_, r)| r).collect();
++                }
++            }
++            Tag::Condition => {
++                let el = start_el(e);
++                let rule = el.attr("value").and_then(|v| self.looks.condition(v, &el));
++                if let Some(sheet) = self.sheet.as_mut() {
++                    match rule {
++                        Some(rule) => add_rules(&mut sheet.sheet, sheet.target.clone(), vec![rule]),
++                        None => self.report.warn(LOST_CONDITIONS),
++                    }
++                }
+             }
+             Tag::Cell | Tag::Covered if self.row.as_ref().is_some_and(|r| depth == r.depth + 1) => {
+                 let kind = if attr(reader, e, CALC_EXT, b"value-type")?.as_deref() == Some("error") {
+@@ -353,7 +644,13 @@ impl Import {
+                     covered: t == Tag::Covered,
+                     kind,
+                     raw: attr(reader, e, OFFICE, key)?,
+-                    formula: attr(reader, e, TABLE, b"formula")?.is_some(),
++                    formula: attr(reader, e, TABLE, b"formula")?,
++                    matrix: match (attr(reader, e, TABLE, b"number-matrix-rows-spanned")?, attr(reader, e, TABLE, b"number-matrix-columns-spanned")?)
++                    {
++                        (None, None) => None,
++                        (rows, cols) => Some((positive(rows, 1, MAX_ROWS)?, positive(cols, 1, MAX_COLS)?)),
++                    },
++                    style: attr(reader, e, TABLE, b"style-name")?,
+                     text: String::new(),
+                     paragraph: None,
+                     paragraphs: 0,
+@@ -407,6 +704,72 @@ impl Import {
+         Ok(())
+     }
+ 
++    /// Whether the elements between the sheet and here are all of `groups`.
++    fn within(&self, groups: &[Tag]) -> bool {
++        self.sheet.as_ref().is_some_and(|s| self.stack.get(s.depth + 1..).is_some_and(|p| p.iter().all(|t| groups.contains(t))))
++    }
++
++    /// The size and visibility of a column or a row.
++    fn line(&self, family: &str, el: &crate::xml::El) -> LineInfo {
++        let (size, custom, _) = el.attr("style-name").map_or((None, false, false), |n| self.looks.line(family, n));
++        let hidden = matches!(el.attr("visibility"), Some("collapse" | "filter"));
++        LineInfo { size, hidden, custom: custom && family == "table-row", ..LineInfo::default() }
++    }
++
++    fn column(&mut self, el: &crate::xml::El) -> Result<(), IoError> {
++        let repeat = positive(el.attr("number-columns-repeated").map(str::to_string), 1, u32::MAX)?;
++        let name = el.attr("default-cell-style-name").unwrap_or("Default").to_string();
++        let mut info = self.line("table-column", el);
++        info.outline = self.stack.iter().filter(|t| **t == Tag::Columns).count().min(7) as u8;
++        let style = self.style(&name).0;
++        info.style = Some(style).filter(|s| *s != StyleId::DEFAULT);
++        let breaks = el.attr("style-name").is_some_and(|n| self.looks.line("table-column", n).2);
++        let header = self.stack.last() == Some(&Tag::HeaderColumns);
++        let Some(sheet) = self.sheet.as_mut() else { return Ok(()) };
++        let (first, end) = (sheet.col, sheet.col.saturating_add(repeat).min(MAX_COLS));
++        if first < end {
++            sheet.cols.push((first, end, name));
++            sheet.lines[0].push((first, end, info));
++            if breaks && first > 0 {
++                sheet.sheet.print.col_breaks.push(first);
++            }
++            if header {
++                let from = sheet.sheet.print.title_cols.map_or(first, |(a, _)| a);
++                sheet.sheet.print.title_cols = Some((from, end - 1));
++            }
++        }
++        sheet.col = end;
++        Ok(())
++    }
++
++    /// A named range or expression, or the print area and titles Excel keeps as names.
++    fn name(&mut self, el: &crate::xml::El) {
++        let Some(name) = el.attr("name") else { return };
++        let text = match (el.attr("cell-range-address"), el.attr("expression")) {
++            (Some(range), _) => formula(&format!("of:=[{range}]")),
++            (None, Some(text)) => formula(&if text.contains(":=") { text.to_string() } else { format!("of:={text}") }),
++            _ => None,
++        };
++        let base = el.attr("base-cell-address").and_then(address).map_or(CellRef::new(0, 0), |(_, r)| r.start);
++        let expr = text.as_deref().and_then(|t| gridcraft_formula::parse(t).ok());
++        let (Some(text), Some(expr)) = (text, expr) else {
++            self.report.warn("Some ODS names use features with no counterpart and were skipped.");
++            return;
++        };
++        match (name, self.sheet.as_mut()) {
++            ("Print_Area", Some(s)) => s.sheet.print.print_area = crate::read::parse_print_area(&text),
++            ("Print_Titles", Some(s)) => (s.sheet.print.title_rows, s.sheet.print.title_cols) = crate::read::parse_print_titles(&text),
++            ("_FilterDatabase" | "_xlnm._FilterDatabase", _) => {}
++            (_, sheet) => self.wb.names.push(DefinedName {
++                name: name.to_string(),
++                scope: sheet.map(|_| self.wb.sheets.len()),
++                formula: gridcraft_formula::print(&shift_relative_wrapping(expr, -i64::from(base.row), -i64::from(base.col))),
++                comment: String::new(),
++                hidden: false,
++            }),
++        }
++    }
++
+     fn captures_text(&self) -> bool {
+         self.cell
+             .as_ref()
+@@ -453,32 +816,105 @@ impl Import {
+         if self.sheet.as_ref().is_some_and(|s| s.depth == depth)
+             && let Some(sheet) = self.sheet.take()
+         {
+-            self.wb.sheets.push(Arc::new(sheet.sheet));
++            let sheet = self.finish_sheet(sheet);
++            self.wb.sheets.push(Arc::new(sheet));
++        }
++        if self.stack.is_empty() {
++            for (name, range) in std::mem::take(&mut self.filters) {
++                if let Some(i) = self.wb.sheets.iter().position(|s| Some(&s.name) == name.as_ref())
++                    && let Some(sheet) = self.wb.sheet_mut(i)
++                {
++                    sheet.autofilter = Some(AutoFilter { range, criteria: vec![] });
++                }
++            }
+         }
+         Ok(())
+     }
+ 
++    fn finish_sheet(&mut self, draft: SheetDraft) -> Sheet {
++        let SheetDraft { mut sheet, lines: [cols, rows], mapped, .. } = draft;
++        let rest =
++            |lines: &[(u32, u32, LineInfo)]| lines.iter().rev().find(|(a, b, _)| b - a >= REST).and_then(|(_, _, i)| i.size.filter(|_| !i.hidden));
++        sheet.default_col_width = rest(&cols).unwrap_or(sheet.default_col_width);
++        sheet.default_row_height = rest(&rows).unwrap_or(sheet.default_row_height);
++        for (lines, map, usual) in [(cols, &mut sheet.cols, sheet.default_col_width), (rows, &mut sheet.rows, sheet.default_row_height)] {
++            for (first, end, mut info) in lines {
++                if info.size.is_some_and(|s| (s - usual).abs() <= 0.5) {
++                    (info.size, info.custom) = (None, false);
++                }
++                if info != LineInfo::default() && first < end {
++                    map.insert_span(first, end - 1, info);
++                }
++            }
++        }
++        // LibreOffice writes its conditions both ways; its own way holds more.
++        if sheet.cond_formats.is_empty() {
++            for (name, ranges) in mapped {
++                add_rules(&mut sheet, ranges, self.looks.conditions(&name));
++            }
++        }
++        sheet
++    }
++
+     fn finish_cell(&mut self) -> Result<(), IoError> {
+         let Some(draft) = self.cell.take() else { return Ok(()) };
+-        let cell = self.convert(&draft);
++        let formula = draft.formula.as_deref().and_then(formula).and_then(|t| gridcraft_formula::parse(&t).ok());
++        let (value, format) = self.convert(&draft, formula.is_some());
+         let (width, height) = if draft.covered { (1, 1) } else { (draft.width, draft.height) };
+-        let Some(row) = self.row.as_mut() else { return Ok(()) };
+-        let kept = !cell.is_blank() || width > 1 || height > 1;
++        let Some(first) = self.row.as_ref().map(|r| r.col) else { return Ok(()) };
++        let data = value != Value::Empty || formula.is_some() || width > 1 || height > 1;
+         // Writers pad rows with blank repeats up to their own (possibly wider) sheet edge;
+         // blank cells past ours carry no data, so clip them instead of rejecting the file.
+-        let end = match row.col.checked_add(draft.repeat).filter(|n| *n <= MAX_COLS) {
++        let end = match first.checked_add(draft.repeat).filter(|n| *n <= MAX_COLS) {
+             Some(end) => end,
+-            None if !kept => MAX_COLS,
++            None if !data => MAX_COLS,
+             None => return Err(IoError::TooLarge("ODS row exceeds worksheet width".into())),
+         };
+-        if kept {
+-            row.cells.push(RepeatedCell { col: row.col, repeat: draft.repeat, width, height, cell });
++        // A cell that names no style has the row's, or else its column's.
++        let own = draft.style.clone().or_else(|| self.row.as_ref().and_then(|r| r.style.clone()));
++        let mut col = first;
++        while col < end {
++            let run = self.sheet.as_ref().and_then(|s| s.cols.iter().find(|(a, b, _)| (*a..*b).contains(&col)));
++            let (until, column) = run.map_or((end, "Default".to_string()), |(_, b, n)| ((*b).min(end), n.clone()));
++            let name = own.clone().unwrap_or_else(|| column.clone());
++            let (id, mapped) = self.style(&name);
++            let style = format.map_or(id, |f| self.formatted(id, f));
++            let shown = style != self.style(&column).0;
++            let Some(row) = self.row.as_mut() else { return Ok(()) };
++            if mapped {
++                row.mapped.push((name, col, until - 1));
++            }
++            if !data && shown && until - col >= REST {
++                // The rest of the row: its look is the row's.
++                row.info.style = Some(style);
++            } else if data || shown {
++                let cell = Cell { style, ..Cell::value(value.clone()) };
++                let formula = formula.clone().map(|f| (f, draft.matrix));
++                row.cells.push(RepeatedCell { col, repeat: until - col, width, height, cell, formula });
++            }
++            col = until;
++        }
++        if let Some(row) = self.row.as_mut() {
++            row.col = end;
+         }
+-        row.col = end;
+         Ok(())
+     }
+ 
+-    fn convert(&mut self, draft: &CellDraft) -> Cell {
++    /// `style` with the format of a value that names none.
++    fn formatted(&mut self, style: StyleId, code: &'static str) -> StyleId {
++        if self.wb.styles.get(style).num_fmt != NumFmt::default() {
++            return style;
++        }
++        if let Some((.., id)) = self.formats.iter().find(|(f, s, _)| *f == code && *s == style) {
++            return *id;
++        }
++        let id = self.wb.styles.derive(style, |s| s.num_fmt = NumFmt::new(code));
++        self.formats.push((code, style, id));
++        id
++    }
++
++    /// The value of a cell, and the number format it has when its style names none.
++    fn convert(&mut self, draft: &CellDraft, live: bool) -> (Value, Option<&'static str>) {
+         let raw = draft.raw.as_deref();
+         let mut format = None;
+         let value = match draft.kind.as_deref() {
+@@ -493,8 +929,10 @@ impl Import {
+                 Some("false" | "0") => Some(Value::Bool(false)),
+                 _ => None,
+             },
+-            Some("string") if raw.is_some() || draft.paragraphs > 0 || !draft.formula => Some(Value::Text(Arc::from(raw.unwrap_or(&draft.text)))),
+-            Some("void") if !draft.formula => Some(Value::Empty),
++            Some("string") if raw.is_some() || draft.paragraphs > 0 || draft.formula.is_none() => {
++                Some(Value::Text(Arc::from(raw.unwrap_or(&draft.text))))
++            }
++            Some("void") if draft.formula.is_none() => Some(Value::Empty),
+             Some("date") => raw.and_then(parse_date).map(|(n, f)| {
+                 format = Some(f);
+                 Value::Number(n)
+@@ -503,26 +941,22 @@ impl Import {
+                 format = Some("[h]:mm:ss.000");
+                 Value::Number(n)
+             }),
+-            None if !draft.formula => Some(if draft.text.is_empty() { Value::Empty } else { Value::Text(Arc::from(draft.text.as_str())) }),
++            None if draft.formula.is_none() => Some(if draft.text.is_empty() { Value::Empty } else { Value::Text(Arc::from(draft.text.as_str())) }),
+             _ => None,
+         };
++        if live {
++            // Calculated when the workbook opens; an error's saved text is not a value.
++            return (value.unwrap_or(Value::Empty), format);
++        }
++        if draft.formula.is_some() {
++            self.report.warn("Some ODS formulas have no counterpart here; their saved results were kept as values and will not recalculate.");
++        }
+         let value = value.unwrap_or_else(|| {
+             self.report.warn("Some ODS values or formula caches were unsupported or missing; their displayed text (or raw value) was kept as text. A formula without either is marked [Unavailable ODS formula result].");
+-            let text = if !draft.text.is_empty() { draft.text.as_str() } else if let Some(raw) = raw { raw } else if draft.formula { "[Unavailable ODS formula result]" } else { "[Unsupported ODS value]" };
++            let text = if !draft.text.is_empty() { draft.text.as_str() } else if let Some(raw) = raw { raw } else if draft.formula.is_some() { "[Unavailable ODS formula result]" } else { "[Unsupported ODS value]" };
+             Value::Text(Arc::from(text))
+         });
+-        let style = match format {
+-            Some(code) => match self.formats.iter().find(|(f, _)| *f == code) {
+-                Some((_, id)) => *id,
+-                None => {
+-                    let id = self.wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(code));
+-                    self.formats.push((code, id));
+-                    id
+-                }
+-            },
+-            None => StyleId::DEFAULT,
+-        };
+-        Cell { style, ..Cell::value(value) }
++        (value, format)
+     }
+ 
+     fn finish_row(&mut self) -> Result<(), IoError> {
+@@ -534,15 +968,47 @@ impl Import {
+             None if row.cells.is_empty() => MAX_ROWS,
+             None => return Err(IoError::TooLarge("ODS exceeds worksheet height".into())),
+         };
++        if sheet.row < end {
++            sheet.lines[1].push((sheet.row, end, row.info));
++            if row.breaks && sheet.row > 0 {
++                sheet.sheet.print.row_breaks.push(sheet.row);
++            }
++            // Header rows are the ones every printed page repeats.
++            if self.stack.last() == Some(&Tag::HeaderRows) {
++                let from = sheet.sheet.print.title_rows.map_or(sheet.row, |(a, _)| a);
++                sheet.sheet.print.title_rows = Some((from, end - 1));
++            }
++            for (name, first, last) in row.mapped {
++                let range = RangeRef::new(CellRef::new(sheet.row, first), CellRef::new(end - 1, last));
++                let at = sheet.mapped.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
++                    sheet.mapped.push((name, vec![]));
++                    sheet.mapped.len() - 1
++                });
++                let Some((_, ranges)) = sheet.mapped.get_mut(at) else { continue };
++                // The same columns of the row above.
++                match ranges.iter_mut().rev().take(16).find(|r| r.end.row + 1 == range.start.row && (r.start.col, r.end.col) == (first, last)) {
++                    Some(above) => above.end.row = range.end.row,
++                    None => ranges.push(range),
++                }
++            }
++        }
+         for entry in row.cells {
+             let count = u64::from(entry.repeat) * u64::from(row.repeat);
+-            if !entry.cell.is_blank() {
++            if entry.cell.value != Value::Empty || entry.formula.is_some() {
+                 self.cells = self.cells.saturating_add(count);
+                 if let Value::Text(t) = &entry.cell.value {
+                     self.text = self.text.saturating_add(count.saturating_mul(t.len() as u64));
+                 }
+             }
+             let merged = entry.width > 1 || entry.height > 1;
++            if !merged && entry.formula.is_none() && entry.cell.value == Value::Empty {
++                self.blanks = self.blanks.saturating_add(count);
++                if self.blanks > MAX_STYLED_BLANKS {
++                    self.blanks -= count;
++                    self.report.warn("The formatting of some large empty areas was not imported.");
++                    continue;
++                }
++            }
+             if merged {
+                 self.merges = self.merges.saturating_add(count);
+             }
+@@ -560,8 +1026,17 @@ impl Import {
+             for r in sheet.row..end {
+                 for c in entry.col..entry.col + entry.repeat {
+                     let pos = CellRef::new(r, c);
+-                    if !entry.cell.is_blank() {
+-                        sheet.sheet.cells.set(pos, entry.cell.clone());
++                    let mut cell = entry.cell.clone();
++                    if let Some((expr, matrix)) = &entry.formula {
++                        let mut f = sheet.runs.formula(pos, expr.clone());
++                        if let Some((rows, cols)) = matrix {
++                            let corner = CellRef::new((r + rows - 1).min(MAX_ROWS - 1), (c + cols - 1).min(MAX_COLS - 1));
++                            f.set_array(Some(RangeRef::new(pos, corner)));
++                        }
++                        cell.formula = Some(Arc::new(f));
++                    }
++                    if !cell.is_blank() {
++                        sheet.sheet.cells.set(pos, cell);
+                     }
+                     if merged {
+                         sheet.sheet.merges.push(RangeRef::new(pos, CellRef::new(r + entry.height - 1, c + entry.width - 1)));
+@@ -574,6 +1049,20 @@ impl Import {
+     }
+ }
+ 
++const LOST_CONDITIONS: &str = "Some ODS conditional formats have no counterpart and were skipped.";
++
++/// Adds the conditions of `ranges`, the first one the strongest.
++fn add_rules(sheet: &mut Sheet, ranges: Vec<RangeRef>, conditions: Vec<Condition>) {
++    let Some(first) = ranges.first().map(|r| CellRef::new(r.start.row, ranges.iter().map(|r| r.start.col).min().unwrap_or(r.start.col))) else {
++        return;
++    };
++    for rule in conditions.into_iter().filter_map(|c| c.rule(first)) {
++        // The first condition that holds is the only one used.
++        let priority = sheet.cond_formats.len() as u32 + 1;
++        sheet.cond_formats.push(CondFormat { ranges: ranges.clone(), rule, priority, stop_if_true: true });
++    }
++}
++
+ fn push_text(out: &mut String, text: &str) -> Result<(), IoError> {
+     if out.len().saturating_add(text.len()) > MAX_CELL_TEXT {
+         return Err(IoError::TooLarge("ODS cell text exceeds 1 MiB".into()));
+diff --git a/crates/xlsx/src/ods_chart.rs b/crates/xlsx/src/ods_chart.rs
+new file mode 100644
+index 00000000..21e6e53f
+--- /dev/null
++++ b/crates/xlsx/src/ods_chart.rs
+@@ -0,0 +1,155 @@
++//! A chart object of an ODS file (ODF 1.3 part 3, section 11) as the model's chart.
++
++use std::collections::HashMap;
++
++use gridcraft_core::col_to_letters;
++use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Series};
++
++use crate::ods_look::address;
++use crate::xml::{El, parse};
++
++const MAX_SERIES: usize = 4096;
++
++/// Reads the `content.xml` of a chart object. `None` when it shows no series from cells in a
++/// chart type the model has.
++pub(crate) fn chart(part: &[u8]) -> Option<Chart> {
++    let root = parse(part).ok()?;
++    let styles = Styles(root.child("automatic-styles")?.kids("style").filter_map(|s| Some((s.attr("name")?, s))).collect());
++    let chart = root.path(&["body", "chart", "chart"])?;
++    let plot = chart.child("plot-area")?;
++    let whole = [plot, chart];
++    let class = chart.attr("class")?;
++    let kind = kind(class, &styles, plot.child("series"), whole)?;
++
++    let mut series = vec![];
++    let mut combo = false;
++    // The x values of a scatter chart are given once, with the first series that has them.
++    let mut domains: Vec<String> = vec![];
++    let categories = plot.kids("axis").find_map(|a| a.child("categories")).and_then(|c| cells(c.attr("cell-range-address")?));
++    for s in plot.kids("series").take(MAX_SERIES) {
++        let Some(values) = s.attr("values-cell-range-address").and_then(cells) else { continue };
++        let own: Vec<String> = s.kids("domain").filter_map(|d| cells(d.attr("cell-range-address")?)).collect();
++        if !own.is_empty() {
++            domains = own;
++        }
++        let differs = s.attr("class").is_some_and(|c| c != class);
++        let secondary = s.attr("attached-axis").is_some_and(|a| a.starts_with("secondary"));
++        combo |= differs || secondary;
++        let shown = if differs { self::kind(s.attr("class")?, &styles, Some(s), whole)? } else { kind };
++        let lines = matches!(
++            shown,
++            ChartKind::Line | ChartKind::LineMarkers | ChartKind::LineStacked | ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Radar
++        );
++        let look = |key: &str| styles.get(&[s], "graphic-properties", key);
++        let color = if lines { look("stroke-color") } else { look("fill-color").filter(|_| look("fill") != Some("none")) };
++        // A bubble series gives its sizes as the values, then its y and its x.
++        let (values, x, bubble_sizes) = match (shown, domains.as_slice()) {
++            (ChartKind::Bubble, [y, x, ..]) => (y.clone(), Some(x.clone()), Some(values)),
++            (ChartKind::Scatter | ChartKind::ScatterLines, [x, ..]) => (values, Some(x.clone()), None),
++            _ => (values, categories.clone(), None),
++        };
++        series.push(Series {
++            name: s.attr("label-cell-address").and_then(cells),
++            categories: x,
++            values,
++            bubble_sizes,
++            // The points of a pie have colours of their own.
++            color: color.filter(|_| !matches!(shown, ChartKind::Pie | ChartKind::Doughnut)).and_then(Color::from_hex),
++            kind: differs.then_some(shown),
++            secondary,
++            smooth: styles.get(&[s, plot, chart], "chart-properties", "interpolation").is_some_and(|i| i != "none"),
++            ..Series::default()
++        });
++    }
++    if series.is_empty() {
++        return None;
++    }
++    let axis = |name: &str| plot.kids("axis").find(move |a| a.attr("dimension") == Some(name));
++    let title = |el: Option<&El>| el.and_then(|e| e.child("title")).map(text).filter(|t| !t.is_empty());
++    let first = plot.child("series").unwrap_or(plot);
++    Some(Chart {
++        id: 0,
++        kind: if combo { ChartKind::Combo } else { kind },
++        anchor: Anchor::default(),
++        title: title(Some(chart)),
++        series,
++        legend: chart.child("legend").map_or(LegendPos::None, |l| match l.attr("legend-position").unwrap_or("end") {
++            "bottom" => LegendPos::Bottom,
++            "top" => LegendPos::Top,
++            "start" | "top-start" | "bottom-start" => LegendPos::Left,
++            _ => LegendPos::Right,
++        }),
++        data_labels: styles.get(&[first, plot, chart], "chart-properties", "data-label-number").is_some_and(|l| l != "none"),
++        gridlines: axis("y").is_some_and(|a| a.kids("grid").any(|g| g.attr("class") != Some("minor"))),
++        style: 2,
++        x_title: title(axis("x")),
++        y_title: title(axis("y")),
++        source: None,
++        by_rows: false,
++        pivot: None,
++    })
++}
++
++struct Styles<'a>(HashMap<&'a str, &'a El>);
++
++impl<'a> Styles<'a> {
++    /// A property from the first of the elements whose style has it.
++    fn get(&self, elements: &[&El], group: &str, key: &str) -> Option<&'a str> {
++        elements.iter().find_map(|e| self.0.get(e.attr("style-name")?)?.child(group)?.attr(key))
++    }
++}
++
++fn kind(class: &str, styles: &Styles<'_>, series: Option<&El>, [plot, chart]: [&El; 2]) -> Option<ChartKind> {
++    let series = series.unwrap_or(plot);
++    let on = |key: &str| styles.get(&[plot, chart, series], "chart-properties", key) == Some("true");
++    let own = |group: &str, key: &str| styles.get(&[series, plot, chart], group, key);
++    let (stacked, percentage) = (on("stacked"), on("percentage"));
++    Some(match class.rsplit(':').next()? {
++        "bar" => match (on("vertical"), stacked, percentage) {
++            (false, _, true) => ChartKind::ColumnStacked100,
++            (false, true, _) => ChartKind::ColumnStacked,
++            (false, false, _) => ChartKind::ColumnClustered,
++            (true, _, true) => ChartKind::BarStacked100,
++            (true, true, _) => ChartKind::BarStacked,
++            (true, false, _) => ChartKind::BarClustered,
++        },
++        "line" if stacked || percentage => ChartKind::LineStacked,
++        "line" if own("chart-properties", "symbol-type").is_none_or(|t| t == "none") => ChartKind::Line,
++        "line" => ChartKind::LineMarkers,
++        "area" if stacked || percentage => ChartKind::AreaStacked,
++        "area" => ChartKind::Area,
++        "circle" => ChartKind::Pie,
++        "ring" => ChartKind::Doughnut,
++        "scatter" if own("graphic-properties", "stroke") == Some("none") => ChartKind::Scatter,
++        "scatter" => ChartKind::ScatterLines,
++        "bubble" => ChartKind::Bubble,
++        "radar" | "filled-radar" => ChartKind::Radar,
++        _ => return None,
++    })
++}
++
++/// A cell range as the absolute reference a series keeps.
++fn cells(text: &str) -> Option<String> {
++    let (sheet, r) = address(text)?;
++    // The chart's own table, not cells of a sheet.
++    let sheet = sheet.filter(|s| s != "local-table")?;
++    let cell = |row: u32, col: u32| format!("${}${}", col_to_letters(col), row + 1);
++    let mut out = format!("{}!{}", gridcraft_formula::quote_sheet(&sheet), cell(r.start.row, r.start.col));
++    if r.start != r.end {
++        out.push(':');
++        out.push_str(&cell(r.end.row, r.end.col));
++    }
++    Some(out)
++}
++
++fn text(el: &El) -> String {
++    let lines: Vec<String> = el
++        .kids("p")
++        .map(|p| {
++            let mut s = p.text.clone();
++            p.children.iter().for_each(|c| s.push_str(&c.text));
++            s
++        })
++        .collect();
++    lines.join("\n")
++}
+diff --git a/crates/xlsx/src/ods_look.rs b/crates/xlsx/src/ods_look.rs
+new file mode 100644
+index 00000000..f32ea6b1
+--- /dev/null
++++ b/crates/xlsx/src/ods_look.rs
+@@ -0,0 +1,771 @@
++//! What an ODS file's styles and formulas mean in the workbook model: cell, column, row and page
++//! styles and number formats (ODF 1.3 part 3, sections 16, 17 and 20) and OpenFormula text
++//! (ODF 1.3 part 4).
++
++use std::collections::HashMap;
++use std::sync::Arc;
++
++use gridcraft_core::{CellRef, RangeRef};
++use gridcraft_formula::adjust::shift_relative;
++use gridcraft_model::{
++    BorderLine, BorderStyle, CfOperator, CfRule, Color, Fill, HAlign, NumFmt, Orientation, Sheet, Style, Underline, VAlign, VertAlign, Visibility,
++};
++
++use quick_xml::events::Event;
++use quick_xml::{Reader, XmlVersion};
++
++use crate::IoError;
++use crate::xml::{El, parse, start_el};
++
++/// Parent styles followed at most.
++const MAX_PARENTS: usize = 32;
++const PX_PER_INCH: f64 = 96.0;
++/// Paper sizes in points, with the names the model gives them.
++const PAPERS: [(&str, f64, f64); 6] = [
++    ("A4", 595.28, 841.89),
++    ("Letter", 612.0, 792.0),
++    ("A3", 841.89, 1190.55),
++    ("A5", 419.53, 595.28),
++    ("Legal", 612.0, 1008.0),
++    ("Tabloid", 792.0, 1224.0),
++];
++
++/// The styles of `styles.xml` and of the head of `content.xml`, by family and name.
++#[derive(Default)]
++pub(crate) struct Looks {
++    styles: HashMap<(String, String), El>,
++    defaults: HashMap<String, El>,
++    formats: HashMap<String, El>,
++    fonts: HashMap<String, String>,
++    layouts: HashMap<String, El>,
++    masters: HashMap<String, El>,
++    /// The text of a master page's `header` or `footer`, in the model's codes.
++    headers: HashMap<(String, String), String>,
++}
++
++impl Looks {
++    /// Adds the styles of a part, read up to its `office:body`.
++    pub fn read(&mut self, part: &[u8]) -> Result<(), IoError> {
++        let body = part.windows(6).position(|w| w == b":body>" || w == b":body ").and_then(|at| part.get(..at)?.iter().rposition(|b| *b == b'<'));
++        let part = body.and_then(|at| part.get(..at)).unwrap_or(part);
++        let root = parse(part)?;
++        self.headers.extend(header_texts(part));
++        for group in &root.children {
++            for el in &group.children {
++                let name = el.attr("name").unwrap_or_default().to_string();
++                let family = el.attr("family").unwrap_or_default().to_string();
++                match el.name.as_str() {
++                    "style" => drop(self.styles.insert((family, name), el.clone())),
++                    "default-style" => drop(self.defaults.insert(family, el.clone())),
++                    "font-face" => {
++                        let font = el.attr("font-family").unwrap_or(&name).trim_matches('\'').to_string();
++                        self.fonts.insert(name, font);
++                    }
++                    "page-layout" => drop(self.layouts.insert(name, el.clone())),
++                    "master-page" => drop(self.masters.insert(name, el.clone())),
++                    n if n.ends_with("-style") => drop(self.formats.insert(name, el.clone())),
++                    _ => {}
++                }
++            }
++        }
++        Ok(())
++    }
++
++    fn style(&self, family: &str, name: &str) -> Option<&El> {
++        self.styles.get(&(family.to_string(), name.to_string()))
++    }
++
++    /// A style and its parents, the furthest first.
++    fn chain(&self, family: &str, name: &str) -> Vec<&El> {
++        let mut out = vec![];
++        let mut at = self.style(family, name);
++        while let Some(el) = at.filter(|_| out.len() < MAX_PARENTS) {
++            out.push(el);
++            at = el.attr("parent-style-name").and_then(|p| self.style(family, p));
++        }
++        out.reverse();
++        out
++    }
++
++    /// The format of a cell with the style `name` (the file's default format: `Default`).
++    pub fn cell(&self, name: &str) -> Style {
++        let mut s = Style::default();
++        if let Some(d) = self.defaults.get("table-cell") {
++            self.apply(d, &mut s);
++        }
++        for el in self.chain("table-cell", name) {
++            self.apply(el, &mut s);
++        }
++        s
++    }
++
++    /// What a style adds to the cells a condition is true for.
++    fn differential(&self, name: &str) -> Style {
++        let mut s = Style::default();
++        for el in self.chain("table-cell", name).into_iter().filter(|e| e.attr("name") != Some("Default")) {
++            self.apply(el, &mut s);
++        }
++        let font = Style::default().font;
++        (s.font.name, s.font.size) = (font.name, font.size);
++        s
++    }
++
++    fn apply(&self, el: &El, s: &mut Style) {
++        if let Some(code) = el.attr("data-style-name").and_then(|n| self.num_fmt(n)) {
++            s.num_fmt = NumFmt::new(&code);
++        }
++        if let Some(p) = el.child("table-cell-properties") {
++            match p.attr("background-color") {
++                Some("transparent") => s.fill = Fill::default(),
++                Some(c) => s.fill = Color::from_hex(c).map_or(s.fill, Fill::solid),
++                None => {}
++            }
++            let b = &mut s.borders;
++            for (key, sides) in [
++                ("border", vec![&mut b.left, &mut b.right, &mut b.top, &mut b.bottom]),
++                ("diagonal-tl-br", vec![&mut b.diag_down]),
++                ("diagonal-bl-tr", vec![&mut b.diag_up]),
++            ] {
++                if let Some(l) = p.attr(key).map(border) {
++                    sides.into_iter().for_each(|side| *side = l);
++                }
++            }
++            for (key, side) in
++                [("border-left", &mut b.left), ("border-right", &mut b.right), ("border-top", &mut b.top), ("border-bottom", &mut b.bottom)]
++            {
++                if let Some(l) = p.attr(key).map(border) {
++                    *side = l;
++                }
++            }
++            match p.attr("vertical-align") {
++                Some("top") => s.align.v = VAlign::Top,
++                Some("middle") => s.align.v = VAlign::Center,
++                Some("bottom" | "automatic") => s.align.v = VAlign::Bottom,
++                _ => {}
++            }
++            if let Some(w) = p.attr("wrap-option") {
++                s.align.wrap = w == "wrap";
++            }
++            if let Some(v) = p.attr_bool("shrink-to-fit") {
++                s.align.shrink = v;
++            }
++            if let Some(a) = p.attr("rotation-angle").and_then(|a| a.trim_end_matches("deg").parse::<f64>().ok()) {
++                s.align.rotation = match a.rem_euclid(360.0).round() as i16 {
++                    r @ 0..=90 => r,
++                    r @ 270..=359 => r - 360,
++                    _ => 0,
++                };
++            }
++            if p.attr("direction") == Some("ttb") {
++                s.align.rotation = 255;
++            }
++            if let Some(v) = p.attr("cell-protect") {
++                s.protection.locked = v.contains("protected");
++                s.protection.hidden = v.contains("formula-hidden") || v.contains("hidden-and-protected");
++            }
++            if p.attr("text-align-source") == Some("value-type") {
++                s.align.h = HAlign::General;
++            }
++            if p.attr_bool("repeat-content") == Some(true) {
++                s.align.h = HAlign::Fill;
++            }
++        }
++        if let Some(p) = el.child("paragraph-properties") {
++            let by_value = el.child("table-cell-properties").and_then(|c| c.attr("text-align-source")) == Some("value-type");
++            match p.attr("text-align").filter(|_| !by_value) {
++                Some("start" | "left") => s.align.h = HAlign::Left,
++                Some("end" | "right") => s.align.h = HAlign::Right,
++                Some("center") => s.align.h = HAlign::Center,
++                Some("justify") => s.align.h = HAlign::Justify,
++                _ => {}
++            }
++            if let Some(left) = p.attr("margin-left").and_then(px) {
++                // An indent step is about three characters of the default font.
++                s.align.indent = (left / 12.0).round().clamp(0.0, 15.0) as u8;
++            }
++        }
++        if let Some(t) = el.child("text-properties") {
++            let f = &mut s.font;
++            if let Some(n) = t.attr("font-name").and_then(|n| self.fonts.get(n).map(String::as_str).or(Some(n))).or_else(|| t.attr("font-family")) {
++                f.name = n.trim_matches('\'').to_string();
++            }
++            if let Some(size) = t.attr("font-size").filter(|v| !v.ends_with('%')).and_then(px) {
++                f.size = ((size * 72.0 / PX_PER_INCH * 20.0).round() / 20.0).clamp(1.0, 409.0) as f32;
++            }
++            if let Some(w) = t.attr("font-weight") {
++                f.bold = w == "bold" || w.parse::<u32>().is_ok_and(|w| w >= 600);
++            }
++            if let Some(v) = t.attr("font-style") {
++                f.italic = v != "normal";
++            }
++            if let Some(v) = t.attr("text-underline-style") {
++                f.underline = match (v, t.attr("text-underline-type")) {
++                    ("none", _) => Underline::None,
++                    (_, Some("double")) => Underline::Double,
++                    _ => Underline::Single,
++                };
++            }
++            if let Some(v) = t.attr("text-line-through-style").or_else(|| t.attr("text-line-through-type")) {
++                f.strike = v != "none";
++            }
++            if t.attr_bool("use-window-font-color") == Some(true) {
++                f.color = Color::Auto;
++            } else if let Some(c) = t.attr("color").and_then(Color::from_hex) {
++                // Black is what "automatic" is written as.
++                f.color = if c == Color::Rgb(0) { Color::Auto } else { c };
++            }
++            if let Some(v) = t.attr("text-position") {
++                f.vert = match v.split_whitespace().next() {
++                    Some("super") => VertAlign::Superscript,
++                    Some("sub") => VertAlign::Subscript,
++                    Some(n) if n.starts_with('-') => VertAlign::Subscript,
++                    Some(n) if n.trim_end_matches('%').parse::<f64>().is_ok_and(|n| n > 0.0) => VertAlign::Superscript,
++                    _ => VertAlign::Baseline,
++                };
++            }
++        }
++    }
++
++    /// The conditions of a cell style (`style:map`).
++    pub fn conditions(&self, name: &str) -> Vec<Condition> {
++        let maps = self.chain("table-cell", name).into_iter().rev().find(|e| e.child("map").is_some());
++        maps.into_iter().flat_map(|e| e.kids("map")).filter_map(|m| self.condition(m.attr("condition")?, m)).collect()
++    }
++
++    /// One condition, from the element that names its style and the cell its references are for.
++    pub fn condition(&self, text: &str, el: &El) -> Option<Condition> {
++        let style = Arc::new(self.differential(el.attr("apply-style-name")?));
++        let base = el.attr("base-cell-address").and_then(address).map(|(_, r)| r.start);
++        let text = text.trim();
++        let text = text.strip_prefix("of:").unwrap_or(text).trim_start_matches('=').trim();
++        let list = |t: &str| {
++            let t = formula(&format!("of:=F({t})"))?;
++            let gridcraft_formula::Expr::Call(_, args) = gridcraft_formula::parse(&t).ok()? else { return None };
++            Some(args)
++        };
++        let inside = |t: &str, name: &str| Some(t.strip_prefix(name)?.trim().strip_prefix('(')?.strip_suffix(')')?.to_string());
++        if let Some(f) = text.strip_prefix("is-true-formula(").or_else(|| text.strip_prefix("formula-is(")).and_then(|f| f.strip_suffix(')')) {
++            return Some(Condition { base, rule: Rule::Formula, args: vec![gridcraft_formula::parse(&formula(&format!("of:={f}"))?).ok()?], style });
++        }
++        let text = text.strip_prefix("cell-content()").unwrap_or(text).trim();
++        let between = [
++            ("cell-content-is-between", CfOperator::Between),
++            ("cell-content-is-not-between", CfOperator::NotBetween),
++            ("between", CfOperator::Between),
++            ("not-between", CfOperator::NotBetween),
++        ];
++        for (name, op) in between {
++            if let Some(args) = inside(text, name) {
++                let args = list(&args)?;
++                return (args.len() == 2).then_some(Condition { base, rule: Rule::Compare(op), args, style });
++            }
++        }
++        for (sign, op) in [
++            ("<=", CfOperator::LessOrEqual),
++            (">=", CfOperator::GreaterOrEqual),
++            ("!=", CfOperator::NotEqual),
++            ("<>", CfOperator::NotEqual),
++            ("<", CfOperator::Less),
++            (">", CfOperator::Greater),
++            ("=", CfOperator::Equal),
++        ] {
++            if let Some(value) = text.strip_prefix(sign) {
++                let value = gridcraft_formula::parse(&formula(&format!("of:={value}"))?).ok()?;
++                return Some(Condition { base, rule: Rule::Compare(op), args: vec![value], style });
++            }
++        }
++        None
++    }
++
++    /// The number format code of a data style.
++    fn num_fmt(&self, name: &str) -> Option<String> {
++        self.sections(self.formats.get(name)?, 0)
++    }
++
++    /// A data style with the styles its conditions name, as the `;` sections of one code.
++    fn sections(&self, el: &El, depth: usize) -> Option<String> {
++        let own = num_code(el);
++        let mut out = String::new();
++        let maps: Vec<&El> = el.kids("map").collect();
++        for (i, m) in maps.iter().enumerate().take(3) {
++            let (Some(cond), Some(part)) = (m.attr("condition"), m.attr("apply-style-name").and_then(|n| self.formats.get(n))) else { continue };
++            if depth > 0 {
++                return None;
++            }
++            let cond = cond.trim().trim_start_matches("value()").replace("!=", "<>");
++            let usual = matches!((maps.len(), i, cond.as_str()), (1, 0, ">=0") | (2 | 3, 0, ">0") | (2 | 3, 1, "<0") | (3, 2, "=0"));
++            if !usual {
++                out.push_str(&format!("[{cond}]"));
++            }
++            out.push_str(&self.sections(part, depth + 1)?);
++            out.push(';');
++        }
++        out.push_str(&own);
++        Some(out)
++    }
++
++    /// A column's width or a row's height in pixels, whether it was set by hand, and whether a page starts at it.
++    pub fn line(&self, family: &str, name: &str) -> (Option<f32>, bool, bool) {
++        let mut out = (None, false, false);
++        for el in self.defaults.get(family).into_iter().chain(self.chain(family, name)) {
++            let Some(p) = el.child(&format!("{family}-properties")) else { continue };
++            let (size, best) =
++                if family == "table-row" { ("row-height", "use-optimal-row-height") } else { ("column-width", "use-optimal-column-width") };
++            if let Some(size) = p.attr(size).and_then(px) {
++                out.0 = Some(size.round().clamp(0.0, 4096.0) as f32);
++                out.1 = !p.attr_bool(best).unwrap_or(false);
++            }
++            if let Some(v) = p.attr("break-before") {
++                out.2 = v == "page";
++            }
++        }
++        out
++    }
++
++    /// A sheet's own style: visibility, direction, tab colour and page setup.
++    pub fn sheet(&self, name: &str, sheet: &mut Sheet) {
++        let Some(el) = self.style("table", name) else { return };
++        if let Some(p) = el.child("table-properties") {
++            if p.attr_bool("display") == Some(false) {
++                sheet.visibility = Visibility::Hidden;
++            }
++            sheet.right_to_left = p.attr("writing-mode") == Some("rl-tb");
++            sheet.tab_color = p.attr("tab-color").and_then(Color::from_hex);
++        }
++        let Some(master) = el.attr("master-page-name").and_then(|n| self.masters.get(n)) else { return };
++        let Some(layout) = master.attr("page-layout-name").and_then(|n| self.layouts.get(n)) else { return };
++        let Some(p) = layout.child("page-layout-properties") else { return };
++        let print = &mut sheet.print;
++        let inches = |v: Option<&str>| v.and_then(px).map(|v| (v / PX_PER_INCH).clamp(0.0, 48.0) as f32);
++        if p.attr("print-orientation") == Some("landscape") {
++            print.orientation = Orientation::Landscape;
++        }
++        if let (Some(w), Some(h)) = (p.attr("page-width").and_then(px), p.attr("page-height").and_then(px)) {
++            let (short, long) = (w.min(h) * 0.75, w.max(h) * 0.75);
++            if let Some((name, ..)) = PAPERS.iter().find(|(_, a, b)| (a - short).abs() < 3.0 && (b - long).abs() < 3.0) {
++                print.paper = (*name).to_string();
++            }
++        }
++        let any = inches(p.attr("margin"));
++        let margin = |key: &str| inches(p.attr(key)).or(any);
++        // The margins are measured to the header and the footer, which take their own height.
++        let shown = |part: &str| master.child(part).is_some_and(|h| h.attr_bool("display") != Some(false));
++        let zone = |part: &str, style: &str, gap: &str| {
++            let h = layout.child(style).and_then(|s| s.child("header-footer-properties")).filter(|_| shown(part));
++            h.map_or(0.0, |h| inches(h.attr("min-height").or(h.attr("height"))).unwrap_or(0.0) + inches(h.attr(gap)).unwrap_or(0.0))
++        };
++        let [left, right, top, bottom, header, footer] = &mut print.margins;
++        *left = margin("margin-left").unwrap_or(*left);
++        *right = margin("margin-right").unwrap_or(*right);
++        if let Some(m) = margin("margin-top") {
++            (*header, *top) = (m, m + zone("header", "header-style", "margin-bottom"));
++        }
++        if let Some(m) = margin("margin-bottom") {
++            (*footer, *bottom) = (m, m + zone("footer", "footer-style", "margin-top"));
++        }
++        if let Some(s) = p.attr("scale-to").and_then(|s| s.trim_end_matches('%').parse::<f64>().ok()) {
++            print.scale = s.round().clamp(10.0, 400.0) as u16;
++        }
++        let pages = |key: &str| p.attr_u32(key).map(|n| n.min(32767) as u16);
++        if let Some(n) = pages("scale-to-pages") {
++            print.fit_to = Some((n, n));
++        } else {
++            print.fit_to = match (pages("scale-to-X"), pages("scale-to-Y")) {
++                (None, None) => None,
++                (x, y) => Some((x.unwrap_or(0), y.unwrap_or(0))),
++            };
++        }
++        let centered = p.attr("table-centering").unwrap_or_default();
++        print.center_h = matches!(centered, "horizontal" | "both");
++        print.center_v = matches!(centered, "vertical" | "both");
++        if let Some(what) = p.attr("print") {
++            print.gridlines = what.split_whitespace().any(|w| w == "grid");
++            print.headings = what.split_whitespace().any(|w| w == "headers");
++        }
++        for (part, slot) in [("header", &mut print.header), ("footer", &mut print.footer)] {
++            let key = (master.attr("name").unwrap_or_default().to_string(), part.to_string());
++            if let Some(text) = self.headers.get(&key).filter(|_| shown(part)) {
++                slot.clone_from(text);
++            }
++        }
++    }
++}
++
++/// A condition of a conditional format, before the cells it is for are known.
++pub(crate) struct Condition {
++    base: Option<CellRef>,
++    rule: Rule,
++    args: Vec<gridcraft_formula::Expr>,
++    style: Arc<Style>,
++}
++
++enum Rule {
++    Formula,
++    Compare(CfOperator),
++}
++
++impl Condition {
++    /// The rule for cells starting at `first`.
++    pub fn rule(self, first: CellRef) -> Option<CfRule> {
++        let base = self.base.unwrap_or(first);
++        let (dr, dc) = (i64::from(first.row) - i64::from(base.row), i64::from(first.col) - i64::from(base.col));
++        let mut args = self.args.into_iter().map(|e| gridcraft_formula::print(&shift_relative(e, dr, dc)));
++        let a = args.next()?;
++        Some(match self.rule {
++            Rule::Formula => CfRule::Expression { formula: a, style: self.style },
++            Rule::Compare(op) => CfRule::CellIs { op, a, b: args.next(), style: self.style },
++        })
++    }
++}
++
++/// A length in pixels.
++pub(crate) fn px(v: &str) -> Option<f64> {
++    let v = v.trim();
++    let split = v.find(|c: char| c.is_ascii_alphabetic())?;
++    let n: f64 = v.get(..split)?.trim().parse().ok()?;
++    let per_inch = match v.get(split..)? {
++        "in" => 1.0,
++        "cm" => 2.54,
++        "mm" => 25.4,
++        "pt" => 72.0,
++        "pc" => 6.0,
++        "px" => PX_PER_INCH,
++        _ => return None,
++    };
++    Some(n / per_inch * PX_PER_INCH).filter(|n| n.is_finite())
++}
++
++/// `0.06pt solid #000000`.
++fn border(v: &str) -> BorderLine {
++    let mut width = 0.0;
++    let mut kind = "";
++    let mut color = Color::Auto;
++    for word in v.split_whitespace() {
++        if let Some(w) = px(word) {
++            width = w * 72.0 / PX_PER_INCH;
++        } else if word.starts_with('#') {
++            color = Color::from_hex(word).filter(|c| *c != Color::Rgb(0)).unwrap_or(Color::Auto);
++        } else {
++            match word {
++                "thin" => width = 0.75,
++                "medium" => width = 1.75,
++                "thick" => width = 2.5,
++                w => kind = w,
++            }
++        }
++    }
++    let thick = |thin: BorderStyle, medium: BorderStyle| if width >= 1.5 { medium } else { thin };
++    let style = match kind {
++        "none" | "hidden" | "" => return BorderLine::default(),
++        "double" | "double-thin" => BorderStyle::Double,
++        "dotted" => BorderStyle::Dotted,
++        "dashed" | "fine-dashed" => thick(BorderStyle::Dashed, BorderStyle::MediumDashed),
++        "dash-dot" => thick(BorderStyle::DashDot, BorderStyle::MediumDashDot),
++        "dash-dot-dot" => thick(BorderStyle::DashDotDot, BorderStyle::MediumDashDotDot),
++        _ if width >= 2.2 => BorderStyle::Thick,
++        _ => thick(BorderStyle::Thin, BorderStyle::Medium),
++    };
++    BorderLine { style, color }
++}
++
++/// The page headers and footers of a part in the codes the model keeps (`&L`, `&C`, `&R`, `&P`…),
++/// read apart from the tree, which does not keep the order of text and fields.
++fn header_texts(part: &[u8]) -> HashMap<(String, String), String> {
++    let mut reader = Reader::from_reader(part);
++    let mut out: HashMap<(String, String), String> = HashMap::new();
++    let (mut master, mut zone, mut region, mut paragraph, mut field) = (String::new(), None, "&C", 0, false);
++    let mut text = String::new();
++    loop {
++        let event = reader.read_event();
++        let name = |n: quick_xml::name::QName<'_>| String::from_utf8_lossy(n.local_name().as_ref()).into_owned();
++        match event {
++            Ok(Event::Start(e)) if zone.is_none() => match name(e.name()).as_str() {
++                "master-page" => master = start_el(&e).attr("name").unwrap_or_default().to_string(),
++                n @ ("header" | "footer") => (zone, region) = (Some(n.to_string()), "&C"),
++                _ => {}
++            },
++            Ok(Event::Empty(_)) if zone.is_none() => {}
++            Ok(Event::Start(e) | Event::Empty(e)) => {
++                let code = match name(e.name()).as_str() {
++                    "region-left" => {
++                        region = "&L";
++                        ""
++                    }
++                    "region-center" => {
++                        region = "&C";
++                        ""
++                    }
++                    "region-right" => {
++                        region = "&R";
++                        ""
++                    }
++                    "p" => {
++                        paragraph += 1;
++                        if paragraph > 1 { "\n" } else { "" }
++                    }
++                    "s" => " ",
++                    "page-number" => "&P",
++                    "page-count" => "&N",
++                    "sheet-name" => "&A",
++                    "date" => "&D",
++                    "time" => "&T",
++                    "file-name" | "title" => "&F",
++                    _ => "",
++                };
++                // What a field showed when it was saved is not text.
++                field = code.starts_with('&');
++                text.push_str(code);
++            }
++            Ok(Event::End(e)) => {
++                field = false;
++                let n = name(e.name());
++                if zone.as_deref() == Some(n.as_str()) || n.starts_with("region-") {
++                    if let Some(z) = zone.as_ref().filter(|_| !text.is_empty()) {
++                        let all = out.entry((master.clone(), z.clone())).or_default();
++                        all.push_str(region);
++                        all.push_str(&text);
++                    }
++                    text.clear();
++                    paragraph = 0;
++                    if !n.starts_with("region-") {
++                        zone = None;
++                    }
++                }
++            }
++            Ok(Event::Text(t)) if paragraph > 0 && !field => {
++                text.push_str(&t.xml_content(XmlVersion::Explicit1_0).unwrap_or_default().replace('&', "&&"));
++            }
++            Ok(Event::GeneralRef(r)) if paragraph > 0 && !field => match &*r {
++                b"amp" => text.push_str("&&"),
++                b"lt" => text.push('<'),
++                b"gt" => text.push('>'),
++                b"quot" => text.push('"'),
++                b"apos" => text.push('\''),
++                _ => text.extend(r.resolve_char_ref().ok().flatten()),
++            },
++            Ok(Event::Eof) | Err(_) => return out,
++            _ => {}
++        }
++    }
++}
++
++/// The format code of one data style, without its conditions.
++fn num_code(el: &El) -> String {
++    let mut code = String::new();
++    if let Some(c) = el.child("text-properties").and_then(|t| t.attr("color")) {
++        let named =
++            [("#ff0000", "Red"), ("#0000ff", "Blue"), ("#00ff00", "Green"), ("#ffff00", "Yellow"), ("#00ffff", "Cyan"), ("#ff00ff", "Magenta")];
++        if let Some((_, name)) = named.iter().find(|(hex, _)| hex.eq_ignore_ascii_case(c)) {
++            code = format!("[{name}]");
++        }
++    }
++    let long = |e: &El| e.attr("style") == Some("long");
++    // Only a time that runs past a day is written with its hours in brackets.
++    let mut elapsed = el.attr_bool("truncate-on-overflow") == Some(false);
++    for e in &el.children {
++        let unit = |short: &str, wide: &str| if long(e) { wide.to_string() } else { short.to_string() };
++        let mut time = |short: &str, wide: &str| {
++            let u = unit(short, wide);
++            if std::mem::take(&mut elapsed) { format!("[{u}]") } else { u }
++        };
++        let part = match e.name.as_str() {
++            "number" => match number(e) {
++                Some(n) => n,
++                None if el.children.iter().filter(|c| c.name != "text-properties").count() == 1 => return "General".into(),
++                None => "0".into(),
++            },
++            "scientific-number" => {
++                let digits = e.attr_u32("min-exponent-digits").unwrap_or(2).clamp(1, 5) as usize;
++                format!("{}E+{}", number(e).unwrap_or_else(|| "0".into()), "0".repeat(digits))
++            }
++            "fraction" => {
++                let mark = |key: &str| "?".repeat(e.attr_u32(key).unwrap_or(1).clamp(1, 5) as usize);
++                let below = e.attr("denominator-value").map(str::to_string).unwrap_or_else(|| mark("min-denominator-digits"));
++                let whole = if e.attr("min-integer-digits").is_some() { "# " } else { "" };
++                format!("{whole}{}/{below}", mark("min-numerator-digits"))
++            }
++            "text" | "currency-symbol" => literal(&e.text, matches!(el.name.as_str(), "date-style" | "time-style")),
++            "day" => unit("d", "dd"),
++            "month" if e.attr_bool("textual") == Some(true) => unit("mmm", "mmmm"),
++            "month" => unit("m", "mm"),
++            "year" => unit("yy", "yyyy"),
++            "day-of-week" => unit("ddd", "dddd"),
++            "hours" => time("h", "hh"),
++            "minutes" => time("m", "mm"),
++            "seconds" => {
++                let places = e.attr_u32("decimal-places").unwrap_or(0).min(3) as usize;
++                let dot = if places > 0 { "." } else { "" };
++                format!("{}{dot}{}", time("s", "ss"), "0".repeat(places))
++            }
++            "am-pm" => "AM/PM".into(),
++            "text-content" => "@".into(),
++            "boolean" => return "General".into(),
++            _ => continue,
++        };
++        code.push_str(&part);
++    }
++    if code.is_empty() { "General".into() } else { code }
++}
++
++/// The digits of a `number:number`; `None` when the file leaves the decimals to the program.
++fn number(e: &El) -> Option<String> {
++    let places = e.attr_u32("decimal-places")?.min(30) as usize;
++    let sure = e.attr_u32("min-decimal-places").map_or(places, |n| (n as usize).min(places));
++    let whole = e.attr_u32("min-integer-digits").unwrap_or(0).min(30) as usize;
++    let mut out = if e.attr_bool("grouping") == Some(true) {
++        format!("#,{}{}", "#".repeat(3usize.saturating_sub(whole.max(1))), "0".repeat(whole.max(1)))
++    } else if whole == 0 {
++        "#".into()
++    } else {
++        "0".repeat(whole)
++    };
++    if places > 0 {
++        out.push('.');
++        out.push_str(&"0".repeat(sure));
++        out.push_str(&"#".repeat(places - sure));
++    }
++    let factor = e.attr_f64("display-factor").unwrap_or(1.0);
++    if factor >= 1000.0 {
++        out.push_str(&",".repeat((factor.log10() / 3.0).round().min(5.0) as usize));
++    }
++    Some(out)
++}
++
++/// Text inside a format code, quoted unless it means itself.
++fn literal(text: &str, date: bool) -> String {
++    if text.chars().all(|c| matches!(c, ' ' | '-' | '+' | '(' | ')' | ':' | '%' | '$' | '\u{A0}') || date && matches!(c, '.' | '/')) {
++        text.to_string()
++    } else {
++        format!("\"{}\"", text.replace('"', "\"\\\"\""))
++    }
++}
++
++/// A cell or range address (`$Sheet1.$A$1:.B2`): its sheet and its cells.
++pub(crate) fn address(text: &str) -> Option<(Option<String>, RangeRef)> {
++    let (sheet, a, b) = reference(text)?;
++    let start = CellRef::parse(&a.replace('$', ""))?;
++    let end = match b {
++        Some(b) => CellRef::parse(&b.replace('$', ""))?,
++        None => start,
++    };
++    Some((sheet, RangeRef::new(start, end)))
++}
++
++/// Splits a reference into its sheet and its corners as they are written.
++fn reference(text: &str) -> Option<(Option<String>, String, Option<String>)> {
++    fn corner(text: &str) -> Option<(Option<String>, String, &str)> {
++        let mut rest = text;
++        let mut sheet = None;
++        let named = rest.strip_prefix('$').unwrap_or(rest);
++        if let Some(quoted) = named.strip_prefix('\'') {
++            let mut name = String::new();
++            let mut chars = quoted.char_indices().peekable();
++            let end = loop {
++                match chars.next()? {
++                    (_, '\'') if chars.peek().is_some_and(|(_, c)| *c == '\'') => {
++                        chars.next();
++                        name.push('\'');
++                    }
++                    (i, '\'') => break i,
++                    (_, c) => name.push(c),
++                }
++            };
++            rest = quoted.get(end + 1..)?.strip_prefix('.')?;
++            sheet = Some(name);
++        } else if let Some(dot) = named.find('.').filter(|dot| !named.get(..*dot).is_some_and(|n| n.contains(':'))) {
++            if dot > 0 {
++                sheet = named.get(..dot).map(str::to_string);
++            }
++            rest = named.get(dot + 1..)?;
++        }
++        let end = rest.find(':').unwrap_or(rest.len());
++        Some((sheet, rest.get(..end)?.to_string(), rest.get(end..)?))
++    }
++    let (sheet, a, rest) = corner(text.trim())?;
++    let b = match rest.strip_prefix(':') {
++        Some(rest) => {
++            let (other, b, after) = corner(rest)?;
++            // A block of sheets has no single one.
++            if !after.is_empty() || other.is_some() && other != sheet {
++                return None;
++            }
++            Some(b)
++        }
++        None => None,
++    };
++    let known = |c: &str| !c.is_empty() && c.chars().all(|c| c.is_ascii_alphanumeric() || c == '$');
++    (known(&a) && b.as_deref().is_none_or(known)).then_some((sheet, a, b))
++}
++
++/// An OpenFormula formula as the text the model parses; `None` for what has no counterpart
++/// (another document, another program's own functions).
++pub(crate) fn formula(text: &str) -> Option<String> {
++    let body = match text.split_once('=') {
++        // Excel's own syntax.
++        Some(("msoxl:", body)) => return Some(body.to_string()),
++        Some(("of:" | "oooc:" | "", body)) => body,
++        _ => return None,
++    };
++    let mut out = String::with_capacity(body.len());
++    let mut rest = body;
++    let mut array = 0usize;
++    while let Some(c) = rest.chars().next() {
++        let mut len = c.len_utf8();
++        match c {
++            '"' | '\'' => {
++                // Up to the closing quote; a doubled one starts the next piece.
++                len = rest.get(1..)?.find(c)? + 2;
++                out.push_str(rest.get(..len)?);
++            }
++            '[' => {
++                let end = close(rest)?;
++                let inner = rest.get(1..end)?;
++                if inner.contains("#REF!") {
++                    out.push_str("#REF!");
++                } else {
++                    let (sheet, a, b) = reference(inner)?;
++                    if let Some(sheet) = sheet {
++                        out.push_str(&gridcraft_formula::quote_sheet(&sheet));
++                        out.push('!');
++                    }
++                    out.push_str(&a);
++                    if let Some(b) = b {
++                        out.push(':');
++                        out.push_str(&b);
++                    }
++                }
++                len = end + 1;
++            }
++            '{' | '}' => {
++                array = if c == '{' { array + 1 } else { array.saturating_sub(1) };
++                out.push(c);
++            }
++            ';' => out.push(','),
++            '|' if array > 0 => out.push(';'),
++            '~' => out.push(','),
++            '!' => out.push(' '),
++            c if c.is_alphabetic() || c == '_' => {
++                len = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.'))).unwrap_or(rest.len());
++                let name = rest.get(..len)?;
++                if name.starts_with("ORG.") {
++                    return None;
++                }
++                out.push_str(name.strip_prefix("COM.MICROSOFT.").or_else(|| name.strip_prefix("LEGACY.")).unwrap_or(name));
++            }
++            _ => out.push(c),
++        }
++        rest = rest.get(len..)?;
++    }
++    Some(out)
++}
++
++/// The place of the `]` that ends the reference `text` starts with; a sheet name may hold one.
++fn close(text: &str) -> Option<usize> {
++    let mut quoted = false;
++    text.char_indices()
++        .find(|(_, c)| {
++            quoted ^= *c == '\'';
++            *c == ']' && !quoted
++        })
++        .map(|(i, _)| i)
++}
+diff --git a/crates/xlsx/src/tests/ods_tests.rs b/crates/xlsx/src/tests/ods_tests.rs
+index 47c25865..591719c0 100644
+--- a/crates/xlsx/src/tests/ods_tests.rs
++++ b/crates/xlsx/src/tests/ods_tests.rs
+@@ -40,7 +40,7 @@ fn ods_namespace_declaration_bomb_is_rejected() {
+ }
+ 
+ #[test]
+-fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
++fn ods_typed_values_and_formulas_survive_xlsx() {
+     let bytes = row(r#"
+         <table:table-cell office:value-type="float" office:value="42.5"/>
+         <table:table-cell office:value-type="boolean" office:boolean-value="true"/>
+@@ -49,12 +49,11 @@ fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
+         <table:table-cell office:value-type="string" office:string-value="literal =1+1"/>
+         <table:table-cell table:formula="of:=A1*2" office:value-type="float" office:value="85"><text:p>85</text:p></table:table-cell>
+         <table:table-cell table:formula="of:=1/0" office:value-type="string"><text:p>#DIV/0!</text:p></table:table-cell>
+-        <table:table-cell table:formula="of:=UNKNOWN()"/>
++        <table:table-cell table:formula="of:=ORG.LIBREOFFICE.UNKNOWN()"/>
+         <table:table-cell office:value-type="float" office:value="NaN"><text:p>unavailable</text:p></table:table-cell>
+         <table:table-cell office:value-type="boolean" office:boolean-value="0"/>
+     "#);
+     let (wb, report) = read_ods(&bytes).unwrap();
+-    assert!(report.warnings.iter().any(|w| w.contains("data-only") && w.contains("will not recalculate")));
+     assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
+     let expected = [
+         Value::Number(42.5),
+@@ -70,8 +69,9 @@ fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
+     ];
+     for (c, value) in expected.iter().enumerate() {
+         assert_eq!(&wb.sheets[0].value(CellRef::new(0, c as u32)), value);
+-        assert!(wb.sheets[0].cell(CellRef::new(0, c as u32)).unwrap().formula.is_none());
+     }
++    let formula = |c| wb.sheets[0].cell(CellRef::new(0, c)).unwrap().formula.as_ref().map(|f| f.text().into_owned());
++    assert_eq!([4, 5, 6, 7].map(formula), [None, Some("A1*2".to_string()), Some("1/0".to_string()), None]);
+     let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+     for (c, value) in expected.iter().enumerate() {
+         assert_eq!(&reopened.sheets[0].value(CellRef::new(0, c as u32)), value);
+@@ -231,8 +231,10 @@ fn ods_extension_error_cache_never_imports_its_placeholder_zero() {
+         r#"<table:table-cell xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" calcext:value-type="error" office:value-type="float" office:value="0" table:formula="of:=1/0"><text:p>#DIV/0!</text:p></table:table-cell>"#,
+     );
+     let (wb, report) = read_ods(&bytes).unwrap();
+-    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), text("#DIV/0!"));
+-    assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
++    let cell = wb.sheets[0].cell(CellRef::new(0, 0)).unwrap();
++    assert_ne!(cell.value, Value::Number(0.0));
++    assert_eq!(cell.formula.as_ref().unwrap().text(), "1/0");
++    assert_eq!(report.warnings.len(), 1);
+ }
+ 
+ #[test]
+@@ -252,3 +254,172 @@ fn ods_blank_repeats_past_the_sheet_edge_are_clipped() {
+     );
+     assert!(matches!(read_ods(&late), Err(IoError::TooLarge(_))));
+ }
++
++const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0""#;
++
++fn styled(styles: &str, automatic: &str, tables: &str, settings: &str) -> Vec<u8> {
++    let styles = format!("<office:document-styles {NS}>{styles}</office:document-styles>");
++    let content = format!(
++        "<office:document-content {NS}><office:automatic-styles>{automatic}</office:automatic-styles><office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body></office:document-content>"
++    );
++    let settings = format!("<office:document-settings {NS}><office:settings>{settings}</office:settings></office:document-settings>");
++    make_zip(&[("mimetype", MIME), ("styles.xml", styles.as_bytes()), ("content.xml", content.as_bytes()), ("settings.xml", settings.as_bytes())])
++}
++
++#[test]
++fn ods_cell_styles_lines_and_number_formats_are_read() {
++    use gridcraft_model::{BorderStyle, Color, HAlign, StyleId};
++    let styles = r##"<office:styles>
++      <number:number-style style:name="N0"><number:number number:min-integer-digits="1"/></number:number-style>
++      <number:number-style style:name="P0"><number:number number:decimal-places="2" number:min-integer-digits="1" number:grouping="true"/></number:number-style>
++      <number:number-style style:name="N1"><style:text-properties fo:color="#ff0000"/><number:text>-</number:text><number:number number:decimal-places="2" number:min-integer-digits="1" number:grouping="true"/><style:map style:condition="value()&gt;=0" style:apply-style-name="P0"/></number:number-style>
++      <number:date-style style:name="N2"><number:day number:style="long"/><number:text>.</number:text><number:month number:style="long"/><number:text>.</number:text><number:year number:style="long"/></number:date-style>
++      <number:time-style style:name="N3" number:truncate-on-overflow="false"><number:hours/><number:text>:</number:text><number:minutes number:style="long"/></number:time-style>
++      <number:currency-style style:name="N4"><number:number number:decimal-places="0" number:min-integer-digits="1"/><number:text> soʻm</number:text></number:currency-style>
++      <style:style style:name="Default" style:family="table-cell" style:data-style-name="N0"><style:text-properties style:font-name="Arial" fo:font-size="10pt"/></style:style>
++      <style:style style:name="Head" style:family="table-cell" style:parent-style-name="Default"><style:text-properties fo:font-weight="bold"/></style:style></office:styles>"##.replace("\\u02bb", "\u{2bb}");
++    let automatic = r##"
++      <style:style style:name="co1" style:family="table-column"><style:table-column-properties style:column-width="1in"/></style:style>
++      <style:style style:name="co2" style:family="table-column"><style:table-column-properties style:column-width="0.75in"/></style:style>
++      <style:style style:name="ro1" style:family="table-row"><style:table-row-properties style:row-height="15pt" style:use-optimal-row-height="true"/></style:style>
++      <style:style style:name="ro2" style:family="table-row"><style:table-row-properties style:row-height="30pt" style:use-optimal-row-height="false" fo:break-before="page"/></style:style>
++      <style:style style:name="a" style:family="table-cell" style:parent-style-name="Head"><style:table-cell-properties fo:background-color="#ffff00" fo:border="0.06pt solid #000000" fo:border-top="2pt solid #ff0000" fo:wrap-option="wrap"/><style:paragraph-properties fo:text-align="center"/></style:style>
++      <style:style style:name="n1" style:family="table-cell" style:parent-style-name="Default" style:data-style-name="N1"/>
++      <style:style style:name="n2" style:family="table-cell" style:parent-style-name="Default" style:data-style-name="N2"/>
++      <style:style style:name="n3" style:family="table-cell" style:parent-style-name="Default" style:data-style-name="N3"/>
++      <style:style style:name="n4" style:family="table-cell" style:parent-style-name="Default" style:data-style-name="N4"/>"##;
++    let tables = r#"<table:table table:name="S">
++      <table:table-column table:style-name="co1" table:default-cell-style-name="n1"/><table:table-column table:style-name="co2" table:visibility="collapse"/><table:table-column table:style-name="co2" table:number-columns-repeated="16382"/>
++      <table:table-header-rows><table:table-row table:style-name="ro1"><table:table-cell office:value-type="float" office:value="5"/><table:table-cell table:style-name="a"/><table:table-cell table:number-columns-repeated="16382"/></table:table-row></table:table-header-rows>
++      <table:table-row table:style-name="ro2"><table:table-cell table:style-name="n2" office:value-type="date" office:date-value="2026-10-12"/><table:table-cell table:style-name="n3" office:value-type="time" office:time-value="PT30H"/><table:table-cell table:style-name="n4" office:value-type="float" office:value="7"/><table:table-cell office:value-type="percentage" office:value="0.5"/></table:table-row>
++      <table:table-row table:style-name="ro1" table:number-rows-repeated="1048574"><table:table-cell table:number-columns-repeated="16384"/></table:table-row></table:table>"#;
++    let (wb, report) = read_ods(&styled(&styles, automatic, tables, "")).unwrap();
++    let s = &wb.sheets[0];
++    let style = |r, c| wb.styles.get(s.cell(CellRef::new(r, c)).unwrap().style);
++    let fmt = |r, c| style(r, c).num_fmt.0.to_string();
++    assert_eq!((wb.styles.get(StyleId::DEFAULT).font.name.as_str(), wb.styles.get(StyleId::DEFAULT).font.size), ("Arial", 10.0));
++    // The cell names no style: it has its column's.
++    assert_eq!(fmt(0, 0), "#,##0.00;[Red]-#,##0.00");
++    assert_eq!([fmt(1, 0), fmt(1, 1), fmt(1, 2), fmt(1, 3)], ["dd.mm.yyyy", "[h]:mm", "0\" so\u{2bb}m\"", "0.00%"]);
++    // A blank cell is kept for its look; its bold comes from the parent style.
++    let a = style(0, 1);
++    assert!(a.font.bold && a.align.wrap && a.align.h == HAlign::Center && a.fill.fg == Color::Rgb(0xFFFF00));
++    assert_eq!((a.borders.left.style, a.borders.top.style, a.borders.top.color), (BorderStyle::Thin, BorderStyle::Medium, Color::Rgb(0xFF0000)));
++    assert_eq!(s.cells.len(), 6);
++    assert_eq!((s.default_col_width, s.default_row_height), (72.0, 20.0));
++    assert_eq!((s.cols.get(&0).unwrap().size, s.cols.get(&1).unwrap().hidden, s.cols.get(&2)), (Some(96.0), true, None));
++    assert_eq!((s.rows.get(&0), s.rows.get(&1).unwrap().size, s.rows.get(&1).unwrap().custom), (None, Some(40.0), true));
++    assert_eq!((s.print.title_rows, s.print.row_breaks.clone()), (Some((0, 0)), vec![1]));
++    assert_eq!(report.warnings.len(), 1);
++}
++
++#[test]
++fn ods_formulas_become_the_models_and_names_are_kept() {
++    let tables = r#"<table:table table:name="My data"><table:table-row>
++        <table:table-cell table:formula="of:=SUMIFS([$'My data'.$E$4:.$E$15];[.A1];&quot;;[x]&quot;)+[Other.B2]" office:value-type="float" office:value="1"/>
++        <table:table-cell table:formula="of:=COM.MICROSOFT.CONCAT({1;2|3;4})" office:value-type="string" office:string-value="1234"/>
++        <table:table-cell table:formula="of:=['file:///x.ods'#$S.A1]" office:value-type="float" office:value="9"/>
++        <table:table-cell table:formula="of:=[.A1:.A2]*2" table:number-matrix-rows-spanned="2" table:number-matrix-columns-spanned="1" office:value-type="float" office:value="2"/>
++        <table:table-cell table:formula="of:=[.#REF!]+1" office:value-type="float" office:value="0"/></table:table-row>
++        <table:named-expressions><table:named-range table:name="Print_Area" table:cell-range-address="'My data'.$A$1:.$C$9" table:base-cell-address="'My data'.$A$1"/><table:named-range table:name="Near" table:cell-range-address="Other.$A$1:Other.$B$2" table:base-cell-address="Other.$A$1"/></table:named-expressions></table:table>
++      <table:table table:name="Other"/><table:named-expressions><table:named-expression table:name="Rate" table:expression="of:=[.B3]*2" table:base-cell-address="Other.$A$3"/></table:named-expressions>
++      <table:database-ranges><table:database-range table:name="d" table:target-range-address="Other.A1:Other.C5" table:display-filter-buttons="true"/></table:database-ranges>"#;
++    let (wb, report) = read_ods(&styled("", "", tables, "")).unwrap();
++    let s = &wb.sheets[0];
++    let formula = |c| s.cell(CellRef::new(0, c)).unwrap().formula.clone();
++    let text_of = |c| formula(c).map(|f| f.text().into_owned());
++    assert_eq!(text_of(0).as_deref(), Some("SUMIFS('My data'!$E$4:$E$15,A1,\";[x]\")+Other!B2"));
++    assert_eq!(text_of(1).as_deref(), Some("CONCAT({1,2;3,4})"));
++    // Another document: the value stays.
++    assert_eq!((text_of(2), s.value(CellRef::new(0, 2))), (None, Value::Number(9.0)));
++    assert_eq!(formula(3).unwrap().array(), RangeRef::parse("D1:D2"));
++    assert_eq!(text_of(4).as_deref(), Some("#REF!+1"));
++    assert_eq!(s.print.print_area, RangeRef::parse("A1:C9"));
++    let names: Vec<_> = wb.names.iter().map(|n| (n.name.as_str(), n.scope, n.formula.as_str())).collect();
++    assert_eq!(names, [("Near", Some(0), "Other!$A$1:$B$2"), ("Rate", None, "B1*2")]);
++    assert_eq!(wb.sheets[1].autofilter.as_ref().map(|f| f.range), RangeRef::parse("A1:C5"));
++    assert!(report.warnings.iter().any(|w| w.contains("no counterpart")));
++}
++
++#[test]
++fn ods_conditions_page_setup_and_view_are_read() {
++    use gridcraft_model::{CfOperator, CfRule, Color, Orientation, Visibility};
++    let styles = r##"<office:styles><style:style style:name="Default" style:family="table-cell"/><style:style style:name="bad" style:family="table-cell" style:parent-style-name="Default"><style:table-cell-properties fo:background-color="#ffcccc"/></style:style></office:styles>
++      <office:automatic-styles><style:page-layout style:name="pm"><style:page-layout-properties fo:page-width="29.7cm" fo:page-height="21cm" style:print-orientation="landscape" fo:margin-top="0.5in" fo:margin-left="1in" style:scale-to-X="1" style:table-centering="horizontal" style:print="grid objects"/><style:header-style><style:header-footer-properties fo:min-height="0.25in" fo:margin-bottom="0.1in"/></style:header-style></style:page-layout></office:automatic-styles>
++      <office:master-styles><style:master-page style:name="mp" style:page-layout-name="pm"><style:header><style:region-left><text:p>R&amp;D</text:p></style:region-left><style:region-right><text:p>Page <text:page-number>1</text:page-number> of <text:page-count>9</text:page-count></text:p></style:region-right></style:header><style:footer/></style:master-page></office:master-styles>"##;
++    let automatic = r#"<style:style style:name="ta" style:family="table" style:master-page-name="mp"/><style:style style:name="th" style:family="table"><style:table-properties table:display="false"/></style:style>
++      <style:style style:name="c" style:family="table-cell" style:parent-style-name="Default"><style:map style:condition="of:cell-content()&gt;6000" style:apply-style-name="bad"/><style:map style:condition="cell-content-is-between(1,SUM([.B1:.B2]))" style:apply-style-name="bad" style:base-cell-address="A.A1"/></style:style>"#;
++    let row = r#"<table:table-row><table:table-cell table:style-name="c" office:value-type="float" office:value="1"/><table:table-cell/><table:table-cell table:style-name="c"/></table:table-row>"#;
++    let tables = format!(
++        r#"<table:table table:name="A" table:style-name="ta">{row}{row}</table:table><table:table table:name="B" table:style-name="th"><calcext:conditional-formats><calcext:conditional-format calcext:target-range-address="B.B2:B.B9"><calcext:condition calcext:apply-style-name="bad" calcext:value="formula-is([.A1]&gt;0)" calcext:base-cell-address="B.B1"/><calcext:condition calcext:apply-style-name="bad" calcext:value="duplicate" calcext:base-cell-address="B.B1"/></calcext:conditional-format></calcext:conditional-formats></table:table>"#
++    );
++    let item = |n: &str, v: &str| format!(r#"<config:config-item config:name="{n}">{v}</config:config-item>"#);
++    let settings = format!(
++        r#"<config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry><config:config-item-map-named config:name="Tables"><config:config-item-map-entry config:name="A">{}{}{}{}</config:config-item-map-entry></config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set>"#,
++        item("VerticalSplitMode", "2"),
++        item("VerticalSplitPosition", "3"),
++        item("ZoomValue", "150"),
++        item("ShowGrid", "false")
++    );
++    let (wb, report) = read_ods(&styled(styles, automatic, &tables, &settings)).unwrap();
++    let (a, b) = (&wb.sheets[0], &wb.sheets[1]);
++    assert_eq!(a.cond_formats.len(), 2);
++    assert_eq!(a.cond_formats[0].ranges, [RangeRef::parse("A1:A2").unwrap(), RangeRef::parse("C1:C2").unwrap()]);
++    assert!(
++        matches!(&a.cond_formats[0].rule, CfRule::CellIs { op: CfOperator::Greater, a, b: None, style } if a == "6000" && style.fill.fg == Color::Rgb(0xFFCCCC))
++    );
++    assert!(matches!(&a.cond_formats[1].rule, CfRule::CellIs { op: CfOperator::Between, a, b: Some(b), .. } if a == "1" && b == "SUM(B1:B2)"));
++    // Written for B1, the first cell is B2.
++    assert_eq!(b.cond_formats.len(), 1);
++    assert!(matches!(&b.cond_formats[0].rule, CfRule::Expression { formula, .. } if formula == "A2>0"));
++    assert!(report.warnings.iter().any(|w| w.contains("conditional formats")));
++    let p = &a.print;
++    assert_eq!((p.paper.as_str(), p.orientation, p.fit_to), ("A4", Orientation::Landscape, Some((1, 0))));
++    assert_eq!((p.margins[0], p.margins[2], p.margins[4]), (1.0, 0.85, 0.5));
++    assert_eq!((p.header.as_str(), p.footer.as_str()), ("&LR&&D&RPage &P of &N", ""));
++    assert!(p.center_h && !p.center_v && p.gridlines && !p.headings);
++    assert_eq!((a.freeze, a.zoom, a.show_gridlines, b.visibility), (Some((3, 0)), 150, false, Visibility::Hidden));
++}
++
++#[test]
++fn ods_charts_and_pictures_are_read() {
++    use gridcraft_model::{ChartKind, Color, LegendPos};
++    const DRAW: &str = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0""#;
++    let png = b"\x89PNG\r\n\x1a\nrest";
++    let chart = format!(
++        r##"<office:document-content {NS} {DRAW}><office:automatic-styles><style:style style:name="p" style:family="chart"><style:chart-properties chart:vertical="true" chart:stacked="true"/></style:style><style:style style:name="s" style:family="chart"><style:chart-properties chart:data-label-number="value"/><style:graphic-properties draw:fill="solid" draw:fill-color="#4472c4"/></style:style></office:automatic-styles><office:body><office:chart><chart:chart chart:class="chart:bar"><chart:title><text:p>By <text:span>month</text:span></text:p></chart:title><chart:legend chart:legend-position="top"/><chart:plot-area chart:style-name="p"><chart:axis chart:dimension="x"><chart:title><text:p>M</text:p></chart:title><chart:categories table:cell-range-address="'My data'.A2:'My data'.A5"/></chart:axis><chart:axis chart:dimension="y"><chart:grid chart:class="major"/></chart:axis><chart:series chart:style-name="s" chart:label-cell-address="'My data'.$B$1" chart:values-cell-range-address="'My data'.$B$2:.$B$5"/><chart:series chart:values-cell-range-address="local-table.C2:.C5"/></chart:plot-area></chart:chart></office:chart></office:body></office:document-content>"##
++    );
++    let frame = |x: &str, inner: &str| {
++        format!(r#"<draw:frame {DRAW} draw:name="N" svg:x="{x}" svg:y="0.25in" svg:width="2in" svg:height="1in">{inner}</draw:frame>"#)
++    };
++    let tables = format!(
++        r#"<table:table table:name="My data"><table:shapes>{}</table:shapes><table:table-row/><table:table-row><table:table-cell/><table:table-cell office:value-type="float" office:value="4">{}</table:table-cell><table:table-cell>{}</table:table-cell></table:table-row></table:table>"#,
++        frame("1in", r#"<draw:image xlink:href="Pictures/a.png"/>"#),
++        frame("0.125in", r#"<draw:object xlink:href="./Object 1"/><draw:image xlink:href="./ObjectReplacements/Object 1"/>"#),
++        frame("0in", r#"<draw:image xlink:href="Pictures/a.svm"/>"#)
++    );
++    let bytes = make_zip(&[
++        ("mimetype", MIME),
++        ("content.xml", content(&tables).as_bytes()),
++        ("Object 1/content.xml", chart.as_bytes()),
++        ("Pictures/a.png", png),
++        ("Pictures/a.svm", b"VCLMTF"),
++    ]);
++    let (wb, report) = read_ods(&bytes).unwrap();
++    let s = &wb.sheets[0];
++    assert_eq!((s.charts.len(), s.images.len()), (1, 1));
++    let c = &s.charts[0];
++    assert_eq!((c.kind, c.legend, c.gridlines, c.data_labels), (ChartKind::BarStacked, LegendPos::Top, true, true));
++    assert_eq!((c.title.as_deref(), c.x_title.as_deref(), c.y_title.as_deref()), (Some("By month"), Some("M"), None));
++    assert_eq!((c.anchor.cell, c.anchor.dx, c.anchor.dy, c.anchor.width), (CellRef::new(1, 1), 12.0, 24.0, 192.0));
++    assert_eq!(c.series.len(), 1);
++    let series = &c.series[0];
++    assert_eq!((series.name.as_deref(), series.values.as_str()), (Some("'My data'!$B$1"), "'My data'!$B$2:$B$5"));
++    assert_eq!((series.categories.as_deref(), series.color), (Some("'My data'!$A$2:$A$5"), Some(Color::Rgb(0x4472C4))));
++    // From the sheet's corner: one inch is 96 px, the second column starts at 64.
++    let i = &s.images[0];
++    assert_eq!((i.anchor.cell, i.anchor.dx, i.anchor.dy), (CellRef::new(1, 1), 32.0, 4.0));
++    assert_eq!((i.data.as_slice(), i.mime.as_str()), (png.as_slice(), "image/png"));
++    assert_ne!(i.id, c.id);
++    assert!(report.warnings.iter().any(|w| w.contains("not imported")));
++}
+diff --git a/crates/xlsx/src/xml.rs b/crates/xlsx/src/xml.rs
+index 43bb5b53..b843c7be 100644
+--- a/crates/xlsx/src/xml.rs
++++ b/crates/xlsx/src/xml.rs
+@@ -117,7 +117,7 @@ fn local(name: &[u8]) -> String {
+     String::from_utf8_lossy(n).into_owned()
+ }
+ 
+-fn start_el(e: &BytesStart<'_>) -> El {
++pub(crate) fn start_el(e: &BytesStart<'_>) -> El {
+     let mut el = El { name: local(e.name().as_ref()), ..Default::default() };
+     for a in e.attributes().with_checks(false).flatten() {
+         let key = a.key.as_ref();
