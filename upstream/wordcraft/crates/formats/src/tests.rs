@@ -1140,6 +1140,63 @@ fn rtf_cells_have_only_the_margins_named() {
     }
 }
 
+/// The footnotes and endnotes of an HTML file, Word's or ours, are notes again; one with no text or
+/// no mark stays text, and so does what is pasted.
+#[test]
+fn html_notes_are_notes_again() {
+    use wordcraft_doc::para::NoteKind;
+    fn paras(blocks: &wordcraft_doc::Blocks) -> Vec<&Paragraph> {
+        blocks
+            .iter()
+            .flat_map(|b| match &**b {
+                Block::Para(p) => vec![p],
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| paras(&c.blocks)).collect(),
+            })
+            .collect()
+    }
+    // A mark of its own may stand in the note's text as text.
+    let refs = |d: &Document| -> Vec<(bool, String, String)> {
+        let objects = paras(&d.body).into_iter().flat_map(|p| &p.objects);
+        objects
+            .filter_map(|o| {
+                let InlineObject::NoteRef { kind, id, custom } = o else { return None };
+                let text: Vec<String> = paras(&d.parts[id].blocks).iter().map(|p| p.plain_text()).collect();
+                Some((*kind == NoteKind::Endnote, custom.clone(), text.join("|").trim_start_matches(['*', ' ']).trim().to_string()))
+            })
+            .collect()
+    };
+    let note = |id: &str, back: &str, mark: &str, text: &str| {
+        format!(
+            "<div id={id}><p class=MsoFootnoteText><a href=\"#_{back}\" name=\"_{id}\" title=\"\"><span class=MsoFootnoteReference>{mark}</span></a> {text}</p></div>"
+        )
+    };
+    let mark = |id: &str, back: &str, mark: &str| {
+        format!("<a href=\"#_{id}\" name=\"_{back}\" title=\"\"><span class=MsoFootnoteReference>{mark}</span></a>")
+    };
+    let html = format!(
+        "<html><body><p>One{}.</p><table><tr><td>Two{}</td></tr></table><p>Three{} and {}</p><div><br clear=all><hr align=left size=1 width=\"33%\">{}{}</div><div><hr>{}</div><p>After</p>{}</body></html>",
+        mark("ftn1", "ftnref1", "[1]"),
+        mark("ftn2", "ftnref2", "*"),
+        mark("edn1", "ednref1", "[i]"),
+        mark("ftn9", "ftnref9", "[9]"),
+        note("ftn1", "ftnref1", "[1]", "first</p><p>more"),
+        note("ftn2", "ftnref2", "*", "second"),
+        note("edn1", "ednref1", "[i]", "end"),
+        note("ftn7", "ftnref7", "[7]", "nobody's"),
+    );
+    let doc = import("html", html.as_bytes()).unwrap().unwrap();
+    let want = vec![(false, String::new(), "first|more".to_string()), (false, "*".into(), "second".into()), (true, String::new(), "end".into())];
+    assert_eq!(refs(&doc), want);
+    let body = doc.plain_text(wordcraft_doc::StoryRef::Body);
+    assert!(body.contains("[9]") && body.contains("After") && body.contains("nobody's"), "{body}");
+    assert!(!body.contains("first") && !body.contains("[1]") && !body.contains("[i]"), "{body}");
+    for ext in ["html", "rtf", "odt"] {
+        let file = export(ext, &doc).unwrap().unwrap();
+        assert_eq!(refs(&import(ext, &file).unwrap().unwrap()), want, "{ext}");
+    }
+    assert!(refs(&crate::html::import(&html)).is_empty());
+}
+
 /// A picture with parts cut off, in the text and beside it, keeps them hidden; `.html` gets what shows.
 #[test]
 fn a_cropped_picture_stays_cropped() {

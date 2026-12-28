@@ -1,0 +1,314 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] html: footnotes and endnotes are notes again
+
+A note's text in <div id=ftnN> goes back to the mark linked to it, when a file is opened; the writer adds the division.
+---
+
+diff --git a/crates/formats/src/html.rs b/crates/formats/src/html.rs
+index 032a0dc5..b2117175 100644
+--- a/crates/formats/src/html.rs
++++ b/crates/formats/src/html.rs
+@@ -501,6 +501,8 @@ struct El {
+     page_break_after: bool,
+     /// Li: a paragraph of this item was already emitted.
+     used: bool,
++    /// The text of a footnote or endnote: its anchor, and where it starts in the body.
++    note: Option<(String, usize)>,
+ }
+ 
+ struct TableB {
+@@ -549,6 +551,8 @@ struct Builder<'r> {
+     pre_tail: bool,
+     meta: Meta,
+     title: Option<String>,
++    /// The texts of notes read, by their anchor, and where they are in the body.
++    notes: Vec<(String, std::ops::Range<usize>)>,
+ }
+ 
+ fn is_void(n: &str) -> bool {
+@@ -746,6 +750,7 @@ impl<'r> Builder<'r> {
+             pre_tail: false,
+             meta: Meta::default(),
+             title: None,
++            notes: Vec::new(),
+         }
+     }
+ 
+@@ -968,6 +973,12 @@ impl<'r> Builder<'r> {
+         if e.kind != ElKind::Inline {
+             self.flush();
+         }
++        if let Some((anchor, start)) = &e.note
++            && self.containers.len() <= 1
++        {
++            let end = self.container().len();
++            self.notes.push((anchor.clone(), *start..end));
++        }
+         match e.kind {
+             ElKind::Cell => {
+                 self.flush();
+@@ -1275,7 +1286,11 @@ impl<'r> Builder<'r> {
+             }
+             _ => {}
+         }
+-        self.stack.push(El { name: name.to_string(), kind, fmt, align, preserve, page_break, page_break_after, used: false });
++        // Word's `<div id=ftn1>` and `<div id=edn1>`, which we write too.
++        let note = attr(attrs, "id")
++            .filter(|id| name == "div" && self.containers.len() <= 1 && model::note_anchor(&format!("_{id}")).is_some())
++            .map(|id| (format!("_{id}"), self.container().len()));
++        self.stack.push(El { name: name.to_string(), kind, fmt, align, preserve, page_break, page_break_after, used: false, note });
+     }
+ 
+     fn end(&mut self, name: &str) {
+@@ -1298,7 +1313,8 @@ impl<'r> Builder<'r> {
+         }
+     }
+ 
+-    fn finish(mut self) -> Flow {
++    /// The flow read; with `notes`, the texts of footnotes and endnotes back at their references.
++    fn finish(mut self, notes: bool) -> Flow {
+         self.pop_to(0);
+         self.flush();
+         // Unclosed cells: fold remaining containers into the body.
+@@ -1306,7 +1322,10 @@ impl<'r> Builder<'r> {
+             let c = self.containers.pop().unwrap_or_default();
+             self.container().extend(c);
+         }
+-        let blocks = self.containers.pop().unwrap_or_default();
++        let mut blocks = self.containers.pop().unwrap_or_default();
++        if notes {
++            model::gather_notes(&mut blocks, self.notes);
++        }
+         if let Some(t) = self.title.take() {
+             self.meta.title = t;
+         }
+@@ -1321,6 +1340,10 @@ pub fn parse(s: &str) -> Flow {
+ 
+ /// [`parse`], loading pictures that aren't `data:` URIs through `images`.
+ pub fn parse_with(s: &str, images: ImageLoader) -> Flow {
++    read(s, images, false)
++}
++
++fn read(s: &str, images: ImageLoader, notes: bool) -> Flow {
+     let mut lx = Lexer { s, pos: 0 };
+     let mut b = Builder::new(images);
+     let mut guard = 0usize;
+@@ -1351,7 +1374,7 @@ pub fn parse_with(s: &str, images: ImageLoader) -> Flow {
+             Tok::End(name) => b.end(&name),
+         }
+     }
+-    b.finish()
++    b.finish(notes)
+ }
+ 
+ /// A `<math>` element (#816): its tokens up to the matching end tag, as a tree. Nesting and size
+@@ -1444,10 +1467,11 @@ pub fn import_with(s: &str, images: ImageLoader) -> Document {
+     model::to_doc(&parse_with(s, images))
+ }
+ 
+-/// [`import_with`] onto `page` (its size and margins), which tables size to: HTML gives no page
+-/// size, so the caller picks it (the region's paper, #1381).
++/// An HTML file onto `page` (its size and margins), which tables size to: HTML gives no page
++/// size, so the caller picks it (the region's paper, #1381). Unlike what is pasted ([`import`]),
++/// its footnotes and endnotes are notes again.
+ pub fn import_on(s: &str, images: ImageLoader, page: &wordcraft_doc::SectionProps) -> Document {
+-    model::to_doc_in(&parse_with(s, images), page.clone())
++    model::to_doc_in(&read(s, images, true), page.clone())
+ }
+ 
+ // ---------------------------------------------------------------------------------------------
+@@ -1781,7 +1805,24 @@ pub fn export_flow(flow: &Flow, lang: &str) -> String {
+          table{border-collapse:collapse;margin:0.5em 0}\nblockquote{margin:0.5em 2em;font-style:italic;color:#404040}\n\
+          pre{background:#f5f5f5;padding:0.5em;font-family:'Courier New',monospace;font-size:10pt}\n</style>\n</head>\n<body>\n",
+     );
+-    blocks_html(&flow.blocks, &mut out, 0);
++    // Each note's text in a division of its own, as Word writes them: that is where it ends.
++    fn note_id(b: &FBlock) -> Option<&str> {
++        let FBlock::Para(p) = b else { return None };
++        let Some(Inline::Anchor(a)) = p.inlines.first() else { return None };
++        model::note_anchor(a)
++    }
++    let ruled = |w: &[FBlock]| matches!(w, [FBlock::Para(line), note] if line.kind == Kind::Rule && note_id(note).is_some());
++    let first = flow.blocks.windows(2).rposition(ruled).map_or(flow.blocks.len(), |k| k + 1);
++    let (body, mut rest) = flow.blocks.split_at(first);
++    blocks_html(body, &mut out, 0);
++    while let Some(id) = rest.first().and_then(note_id) {
++        let end = rest.iter().skip(1).position(|b| note_id(b).is_some()).map_or(rest.len(), |n| n + 1);
++        let (note, after) = rest.split_at(end);
++        out.push_str(&format!("<div id=\"{id}\">\n"));
++        blocks_html(note, &mut out, 0);
++        out.push_str("</div>\n");
++        rest = after;
++    }
+     out.push_str("</body>\n</html>\n");
+     out
+ }
+diff --git a/crates/formats/src/lib.rs b/crates/formats/src/lib.rs
+index 6678b5c9..5d64d9f9 100644
+--- a/crates/formats/src/lib.rs
++++ b/crates/formats/src/lib.rs
+@@ -31,7 +31,7 @@ pub fn import(ext: &str, bytes: &[u8]) -> Option<Result<Document, String>> {
+     let r = match ext.as_str() {
+         "txt" | "text" => Ok(txt::import(bytes)),
+         "md" | "markdown" => Ok(markdown::import(&txt::decode(bytes))),
+-        "html" | "htm" | "xhtml" => Ok(html::import(&html::decode(bytes))),
++        "html" | "htm" | "xhtml" => Ok(html::import_on(&html::decode(bytes), &|_| None, &Default::default())),
+         "rtf" => rtf::import(bytes),
+         "odt" => odt::import(bytes),
+         "tex" | "latex" | "ltx" => Ok(latex::import(bytes)),
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index cc26afc8..ff395fc2 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -2053,6 +2053,81 @@ fn settle_notes(blocks: &mut [FBlock], count: &mut [[u32; 2]; 2], notes: &mut [V
+     }
+ }
+ 
++/// `ftn3` of `_ftn3`, the anchor of a note's text ([`settle_notes`]); `None` for any other name.
++pub fn note_anchor(name: &str) -> Option<&str> {
++    let id = name.strip_prefix('_')?;
++    let n = id.strip_prefix("ftn").or_else(|| id.strip_prefix("edn"))?;
++    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(id)
++}
++
++/// Whether `i` is text linked to `anchor`.
++fn links_to(i: &Inline, anchor: &str) -> bool {
++    matches!(i, Inline::Text(_, f) if f.link.as_deref().and_then(|l| l.strip_prefix('#')) == Some(anchor))
++}
++
++/// The other way round from [`settle_notes`]: the `notes` among `blocks`, by their anchor, go back to
++/// the marks linked to them. One without such a mark stays where it is.
++pub fn gather_notes(blocks: &mut Vec<FBlock>, notes: Vec<(String, std::ops::Range<usize>)>) {
++    /// Each mark linked to a note, right after its own anchor: the inlines it is made of.
++    fn marks(blocks: &mut [FBlock], on: &mut dyn FnMut(&mut Vec<Inline>, usize, usize, &str)) {
++        for b in blocks {
++            let p = match b {
++                FBlock::Para(p) => p,
++                FBlock::Table(t) => {
++                    t.rows.iter_mut().flatten().for_each(|c| marks(&mut c.blocks, on));
++                    continue;
++                }
++            };
++            for k in (0..p.inlines.len()).rev() {
++                let Some(Inline::Anchor(a)) = p.inlines.get(k) else { continue };
++                let Some((tag, n)) = a.split_once("ref") else { continue };
++                let anchor = format!("{tag}{n}");
++                let len = p.inlines.iter().skip(k + 1).take_while(|i| links_to(i, &anchor)).count();
++                if len > 0 && note_anchor(&anchor).is_some() {
++                    on(&mut p.inlines, k, len, &anchor);
++                }
++            }
++        }
++    }
++    let mut marked = std::collections::HashSet::new();
++    marks(blocks, &mut |_, _, _, anchor| {
++        marked.insert(anchor.to_string());
++    });
++    let mut texts = std::collections::HashMap::new();
++    for (anchor, at) in notes.into_iter().rev() {
++        if at.is_empty() || at.end > blocks.len() || !marked.remove(&anchor) {
++            continue;
++        }
++        let mut text: Vec<FBlock> = blocks.drain(at.clone()).collect();
++        // The line above the notes.
++        if let Some(line) = at.start.checked_sub(1).filter(|&k| matches!(blocks.get(k), Some(FBlock::Para(p)) if p.kind == Kind::Rule)) {
++            blocks.remove(line);
++        }
++        if let Some(FBlock::Para(first)) = text.first_mut() {
++            first.inlines.retain(|i| !matches!(i, Inline::Anchor(a) if *a == anchor));
++            let (tag, n) = anchor.split_at(4);
++            let back = format!("{tag}ref{n}");
++            if first.inlines.first().is_some_and(|i| links_to(i, &back)) {
++                let len = first.inlines.iter().take_while(|i| links_to(i, &back)).count();
++                first.inlines.splice(0..len, [Inline::Auto(Auto::Note, Fmt { sup: true, ..Default::default() })]);
++            }
++        }
++        texts.insert(anchor, text);
++    }
++    marks(blocks, &mut |inlines, k, len, anchor| {
++        let Some(text) = texts.remove(anchor) else { return };
++        let shown: String =
++            inlines.iter().skip(k + 1).take(len).filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
++        let shown = shown.trim().trim_start_matches('[').trim_end_matches(']');
++        let endnote = anchor.starts_with("_edn");
++        // A number is worked out again; any other mark is the note's own.
++        let number = shown.is_empty() || shown.bytes().all(|b| b.is_ascii_digit()) || endnote && shown.bytes().all(|b| b"ivxlcdm".contains(&b));
++        let mark = if number { String::new() } else { shown.to_string() };
++        let fmt = Fmt { sup: true, link: None, ..inlines.get(k + 1).and_then(Inline::fmt).cloned().unwrap_or_default() };
++        inlines.splice(k..=k + len, [Inline::Note(Box::new(Note { endnote, mark, blocks: text }), fmt)]);
++    });
++}
++
+ /// The document body as a flow, its notes after it.
+ pub fn from_doc(doc: &Document) -> Flow {
+     let mut flow = flow_of(doc, false);
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index 949346e3..b713d262 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -1140,6 +1140,63 @@ fn rtf_cells_have_only_the_margins_named() {
+     }
+ }
+ 
++/// The footnotes and endnotes of an HTML file, Word's or ours, are notes again; one with no text or
++/// no mark stays text, and so does what is pasted.
++#[test]
++fn html_notes_are_notes_again() {
++    use wordcraft_doc::para::NoteKind;
++    fn paras(blocks: &wordcraft_doc::Blocks) -> Vec<&Paragraph> {
++        blocks
++            .iter()
++            .flat_map(|b| match &**b {
++                Block::Para(p) => vec![p],
++                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| paras(&c.blocks)).collect(),
++            })
++            .collect()
++    }
++    // A mark of its own may stand in the note's text as text.
++    let refs = |d: &Document| -> Vec<(bool, String, String)> {
++        let objects = paras(&d.body).into_iter().flat_map(|p| &p.objects);
++        objects
++            .filter_map(|o| {
++                let InlineObject::NoteRef { kind, id, custom } = o else { return None };
++                let text: Vec<String> = paras(&d.parts[id].blocks).iter().map(|p| p.plain_text()).collect();
++                Some((*kind == NoteKind::Endnote, custom.clone(), text.join("|").trim_start_matches(['*', ' ']).trim().to_string()))
++            })
++            .collect()
++    };
++    let note = |id: &str, back: &str, mark: &str, text: &str| {
++        format!(
++            "<div id={id}><p class=MsoFootnoteText><a href=\"#_{back}\" name=\"_{id}\" title=\"\"><span class=MsoFootnoteReference>{mark}</span></a> {text}</p></div>"
++        )
++    };
++    let mark = |id: &str, back: &str, mark: &str| {
++        format!("<a href=\"#_{id}\" name=\"_{back}\" title=\"\"><span class=MsoFootnoteReference>{mark}</span></a>")
++    };
++    let html = format!(
++        "<html><body><p>One{}.</p><table><tr><td>Two{}</td></tr></table><p>Three{} and {}</p><div><br clear=all><hr align=left size=1 width=\"33%\">{}{}</div><div><hr>{}</div><p>After</p>{}</body></html>",
++        mark("ftn1", "ftnref1", "[1]"),
++        mark("ftn2", "ftnref2", "*"),
++        mark("edn1", "ednref1", "[i]"),
++        mark("ftn9", "ftnref9", "[9]"),
++        note("ftn1", "ftnref1", "[1]", "first</p><p>more"),
++        note("ftn2", "ftnref2", "*", "second"),
++        note("edn1", "ednref1", "[i]", "end"),
++        note("ftn7", "ftnref7", "[7]", "nobody's"),
++    );
++    let doc = import("html", html.as_bytes()).unwrap().unwrap();
++    let want = vec![(false, String::new(), "first|more".to_string()), (false, "*".into(), "second".into()), (true, String::new(), "end".into())];
++    assert_eq!(refs(&doc), want);
++    let body = doc.plain_text(wordcraft_doc::StoryRef::Body);
++    assert!(body.contains("[9]") && body.contains("After") && body.contains("nobody's"), "{body}");
++    assert!(!body.contains("first") && !body.contains("[1]") && !body.contains("[i]"), "{body}");
++    for ext in ["html", "rtf", "odt"] {
++        let file = export(ext, &doc).unwrap().unwrap();
++        assert_eq!(refs(&import(ext, &file).unwrap().unwrap()), want, "{ext}");
++    }
++    assert!(refs(&crate::html::import(&html)).is_empty());
++}
++
+ /// A picture with parts cut off, in the text and beside it, keeps them hidden; `.html` gets what shows.
+ #[test]
+ fn a_cropped_picture_stays_cropped() {

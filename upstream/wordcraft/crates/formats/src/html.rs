@@ -501,6 +501,8 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    /// The text of a footnote or endnote: its anchor, and where it starts in the body.
+    note: Option<(String, usize)>,
 }
 
 struct TableB {
@@ -549,6 +551,8 @@ struct Builder<'r> {
     pre_tail: bool,
     meta: Meta,
     title: Option<String>,
+    /// The texts of notes read, by their anchor, and where they are in the body.
+    notes: Vec<(String, std::ops::Range<usize>)>,
 }
 
 fn is_void(n: &str) -> bool {
@@ -746,6 +750,7 @@ impl<'r> Builder<'r> {
             pre_tail: false,
             meta: Meta::default(),
             title: None,
+            notes: Vec::new(),
         }
     }
 
@@ -967,6 +972,12 @@ impl<'r> Builder<'r> {
         }
         if e.kind != ElKind::Inline {
             self.flush();
+        }
+        if let Some((anchor, start)) = &e.note
+            && self.containers.len() <= 1
+        {
+            let end = self.container().len();
+            self.notes.push((anchor.clone(), *start..end));
         }
         match e.kind {
             ElKind::Cell => {
@@ -1275,7 +1286,11 @@ impl<'r> Builder<'r> {
             }
             _ => {}
         }
-        self.stack.push(El { name: name.to_string(), kind, fmt, align, preserve, page_break, page_break_after, used: false });
+        // Word's `<div id=ftn1>` and `<div id=edn1>`, which we write too.
+        let note = attr(attrs, "id")
+            .filter(|id| name == "div" && self.containers.len() <= 1 && model::note_anchor(&format!("_{id}")).is_some())
+            .map(|id| (format!("_{id}"), self.container().len()));
+        self.stack.push(El { name: name.to_string(), kind, fmt, align, preserve, page_break, page_break_after, used: false, note });
     }
 
     fn end(&mut self, name: &str) {
@@ -1298,7 +1313,8 @@ impl<'r> Builder<'r> {
         }
     }
 
-    fn finish(mut self) -> Flow {
+    /// The flow read; with `notes`, the texts of footnotes and endnotes back at their references.
+    fn finish(mut self, notes: bool) -> Flow {
         self.pop_to(0);
         self.flush();
         // Unclosed cells: fold remaining containers into the body.
@@ -1306,7 +1322,10 @@ impl<'r> Builder<'r> {
             let c = self.containers.pop().unwrap_or_default();
             self.container().extend(c);
         }
-        let blocks = self.containers.pop().unwrap_or_default();
+        let mut blocks = self.containers.pop().unwrap_or_default();
+        if notes {
+            model::gather_notes(&mut blocks, self.notes);
+        }
         if let Some(t) = self.title.take() {
             self.meta.title = t;
         }
@@ -1321,6 +1340,10 @@ pub fn parse(s: &str) -> Flow {
 
 /// [`parse`], loading pictures that aren't `data:` URIs through `images`.
 pub fn parse_with(s: &str, images: ImageLoader) -> Flow {
+    read(s, images, false)
+}
+
+fn read(s: &str, images: ImageLoader, notes: bool) -> Flow {
     let mut lx = Lexer { s, pos: 0 };
     let mut b = Builder::new(images);
     let mut guard = 0usize;
@@ -1351,7 +1374,7 @@ pub fn parse_with(s: &str, images: ImageLoader) -> Flow {
             Tok::End(name) => b.end(&name),
         }
     }
-    b.finish()
+    b.finish(notes)
 }
 
 /// A `<math>` element (#816): its tokens up to the matching end tag, as a tree. Nesting and size
@@ -1444,10 +1467,11 @@ pub fn import_with(s: &str, images: ImageLoader) -> Document {
     model::to_doc(&parse_with(s, images))
 }
 
-/// [`import_with`] onto `page` (its size and margins), which tables size to: HTML gives no page
-/// size, so the caller picks it (the region's paper, #1381).
+/// An HTML file onto `page` (its size and margins), which tables size to: HTML gives no page
+/// size, so the caller picks it (the region's paper, #1381). Unlike what is pasted ([`import`]),
+/// its footnotes and endnotes are notes again.
 pub fn import_on(s: &str, images: ImageLoader, page: &wordcraft_doc::SectionProps) -> Document {
-    model::to_doc_in(&parse_with(s, images), page.clone())
+    model::to_doc_in(&read(s, images, true), page.clone())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1781,7 +1805,24 @@ pub fn export_flow(flow: &Flow, lang: &str) -> String {
          table{border-collapse:collapse;margin:0.5em 0}\nblockquote{margin:0.5em 2em;font-style:italic;color:#404040}\n\
          pre{background:#f5f5f5;padding:0.5em;font-family:'Courier New',monospace;font-size:10pt}\n</style>\n</head>\n<body>\n",
     );
-    blocks_html(&flow.blocks, &mut out, 0);
+    // Each note's text in a division of its own, as Word writes them: that is where it ends.
+    fn note_id(b: &FBlock) -> Option<&str> {
+        let FBlock::Para(p) = b else { return None };
+        let Some(Inline::Anchor(a)) = p.inlines.first() else { return None };
+        model::note_anchor(a)
+    }
+    let ruled = |w: &[FBlock]| matches!(w, [FBlock::Para(line), note] if line.kind == Kind::Rule && note_id(note).is_some());
+    let first = flow.blocks.windows(2).rposition(ruled).map_or(flow.blocks.len(), |k| k + 1);
+    let (body, mut rest) = flow.blocks.split_at(first);
+    blocks_html(body, &mut out, 0);
+    while let Some(id) = rest.first().and_then(note_id) {
+        let end = rest.iter().skip(1).position(|b| note_id(b).is_some()).map_or(rest.len(), |n| n + 1);
+        let (note, after) = rest.split_at(end);
+        out.push_str(&format!("<div id=\"{id}\">\n"));
+        blocks_html(note, &mut out, 0);
+        out.push_str("</div>\n");
+        rest = after;
+    }
     out.push_str("</body>\n</html>\n");
     out
 }

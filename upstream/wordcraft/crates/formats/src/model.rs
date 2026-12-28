@@ -2053,6 +2053,81 @@ fn settle_notes(blocks: &mut [FBlock], count: &mut [[u32; 2]; 2], notes: &mut [V
     }
 }
 
+/// `ftn3` of `_ftn3`, the anchor of a note's text ([`settle_notes`]); `None` for any other name.
+pub fn note_anchor(name: &str) -> Option<&str> {
+    let id = name.strip_prefix('_')?;
+    let n = id.strip_prefix("ftn").or_else(|| id.strip_prefix("edn"))?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
+/// Whether `i` is text linked to `anchor`.
+fn links_to(i: &Inline, anchor: &str) -> bool {
+    matches!(i, Inline::Text(_, f) if f.link.as_deref().and_then(|l| l.strip_prefix('#')) == Some(anchor))
+}
+
+/// The other way round from [`settle_notes`]: the `notes` among `blocks`, by their anchor, go back to
+/// the marks linked to them. One without such a mark stays where it is.
+pub fn gather_notes(blocks: &mut Vec<FBlock>, notes: Vec<(String, std::ops::Range<usize>)>) {
+    /// Each mark linked to a note, right after its own anchor: the inlines it is made of.
+    fn marks(blocks: &mut [FBlock], on: &mut dyn FnMut(&mut Vec<Inline>, usize, usize, &str)) {
+        for b in blocks {
+            let p = match b {
+                FBlock::Para(p) => p,
+                FBlock::Table(t) => {
+                    t.rows.iter_mut().flatten().for_each(|c| marks(&mut c.blocks, on));
+                    continue;
+                }
+            };
+            for k in (0..p.inlines.len()).rev() {
+                let Some(Inline::Anchor(a)) = p.inlines.get(k) else { continue };
+                let Some((tag, n)) = a.split_once("ref") else { continue };
+                let anchor = format!("{tag}{n}");
+                let len = p.inlines.iter().skip(k + 1).take_while(|i| links_to(i, &anchor)).count();
+                if len > 0 && note_anchor(&anchor).is_some() {
+                    on(&mut p.inlines, k, len, &anchor);
+                }
+            }
+        }
+    }
+    let mut marked = std::collections::HashSet::new();
+    marks(blocks, &mut |_, _, _, anchor| {
+        marked.insert(anchor.to_string());
+    });
+    let mut texts = std::collections::HashMap::new();
+    for (anchor, at) in notes.into_iter().rev() {
+        if at.is_empty() || at.end > blocks.len() || !marked.remove(&anchor) {
+            continue;
+        }
+        let mut text: Vec<FBlock> = blocks.drain(at.clone()).collect();
+        // The line above the notes.
+        if let Some(line) = at.start.checked_sub(1).filter(|&k| matches!(blocks.get(k), Some(FBlock::Para(p)) if p.kind == Kind::Rule)) {
+            blocks.remove(line);
+        }
+        if let Some(FBlock::Para(first)) = text.first_mut() {
+            first.inlines.retain(|i| !matches!(i, Inline::Anchor(a) if *a == anchor));
+            let (tag, n) = anchor.split_at(4);
+            let back = format!("{tag}ref{n}");
+            if first.inlines.first().is_some_and(|i| links_to(i, &back)) {
+                let len = first.inlines.iter().take_while(|i| links_to(i, &back)).count();
+                first.inlines.splice(0..len, [Inline::Auto(Auto::Note, Fmt { sup: true, ..Default::default() })]);
+            }
+        }
+        texts.insert(anchor, text);
+    }
+    marks(blocks, &mut |inlines, k, len, anchor| {
+        let Some(text) = texts.remove(anchor) else { return };
+        let shown: String =
+            inlines.iter().skip(k + 1).take(len).filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
+        let shown = shown.trim().trim_start_matches('[').trim_end_matches(']');
+        let endnote = anchor.starts_with("_edn");
+        // A number is worked out again; any other mark is the note's own.
+        let number = shown.is_empty() || shown.bytes().all(|b| b.is_ascii_digit()) || endnote && shown.bytes().all(|b| b"ivxlcdm".contains(&b));
+        let mark = if number { String::new() } else { shown.to_string() };
+        let fmt = Fmt { sup: true, link: None, ..inlines.get(k + 1).and_then(Inline::fmt).cloned().unwrap_or_default() };
+        inlines.splice(k..=k + len, [Inline::Note(Box::new(Note { endnote, mark, blocks: text }), fmt)]);
+    });
+}
+
 /// The document body as a flow, its notes after it.
 pub fn from_doc(doc: &Document) -> Flow {
     let mut flow = flow_of(doc, false);
