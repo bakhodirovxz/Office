@@ -205,7 +205,7 @@ fn markdown_list_items_that_start_like_blocks_keep_their_text() {
         let bytes = export("md", &d).unwrap().unwrap();
         let blocks = flat(&import("md", &bytes).unwrap().unwrap());
         let [FBlock::Para(p)] = blocks.as_slice() else { panic!("{text}: {}", String::from_utf8_lossy(&bytes)) };
-        assert_eq!((p.text().as_str(), p.kind, p.list), (text, Kind::Normal, Some(model::ListInfo { ordered: false, level: 0, start: 1 })));
+        assert_eq!((p.text().as_str(), p.kind, p.list.map(|l| (l.ordered, l.level, l.start))), (text, Kind::Normal, Some((false, 0, 1))));
     }
 }
 
@@ -854,5 +854,49 @@ fn appearance_round_trips_through_rtf_and_odt() {
             "{f}"
         );
         assert!(c.borders.unwrap().bottom.is_none_or(|b| b.style == BorderStyle::None), "{f}");
+    }
+}
+
+/// List definitions go through `.odt` and `.rtf` as they are: every item keeps its label, lists of
+/// one definition go on counting across other text, and one with a start of its own starts over.
+#[test]
+fn list_definitions_keep_their_labels() {
+    use wordcraft_doc::numbering::{Counters, Level, Num};
+    use wordcraft_doc::section::NumFormat;
+    let lvl = |format, text: &str, start| Level { format, text: text.into(), start, ..Default::default() };
+    let mut bullet = lvl(NumFormat::Bullet, "\u{F0B7}", 1);
+    bullet.chr.font = Some("Symbol".into());
+    let mut levels = vec![lvl(NumFormat::Decimal, "%1)", 3), lvl(NumFormat::LowerLetter, "(%1.%2)", 1), lvl(NumFormat::UpperRoman, "\u{a7}%3", 1)];
+    levels.push(bullet);
+    levels.resize(9, lvl(NumFormat::None, "", 1));
+    let mut doc = Document::from_text("a\nb\nc\nd\ntext\ne\nf\ntext\ng\nh\ni");
+    let one = doc.numbering.try_add_levels(None, levels).unwrap();
+    let again = one + 1;
+    let abstract_id = doc.numbering.num(one).unwrap().abstract_id;
+    doc.numbering.nums.push(Num { id: again, abstract_id, start_overrides: vec![(0, 7)], ..Default::default() });
+    let items = [(0, one, 0), (1, one, 1), (2, one, 1), (3, one, 2), (5, one, 0), (6, one, 3), (8, again, 0), (9, again, 0), (10, one, 0)];
+    for (at, num, level) in items {
+        let p = wordcraft_doc::Pos::body(at, 0);
+        doc.format_paragraphs(&p, &p, &|q| q.numbering = Some(wordcraft_doc::props::NumRef { num, level })).unwrap();
+    }
+    let labels = |d: &Document| {
+        let mut c = Counters::default();
+        let mut out = Vec::new();
+        for b in d.body.iter() {
+            let wordcraft_doc::Block::Para(p) = &**b else { continue };
+            let label = d.styles.resolve_para(&p.props).numbering.and_then(|n| c.next_label(&d.numbering, n.num, n.level));
+            out.push(label.map(|(t, l)| (t, l.chr.font, l.indent, l.hanging)));
+        }
+        out
+    };
+    let want = labels(&doc);
+    let texts: Vec<&str> = want.iter().flatten().map(|l| l.0.as_str()).collect();
+    assert_eq!(texts, ["3)", "(3.a)", "(3.b)", "\u{a7}I", "4)", "\u{F0B7}", "7)", "8)", "9)"]);
+    for ext in ["rtf", "odt"] {
+        let mut d = doc.clone();
+        for round in 1..=2 {
+            d = import(ext, &export(ext, &d).unwrap().unwrap()).unwrap().unwrap();
+            assert_eq!(labels(&d), want, "{ext}, round {round}");
+        }
     }
 }

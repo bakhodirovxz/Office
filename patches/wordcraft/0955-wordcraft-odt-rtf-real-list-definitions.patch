@@ -1,0 +1,1570 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] formats: .odt and .rtf keep the document's list definitions
+
+Lists went out as nine made-up levels per run of items (1. a. i. or bullets) and came back the same way; the definitions now go through as they are.
+---
+
+diff --git a/crates/formats/src/html.rs b/crates/formats/src/html.rs
+index 78841ab2..0a6d2522 100644
+--- a/crates/formats/src/html.rs
++++ b/crates/formats/src/html.rs
+@@ -803,7 +803,7 @@ impl<'r> Builder<'r> {
+                 }
+             }
+             if let (Some((o, _)), Some(li)) = (list_level, li_at) {
+-                p.list = Some(ListInfo { ordered: o, level: lists.saturating_sub(1).min(8) as u8, start: 1 });
++                p.list = Some(ListInfo { ordered: o, level: lists.saturating_sub(1).min(8) as u8, start: 1, num: 0 });
+                 self.para_cont = self.stack.get(li).is_some_and(|e| e.used);
+                 if let Some(e) = self.stack.get_mut(li) {
+                     e.used = true;
+diff --git a/crates/formats/src/latex.rs b/crates/formats/src/latex.rs
+index 11643c99..3aba5487 100644
+--- a/crates/formats/src/latex.rs
++++ b/crates/formats/src/latex.rs
+@@ -2382,7 +2382,7 @@ impl<'a> Parser<'a> {
+         let level = self.lists.len().saturating_sub(1).min(8) as u8;
+         self.para = Para::default();
+         if let Some(&ordered) = self.lists.last() {
+-            self.para.list = Some(ListInfo { ordered, level, start: 1 });
++            self.para.list = Some(ListInfo { ordered, level, start: 1, num: 0 });
+         }
+         let label = self.opt_arg();
+         if let Some(l) = label {
+@@ -2901,8 +2901,8 @@ Caf\'e na\"ive \c{c}a \v{s}\'{e} and {\bfseries grouped bold} after.
+         assert_eq!(find("On Sample Documents").kind, Kind::Title);
+         assert_eq!(find("Introduction").kind, Kind::Heading(1));
+         assert_eq!(find("Lists").kind, Kind::Heading(2));
+-        assert_eq!(find("First").list, Some(ListInfo { ordered: false, level: 0, start: 1 }));
+-        assert_eq!(find("Nested one").list, Some(ListInfo { ordered: true, level: 1, start: 1 }));
++        assert_eq!(find("First").list, Some(ListInfo { ordered: false, level: 0, start: 1, num: 0 }));
++        assert_eq!(find("Nested one").list, Some(ListInfo { ordered: true, level: 1, start: 1, num: 0 }));
+         assert!(ps.iter().any(|p| p.text().trim() == "b) Nested two" && p.list.is_some()), "{:?}", texts(ARTICLE));
+         assert_eq!(find("Quoted text.").kind, Kind::Quote);
+         assert_eq!(find("Centered.").align, Some(Align::Center));
+diff --git a/crates/formats/src/markdown.rs b/crates/formats/src/markdown.rs
+index 7a0737a1..898a175a 100644
+--- a/crates/formats/src/markdown.rs
++++ b/crates/formats/src/markdown.rs
+@@ -460,7 +460,7 @@ fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut
+         while item.len() > 1 && item.last().is_some_and(|x| x.is_empty()) {
+             item.pop();
+         }
+-        let li = ListInfo { ordered: first.ordered, level: level.min(8), start: first.start };
++        let li = ListInfo { ordered: first.ordered, level: level.min(8), start: first.start, num: 0 };
+         let inner = if depth >= MAX_NEST {
+             let mut p = Para::default();
+             p.push_text(&item.join(" "), &Fmt::default());
+@@ -1733,10 +1733,10 @@ mod tests {
+     fn lines_after_line_break_stay_in_list_item_and_quote() {
+         let cases = ["a\n- x", "a\n# h", "a\n1. x", "a\n--", "a\n---", "a\n==", "a\n> q"];
+         let shapes: [(Kind, Option<ListInfo>); 5] = [
+-            (Kind::Normal, Some(ListInfo { ordered: false, level: 0, start: 1 })),
+-            (Kind::Normal, Some(ListInfo { ordered: true, level: 0, start: 1 })),
+-            (Kind::Normal, Some(ListInfo { ordered: false, level: 1, start: 1 })),
+-            (Kind::Normal, Some(ListInfo { ordered: true, level: 1, start: 1 })),
++            (Kind::Normal, Some(ListInfo { ordered: false, level: 0, start: 1, num: 0 })),
++            (Kind::Normal, Some(ListInfo { ordered: true, level: 0, start: 1, num: 0 })),
++            (Kind::Normal, Some(ListInfo { ordered: false, level: 1, start: 1, num: 0 })),
++            (Kind::Normal, Some(ListInfo { ordered: true, level: 1, start: 1, num: 0 })),
+             (Kind::Quote, None),
+         ];
+         for s in cases {
+@@ -1744,7 +1744,7 @@ mod tests {
+                 let mut blocks = Vec::new();
+                 if let Some(li) = list.filter(|l| l.level > 0) {
+                     let mut parent = Para::new(Kind::Normal);
+-                    parent.list = Some(ListInfo { ordered: li.ordered, level: 0, start: 1 });
++                    parent.list = Some(ListInfo { ordered: li.ordered, level: 0, start: 1, num: 0 });
+                     parent.push_text("top", &Fmt::default());
+                     blocks.push(FBlock::Para(parent));
+                 }
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index fd980945..a66fa86b 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -4,7 +4,7 @@
+ 
+ use std::sync::Arc;
+ 
+-use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, levels_for};
++use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, Numbering, levels_for};
+ use wordcraft_doc::para::{InlineObject, NoteKind, OBJ, PAGE_BREAK, Run};
+ use wordcraft_doc::props::{
+     Border, BorderStyle, Borders, CellProps, CharProps, HeightRule, LineSpacing, NumRef, ParaProps, PropChange, RowProps, TabStop, TextColor,
+@@ -215,6 +215,9 @@ pub struct ListInfo {
+     pub level: u8,
+     /// Number of the first item of an ordered list (1 unless the source says otherwise).
+     pub start: u32,
++    /// The list in [`Flow::numbering`] this is an item of; 0 = none is known, and consecutive items
++    /// make one list.
++    pub num: u32,
+ }
+ 
+ /// Paragraph spacing and indents (points) that a source states on the paragraph itself (RTF, ODT);
+@@ -540,6 +543,8 @@ pub struct Flow {
+     /// [`from_doc_tracked`], and by the readers of formats with styles of their own.
+     pub looks: Looks,
+     pub comments: std::collections::BTreeMap<u32, Comment>,
++    /// The lists [`ListInfo::num`] names.
++    pub numbering: Numbering,
+ }
+ 
+ /// `inlines` with equations as their linear text (default formatting), for formats that have no
+@@ -765,6 +770,7 @@ impl<'a> Builder<'a> {
+             // paragraph that is no list now gets an instance of its own, so Reject can restore it.
+             // The same goes for an item whose list kind changed (numbered to bulleted or back).
+             let old_num = match (c.old.list, p.list, list_num) {
++                (Some(old), ..) if self.doc.numbering.num(old.num).is_some() => Some(old.num),
+                 (Some(old), Some(now), Some(num)) if old.ordered == now.ordered => Some(num),
+                 (Some(old), _, _) => Some(self.new_list(&[old])),
+                 _ => None,
+@@ -912,6 +918,9 @@ impl<'a> Builder<'a> {
+         let mut i = 0;
+         while let Some(b) = blocks.get(i) {
+             match b {
++                FBlock::Para(p) if p.list.is_some_and(|l| self.doc.numbering.num(l.num).is_some()) => {
++                    out.push(para_block(self.para(p, p.list.map(|l| l.num))));
++                }
+                 FBlock::Para(p) if p.list.is_some() => {
+                     // A run of consecutive list paragraphs is one list, until a top-level item of
+                     // the other kind (bulleted or numbered) starts a new one.
+@@ -919,7 +928,7 @@ impl<'a> Builder<'a> {
+                     let mut group: Vec<ListInfo> = Vec::new();
+                     let mut top: Option<bool> = None;
+                     while let Some(FBlock::Para(q)) = blocks.get(j) {
+-                        let Some(li) = q.list else { break };
++                        let Some(li) = q.list.filter(|l| self.doc.numbering.num(l.num).is_none()) else { break };
+                         if li.level == 0 {
+                             if top.is_some_and(|o| o != li.ordered) {
+                                 break;
+@@ -1040,7 +1049,7 @@ pub fn to_doc(flow: &Flow) -> Document {
+ pub fn to_doc_in(flow: &Flow, section: wordcraft_doc::SectionProps) -> Document {
+     let mut doc = Document::new();
+     doc.last_section = section;
+-    doc.numbering = Default::default();
++    doc.numbering = flow.numbering.clone();
+     let uses_code = uses_kind(&flow.blocks, Kind::Code, 0);
+     if uses_code {
+         doc.styles.upsert(code_style());
+@@ -1170,7 +1179,11 @@ fn effective(doc: &Document, cp: &CharProps) -> CharProps {
+ }
+ 
+ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
+-    let e = effective(doc, cp);
++    plain_fmt(&effective(doc, cp), in_code)
++}
++
++/// Character properties as a flow's formatting, no style looked up.
++pub fn plain_fmt(e: &CharProps, in_code: bool) -> Fmt {
+     let code = !in_code && e.font.as_deref().is_some_and(is_mono);
+     Fmt {
+         bold: e.bold.unwrap_or(false),
+@@ -1228,7 +1241,7 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
+     };
+     let list = rp.numbering.and_then(|n| {
+         let lv = doc.numbering.level(n.num, n.level)?;
+-        Some(ListInfo { ordered: !matches!(lv.format, NumFormat::Bullet | NumFormat::None), level: n.level.min(8), start: lv.start })
++        Some(ListInfo { ordered: !matches!(lv.format, NumFormat::Bullet | NumFormat::None), level: n.level.min(8), start: lv.start, num: n.num })
+     });
+     (kind, list)
+ }
+@@ -1733,6 +1746,7 @@ fn flow_of(doc: &Document, tracked: bool) -> Flow {
+             created: c.created.clone(),
+         },
+         looks,
++        numbering: if tracked { doc.numbering.clone() } else { Numbering::default() },
+     }
+ }
+ 
+@@ -1742,10 +1756,6 @@ pub fn part_flow(doc: &Document, looks: &Looks, id: u32) -> Vec<FBlock> {
+     doc.parts.get(&id).map(|p| flow_blocks(&ctx, &p.blocks, 0, None)).unwrap_or_default()
+ }
+ 
+-/// Bullets of the list levels, with their fonts, as Word writes them: the font gives a line with a
+-/// bullet its height.
+-pub const BULLETS: [(char, &str); 3] = [('\u{F0B7}', "Symbol"), ('o', "Courier New"), ('\u{F0A7}', "Wingdings")];
+-
+ /// The flow as ODF and RTF can say it: a page break inside a paragraph splits it, and the space
+ /// between paragraphs of one style that want none is taken out of them (the flow's list items and
+ /// text would share a style there).
+@@ -2135,12 +2145,12 @@ mod tests {
+     #[test]
+     fn list_labels() {
+         let mut c = ListCounter::default();
+-        let o = |level| ListInfo { ordered: true, level, start: 1 };
++        let o = |level| ListInfo { ordered: true, level, start: 1, num: 0 };
+         assert_eq!(c.label(o(0)), "1.");
+         assert_eq!(c.label(o(1)), "a.");
+         assert_eq!(c.label(o(1)), "b.");
+         assert_eq!(c.label(o(0)), "2.");
+-        assert_eq!(c.label(ListInfo { ordered: false, level: 0, start: 1 }), "•");
++        assert_eq!(c.label(ListInfo { ordered: false, level: 0, start: 1, num: 0 }), "•");
+     }
+ 
+     #[test]
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index a6262855..8a30af08 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -25,9 +25,10 @@ use std::io::{Cursor, Read, Write};
+ 
+ use quick_xml::XmlVersion;
+ use quick_xml::events::{BytesStart, Event};
++use wordcraft_doc::numbering::{Level, LevelSuffix, Num, Numbering};
+ use wordcraft_doc::props::{Border, BorderStyle, Borders, LineSpacing, TabAlign, TabLeader, TabStop, VAlign};
+-use wordcraft_doc::section::{Columns, HeaderSet, SectionStart};
+-use wordcraft_doc::{Align, Block, Document, PartKind, RevisionKind, Rgb, SectionProps};
++use wordcraft_doc::section::{Columns, HeaderSet, NumFormat, SectionStart};
++use wordcraft_doc::{Align, Block, CharProps, Document, PartKind, RevisionKind, Rgb, SectionProps};
+ 
+ use crate::model::{
+     self, Auto, Cell, Comment, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Note, Para, RevMark, Spacing, fmt_over,
+@@ -106,8 +107,12 @@ struct Writer {
+     list_at: Option<(f32, f32)>,
+     /// Automatic paragraph styles: (parent, properties elements, master page) → name.
+     para_styles: Vec<((String, String, String), String)>,
+-    /// List styles: each level's kind (ordered) and left and first-line indents.
+-    list_styles: Vec<[(bool, f32, f32); 9]>,
++    numbering: Numbering,
++    /// The lists used, each with a list style, and how many `text:list`s were written.
++    list_styles: Vec<u32>,
++    lists: usize,
++    /// `xml:id` of the last list written of each definition, for `text:continue-list`.
++    last_list: HashMap<u32, String>,
+     /// Table styles: column widths and position properties.
+     tables: Vec<(Vec<f32>, String)>,
+     /// The master page (and page-number restart) each table in `tables` starts.
+@@ -116,10 +121,6 @@ struct Writer {
+     section_styles: Vec<String>,
+     /// The page a section starts, for the next top-level block.
+     pending_start: Option<SecStart>,
+-    /// The next top-level list continues the one that ended the previous section.
+-    continue_list: bool,
+-    /// `xml:id` of the last top-level list written, for `text:continue-list`.
+-    last_list: Option<String>,
+     /// The page the block being written starts.
+     master: Option<SecStart>,
+     /// Cell and row styles: their properties.
+@@ -736,26 +737,16 @@ impl Writer {
+                 }
+                 FBlock::Para(p) if p.list.is_some() => {
+                     let start = i;
+-                    let mut kinds: [(bool, f32, f32); 9] =
+-                        std::array::from_fn(|l| (p.list.map(|l| l.ordered).unwrap_or(false), 36.0 * (l + 1) as f32, -18.0));
+-                    let mut seen = [false; 9];
+-                    while let Some(FBlock::Para(q)) = blocks.get(i) {
+-                        let Some(li) = q.list else { break };
+-                        let l = li.level.min(8) as usize;
+-                        // A top-level item of the other kind starts a new list.
+-                        if l == 0 && seen[0] && kinds[0].0 != li.ordered {
+-                            break;
+-                        }
+-                        if let (Some(s), Some(k)) = (seen.get_mut(l), kinds.get_mut(l))
+-                            && !*s
+-                        {
+-                            *s = true;
+-                            *k = (li.ordered, q.spacing.left.unwrap_or(k.1), q.spacing.first.unwrap_or(k.2));
+-                        }
++                    let num = p.list.map_or(0, |l| l.num);
++                    while let Some(FBlock::Para(q)) = blocks.get(i)
++                        && q.list.is_some_and(|l| l.num == num)
++                    {
+                         i += 1;
+                     }
+-                    self.list_styles.push(kinds);
+-                    let lname = format!("L{}", self.list_styles.len());
++                    let first = !self.list_styles.contains(&num);
++                    let lname = format!("L{}", index_of(&mut self.list_styles, num));
++                    // Word's lists of one definition go on counting, but for one with a start of its own.
++                    let (def, restarts) = self.numbering.num(num).map_or((0, true), |n| (n.abstract_id, !n.start_overrides.is_empty()));
+                     // Open lists: per level, whether a list-item is open.
+                     let mut stack: Vec<bool> = Vec::new();
+                     for (qi, q) in blocks.get(start..i).unwrap_or(&[]).iter().enumerate() {
+@@ -775,19 +766,14 @@ impl Writer {
+                                 *top = true;
+                             }
+                             if stack.is_empty() {
+-                                let id = format!("lst{}", self.list_styles.len());
+-                                // A list cut by a section boundary goes on numbering: continue-list names the
+-                                // preceding list by its xml:id, whatever its style name (ODF 1.3 §19.743).
+-                                let prev = self.last_list.clone();
+-                                let cont = match prev {
+-                                    Some(prev) if depth == 0 && start == 0 && std::mem::take(&mut self.continue_list) => {
+-                                        format!(" text:continue-list=\"{prev}\"")
+-                                    }
+-                                    _ => String::new(),
++                                self.lists += 1;
++                                let id = format!("lst{}", self.lists);
++                                // Continue-list names a list by its xml:id, whatever its style (ODF 1.3 §19.743).
++                                let cont = match self.last_list.get(&def).filter(|_| !(first && restarts)) {
++                                    Some(prev) => format!(" text:continue-list=\"{prev}\""),
++                                    None => String::new(),
+                                 };
+-                                if depth == 0 {
+-                                    self.last_list = Some(id.clone());
+-                                }
++                                self.last_list.insert(def, id.clone());
+                                 out.push_str(&format!("<text:list xml:id=\"{id}\" text:style-name=\"{lname}\"{cont}>"));
+                             } else {
+                                 out.push_str("<text:list>");
+@@ -801,7 +787,7 @@ impl Writer {
+                             *top = true;
+                         }
+                         out.push_str("<text:list-item>");
+-                        self.list_at = kinds.get(lv).map(|k| (k.1, k.2));
++                        self.list_at = self.numbering.level(num, lv as u8).map(|l| (l.indent, -l.hanging));
+                         self.para_in(q, chain(start + qi), out);
+                         self.list_at = None;
+                     }
+@@ -930,34 +916,38 @@ impl Writer {
+         out.push_str("</table:table>\n");
+     }
+ 
+-    fn bullets(&self) -> bool {
+-        self.list_styles.iter().flatten().any(|l| !l.0)
++    /// The levels of the lists used, with the numbers of their list and level (from 1).
++    fn list_levels(&self) -> impl Iterator<Item = (usize, usize, Level)> + '_ {
++        let level = |num, l: u8| {
++            let mut level = self.numbering.level(num, l)?.clone();
++            if let Some((_, s)) = self.numbering.num(num)?.start_overrides.iter().find(|(k, _)| *k == l) {
++                level.start = *s;
++            }
++            Some(level)
++        };
++        self.list_styles.iter().enumerate().flat_map(move |(i, num)| (0..9u8).filter_map(move |l| Some((i + 1, usize::from(l) + 1, level(*num, l)?))))
+     }
+ 
+-    /// The font declarations the automatic styles need.
++    /// The font declarations the automatic styles need: the labels'.
+     fn font_faces(&self) -> String {
+         let mut s = String::new();
+-        if self.bullets() {
+-            s.push_str("<office:font-face-decls>");
+-            for (ch, font) in model::BULLETS {
+-                let charset = if ch == 'o' { "" } else { " style:font-charset=\"x-symbol\"" };
+-                s.push_str(&format!("<style:font-face style:name=\"{font}\" svg:font-family=\"'{font}'\"{charset}/>"));
++        let mut seen: Vec<String> = Vec::new();
++        for font in self.list_levels().filter_map(|(_, _, l)| l.chr.font) {
++            if seen.contains(&font) {
++                continue;
+             }
+-            s.push_str("</office:font-face-decls>");
++            let charset =
++                if matches!(font.as_str(), "Symbol" | "Webdings") || font.starts_with("Wingdings") { " style:font-charset=\"x-symbol\"" } else { "" };
++            let name = x(&font.replace('\'', ""));
++            s.push_str(&format!("<style:font-face style:name=\"{name}\" svg:font-family=\"'{name}'\"{charset}/>"));
++            seen.push(font);
+         }
+-        s
++        if s.is_empty() { s } else { format!("<office:font-face-decls>{s}</office:font-face-decls>") }
+     }
+ 
+     /// The automatic styles of what was written.
+     fn automatic_styles(&self) -> String {
+         let mut s = String::new();
+-        let bullets = self.bullets();
+-        for (i, (_, font)) in model::BULLETS.iter().enumerate().filter(|_| bullets) {
+-            s.push_str(&format!(
+-                "<style:style style:name=\"Bullet{}\" style:family=\"text\"><style:text-properties style:font-name=\"{font}\"/></style:style>",
+-                i + 1
+-            ));
+-        }
+         for (props, n) in &self.text_styles {
+             s.push_str(&format!("<style:style style:name=\"{n}\" style:family=\"text\"><style:text-properties{props}/></style:style>"));
+         }
+@@ -967,30 +957,53 @@ impl Writer {
+                 "<style:style style:name=\"{n}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{master}>{inner}</style:style>"
+             ));
+         }
+-        for (i, kinds) in self.list_styles.iter().enumerate() {
+-            s.push_str(&format!("<text:list-style style:name=\"L{}\">", i + 1));
+-            for (l, (ordered, left, first)) in kinds.iter().enumerate() {
+-                let lv = l + 1;
+-                let props = format!(
+-                    "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" text:list-tab-stop-position=\"{}\" fo:text-indent=\"{}\" fo:margin-left=\"{}\"/></style:list-level-properties>",
+-                    pt(*left),
+-                    pt(*first),
+-                    pt(*left)
+-                );
+-                if *ordered {
+-                    let fmt = ["1", "a", "i"].get(l % 3).copied().unwrap_or("1");
+-                    s.push_str(&format!("<text:list-level-style-number text:level=\"{lv}\" style:num-suffix=\".\" style:num-format=\"{fmt}\">{props}</text:list-level-style-number>"));
+-                } else {
+-                    let (ch, font) = model::BULLETS[l % 3];
+-                    // The label's font is named by a text style too: Word reads it only there.
+-                    s.push_str(&format!(
+-                        "<text:list-level-style-bullet text:level=\"{lv}\" text:style-name=\"Bullet{}\" text:bullet-char=\"{ch}\">{props}<style:text-properties style:font-name=\"{font}\"/></text:list-level-style-bullet>",
+-                        l % 3 + 1
+-                    ));
+-                }
++        let mut labels = String::new();
++        let mut open = 0;
++        for (i, lv, l) in self.list_levels() {
++            if i != open {
++                labels.push_str(if open == 0 { "" } else { "</text:list-style>" });
++                labels.push_str(&format!("<text:list-style style:name=\"L{i}\">"));
++                open = i;
++            }
++            // The label's formatting is named by a text style too: Word reads it only there.
++            let font = l.chr.font.as_ref().map_or(String::new(), |f| format!(" style:font-name=\"{}\"", x(&f.replace('\'', ""))));
++            let text = text_props(&model::plain_fmt(&CharProps { font: None, ..l.chr.clone() }, false)) + &font;
++            let (named, text) = if text.is_empty() {
++                (String::new(), text)
++            } else {
++                s.push_str(&format!("<style:style style:name=\"L{i}_{lv}\" style:family=\"text\"><style:text-properties{text}/></style:style>"));
++                (format!(" text:style-name=\"L{i}_{lv}\""), format!("<style:text-properties{text}/>"))
++            };
++            let align = match l.align {
++                Align::Center => " fo:text-align=\"center\"",
++                Align::Right => " fo:text-align=\"end\"",
++                _ => "",
++            };
++            let follow = match l.suffix {
++                LevelSuffix::Tab => format!("listtab\" text:list-tab-stop-position=\"{}", pt(l.tab.unwrap_or(l.indent))),
++                LevelSuffix::Space => "space".into(),
++                LevelSuffix::Nothing => "nothing".into(),
++            };
++            let props = format!(
++                "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"{align}><style:list-level-label-alignment text:label-followed-by=\"{follow}\" fo:text-indent=\"{}\" fo:margin-left=\"{}\"/></style:list-level-properties>",
++                pt(-l.hanging),
++                pt(l.indent)
++            );
++            if l.format == NumFormat::Bullet {
++                labels.push_str(&format!(
++                    "<text:list-level-style-bullet text:level=\"{lv}\"{named} text:bullet-char=\"{}\">{props}{text}</text:list-level-style-bullet>",
++                    x(&l.text)
++                ));
++            } else {
++                labels.push_str(&format!(
++                    "<text:list-level-style-number text:level=\"{lv}\"{named}{} text:start-value=\"{}\">{props}{text}</text:list-level-style-number>",
++                    label_attrs(&l),
++                    l.start.max(1)
++                ));
+             }
+-            s.push_str("</text:list-style>");
+         }
++        s.push_str(&labels);
++        s.push_str(if open == 0 { "" } else { "</text:list-style>" });
+         for (i, (widths, place)) in self.tables.iter().enumerate() {
+             let tn = i + 1;
+             let total: f32 = widths.iter().sum();
+@@ -1063,7 +1076,7 @@ impl Writer {
+ }
+ 
+ /// The number (from 1) of `props` among the styles `all`, added when new.
+-fn index_of(all: &mut Vec<String>, props: String) -> usize {
++fn index_of<T: PartialEq>(all: &mut Vec<T>, props: T) -> usize {
+     match all.iter().position(|p| *p == props) {
+         Some(k) => k + 1,
+         None => {
+@@ -1073,6 +1086,29 @@ fn index_of(all: &mut Vec<String>, props: String) -> usize {
+     }
+ }
+ 
++/// The attributes of a numbered level's label. ODF has one text before all the numbers, one after
++/// them and dots between.
++// shortcut: other text between numbers becomes a dot, and formats ODF doesn't name are decimal.
++fn label_attrs(l: &Level) -> String {
++    let format = match l.format {
++        NumFormat::None => return " style:num-format=\"\"".into(),
++        NumFormat::LowerLetter => "a",
++        NumFormat::UpperLetter => "A",
++        NumFormat::LowerRoman => "i",
++        NumFormat::UpperRoman => "I",
++        _ => "1",
++    };
++    // `%1.%2)` cut at each `%`: what is before the first number, then a digit and what follows it.
++    let mut parts = l.text.split('%');
++    let before = parts.next().unwrap_or("");
++    let numbers: Vec<&str> = parts.collect();
++    let Some(after) = numbers.last() else { return format!(" style:num-prefix=\"{}\" style:num-format=\"\"", x(before)) };
++    let levels = if numbers.len() > 1 { format!(" text:display-levels=\"{}\"", numbers.len()) } else { String::new() };
++    let part = |name: &str, v: &str| if v.is_empty() { String::new() } else { format!(" style:num-{name}=\"{}\"", x(v)) };
++    let after: String = after.chars().skip(1).collect();
++    format!("{}{} style:num-format=\"{format}\"{levels}", part("prefix", before), part("suffix", &after))
++}
++
+ /// One piece of a paragraph being written: an inline, or the deleted mark of a paragraph
+ /// joined to the next one.
+ enum Item<'a> {
+@@ -1317,9 +1353,10 @@ fn flow_sections(blocks: &[FBlock], last: &SectionProps) -> Vec<(SectionProps, s
+ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
+     let mut flow = model::from_doc_tracked(doc);
+     flow.blocks = model::prepared(std::mem::take(&mut flow.blocks), doc.settings.split_page_break_and_mark);
+-    let mut w = Writer { looks: flow.looks.clone(), comments: std::mem::take(&mut flow.comments), ..Default::default() };
++    let mut w =
++        Writer { looks: flow.looks.clone(), numbering: flow.numbering.clone(), comments: std::mem::take(&mut flow.comments), ..Default::default() };
+     // Headers and footers are in styles.xml, with automatic styles of their own.
+-    let mut hw = Writer { looks: flow.looks.clone(), header: true, ..Default::default() };
++    let mut hw = Writer { looks: flow.looks.clone(), numbering: flow.numbering.clone(), header: true, ..Default::default() };
+     // The headers and footers in force: a section has those of the one before that it doesn't replace.
+     let mut parts = [[None; 3]; 2];
+     let mut body = String::new();
+@@ -1368,9 +1405,6 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
+         let wrapped = k > 0
+             && sec.start == SectionStart::Continuous
+             && (sec.columns.count != page_cols.count || (sec.columns.count > 1 && sec.columns != page_cols));
+-        // A list cut at the boundary goes on numbering in the new section.
+-        let list_at = |b: Option<&FBlock>| matches!(b, Some(FBlock::Para(p)) if p.list.is_some());
+-        w.continue_list = k > 0 && list_at(flow.blocks.get(range.start)) && list_at(range.start.checked_sub(1).and_then(|i| flow.blocks.get(i)));
+         if wrapped {
+             w.close_ins(&mut body);
+             let n = w.section_styles.len() + 1;
+@@ -1382,7 +1416,6 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
+         }
+         w.blocks(flow.blocks.get(range.clone()).unwrap_or(&[]), &mut body, 0);
+         w.pending_start = None;
+-        w.continue_list = false;
+         if wrapped {
+             w.close_ins(&mut body);
+             body.push_str("</text:section>\n");
+@@ -1500,14 +1533,41 @@ struct ParaStyle {
+     tabs: Vec<TabStop>,
+ }
+ 
+-/// One level of a list style.
+-#[derive(Clone, Copy, Debug, Default)]
++/// One level of a list style: its label, the label's own formatting and text style, and the text's place.
++#[derive(Clone, Debug, Default)]
+ struct ListLv {
+-    ordered: bool,
++    level: Level,
++    fmt: FmtDelta,
++    style: Option<String>,
+     left: Option<f32>,
+     first: Option<f32>,
+ }
+ 
++/// Read the label of level `lv` (from 1) of a list style.
++fn read_label(l: &mut Level, number: bool, lv: usize, a: &Attrs) {
++    let part = |k: &str| get(a, k).unwrap_or("");
++    if !number {
++        // An image's place is a bullet's.
++        l.format = NumFormat::Bullet;
++        l.text = get(a, "text:bullet-char").unwrap_or("•").to_string();
++        return;
++    }
++    let format = match part("style:num-format") {
++        "" => None,
++        "a" => Some(NumFormat::LowerLetter),
++        "A" => Some(NumFormat::UpperLetter),
++        "i" => Some(NumFormat::LowerRoman),
++        "I" => Some(NumFormat::UpperRoman),
++        _ => Some(NumFormat::Decimal),
++    };
++    let shown = get(a, "text:display-levels").and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, lv);
++    let numbers: Vec<String> = (lv + 1 - shown..=lv).filter(|_| format.is_some()).map(|k| format!("%{k}")).collect();
++    l.text = format!("{}{}{}", part("style:num-prefix"), numbers.join("."), part("style:num-suffix"));
++    // Text without a number is still a label.
++    l.format = format.unwrap_or(if l.text.is_empty() { NumFormat::None } else { NumFormat::Decimal });
++    l.start = get(a, "text:start-value").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1).min(32_767);
++}
++
+ /// A `fo:border` value (`0.5pt solid #000000`).
+ fn border_of(v: &str) -> Option<Border> {
+     let mut b = Border { style: BorderStyle::Single, width: 0.75, color: None, space: 0.0 };
+@@ -1760,8 +1820,8 @@ impl Styles {
+                     cur = Some((DEFAULT.to_string(), StyleInfo { auto: auto_section_is_auto, ..Default::default() }));
+                 }
+                 "text-properties" => {
+-                    if let Some((_, s)) = &mut cur {
+-                        let d = &mut s.fmt;
++                    let label = list.as_mut().and_then(|(_, v)| v.get_mut(level.wrapping_sub(1))).map(|l| &mut l.fmt);
++                    if let Some(d) = label.or(cur.as_mut().map(|(_, s)| &mut s.fmt)) {
+                         if let Some(w) = get(&a, "fo:font-weight") {
+                             d.bold = Some(w == "bold" || w.parse::<u32>().is_ok_and(|n| n >= 600));
+                         }
+@@ -1895,19 +1955,36 @@ impl Styles {
+                         c.separator = column_sep(&a);
+                     }
+                 }
+-                "list-style" => list = get(&a, "style:name").map(|n| (n.to_string(), vec![ListLv::default(); 10])),
++                "list-style" => {
++                    list = get(&a, "style:name").map(|n| {
++                        (
++                            n.to_string(),
++                            vec![
++                                ListLv { level: Level { format: NumFormat::None, text: String::new(), ..Default::default() }, ..Default::default() };
++                                10
++                            ],
++                        )
++                    })
++                }
+                 "list-level-style-number" | "list-level-style-bullet" | "list-level-style-image" => {
+                     if let Some((_, v)) = &mut list {
+                         let lv = get(&a, "text:level").and_then(|l| l.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 10);
+-                        let ordered = local(&q) == "list-level-style-number" && get(&a, "style:num-format").is_some_and(|f| !f.is_empty());
+                         if let Some(slot) = v.get_mut(lv - 1) {
+-                            slot.ordered = ordered;
++                            slot.style = get(&a, "text:style-name").map(String::from);
++                            read_label(&mut slot.level, local(&q) == "list-level-style-number", lv, &a);
+                         }
+                         level = lv;
+                     }
+                 }
+                 // The label's place: from ODF 1.2 the paragraph's indents, before it the space the label takes.
+                 "list-level-properties" => {
++                    if let Some(l) = list.as_mut().and_then(|(_, v)| v.get_mut(level.wrapping_sub(1))) {
++                        l.level.align = match get(&a, "fo:text-align") {
++                            Some("center") => Align::Center,
++                            Some("end" | "right") => Align::Right,
++                            _ => Align::Left,
++                        };
++                    }
+                     let len = |k: &str| get(&a, k).and_then(length).map(|v| v.clamp(-1584.0, 1584.0));
+                     if let Some(l) = list.as_mut().and_then(|(_, v)| v.get_mut(level.wrapping_sub(1)))
+                         && let Some(label) = len("text:min-label-width")
+@@ -1921,6 +1998,12 @@ impl Styles {
+                     if let Some(l) = list.as_mut().and_then(|(_, v)| v.get_mut(level.wrapping_sub(1))) {
+                         l.left = len("fo:margin-left").or(l.left);
+                         l.first = len("fo:text-indent").or(l.first);
++                        l.level.suffix = match get(&a, "text:label-followed-by") {
++                            Some("space") => LevelSuffix::Space,
++                            Some("nothing") => LevelSuffix::Nothing,
++                            _ => LevelSuffix::Tab,
++                        };
++                        l.level.tab = len("text:list-tab-stop-position").filter(|t| l.left != Some(*t));
+                     }
+                 }
+                 _ => {}
+@@ -2159,6 +2242,26 @@ impl Region {
+     }
+ }
+ 
++/// An open `text:list`: its style (its own or the outer list's), whether an item is open, and its
++/// list in the numbering (0 = its style defines none).
++#[derive(Clone, Debug, Default)]
++struct ListOpen {
++    style: Option<String>,
++    item: bool,
++    num: u32,
++}
++
++/// Most lists made of a document's list styles (hostile input: each is looked up by number).
++const MAX_LISTS: usize = 4096;
++
++/// A new list of `num`'s definition that starts its levels at `starts`.
++fn restarted(numbering: &mut Numbering, num: u32, starts: Vec<(u8, u32)>) -> Option<u32> {
++    let abstract_id = numbering.num(num)?.abstract_id;
++    let id = u32::try_from(numbering.nums.len() + 1).ok().filter(|_| numbering.nums.len() < MAX_LISTS)?;
++    numbering.nums.push(Num { id, abstract_id, start_overrides: starts, ..Default::default() });
++    Some(id)
++}
++
+ /// Reader state saved while a deletion's content is read into its own container.
+ struct DelState {
+     containers: usize,
+@@ -2166,7 +2269,7 @@ struct DelState {
+     cells: usize,
+     lists_saved: usize,
+     fmt: usize,
+-    lists: Vec<(Option<String>, bool)>,
++    lists: Vec<ListOpen>,
+     item_used: Vec<bool>,
+     /// Insertions open inside the deleted content (text inserted, then deleted).
+     ins: Vec<(String, RevMark)>,
+@@ -2185,7 +2288,7 @@ struct Nest {
+     para: Option<Para>,
+     fmt: Vec<Fmt>,
+     look: Look,
+-    lists: Vec<(Option<String>, bool)>,
++    lists: Vec<ListOpen>,
+     item_used: Vec<bool>,
+     para_cont: bool,
+ }
+@@ -2200,6 +2303,10 @@ struct Body<'a> {
+     looks: &'a Looks,
+     look: Look,
+     zip: &'a mut dyn FnMut(&str) -> Option<Vec<u8>>,
++    numbering: Numbering,
++    /// The definition of each list style used and its last list, and the lists by their `xml:id`.
++    list_defs: HashMap<String, (u32, u32)>,
++    list_ids: HashMap<String, u32>,
+     containers: Vec<Vec<FBlock>>,
+     fmt: Vec<Fmt>,
+     para: Option<Para>,
+@@ -2208,11 +2315,11 @@ struct Body<'a> {
+     /// Spaces `text:s` may still add to this document.
+     s_budget: usize,
+     para_cont: bool,
+-    /// Open lists: (style name, item open, item used).
+-    lists: Vec<(Option<String>, bool)>,
++    /// Open lists, and whether their item has a paragraph.
++    lists: Vec<ListOpen>,
+     item_used: Vec<bool>,
+     /// Lists outside the table cells being read.
+-    lists_saved: Vec<(Vec<(Option<String>, bool)>, Vec<bool>)>,
++    lists_saved: Vec<(Vec<ListOpen>, Vec<bool>)>,
+     tables: Vec<TableB>,
+     cells: Vec<Cell>,
+     in_text: bool,
+@@ -2259,6 +2366,9 @@ impl<'a> Body<'a> {
+             looks,
+             look: Look::default(),
+             zip,
++            numbering: Numbering::default(),
++            list_defs: HashMap::new(),
++            list_ids: HashMap::new(),
+             containers: vec![Vec::new()],
+             fmt: Vec::new(),
+             para: None,
+@@ -2293,6 +2403,51 @@ impl<'a> Body<'a> {
+         }
+     }
+ 
++    /// The list a `text:list` starts or goes on with (ODF 1.3 §5.3.1).
++    fn open_list(&mut self, a: &Attrs) -> ListOpen {
++        let own = get(a, "text:style-name").map(String::from);
++        if let Some(outer) = self.lists.last()
++            && (own.is_none() || own == outer.style)
++        {
++            return ListOpen { item: false, ..outer.clone() };
++        }
++        let Some((name, levels)) = own.as_ref().and_then(|n| Some((n.clone(), self.styles.lists.get(n)?))) else {
++            return ListOpen { style: own, ..Default::default() };
++        };
++        let last = self.list_defs.get(&name).copied();
++        let goes_on = get(a, "text:continue-list")
++            .and_then(|id| self.list_ids.get(id).copied())
++            .or_else(|| last.filter(|_| get(a, "text:continue-numbering") == Some("true")).map(|l| l.1));
++        let num = match (goes_on, last) {
++            (Some(n), _) => n,
++            // A style's next list starts over.
++            (None, Some((_, last))) => {
++                let starts = levels.iter().take(9).enumerate().map(|(i, l)| (i as u8, l.level.start)).collect();
++                restarted(&mut self.numbering, last, starts).unwrap_or(last)
++            }
++            (None, None) => {
++                let levels = levels
++                    .iter()
++                    .take(9)
++                    .map(|l| {
++                        let mut f = l.style.as_ref().map_or_else(Fmt::default, |s| self.styles.text_fmt(s, &Fmt::default()));
++                        l.fmt.apply(&mut f);
++                        let (indent, hanging) = (l.left.unwrap_or(0.0), -l.first.unwrap_or(0.0));
++                        Level { chr: model::char_props(&f), indent, hanging, ..l.level.clone() }
++                    })
++                    .collect();
++                self.numbering.try_add_levels(None, levels).unwrap_or(0)
++            }
++        };
++        if let Some(def) = self.numbering.num(num).map(|n| n.abstract_id) {
++            self.list_defs.insert(name, (def, num));
++        }
++        if let Some(id) = get(a, "xml:id") {
++            self.list_ids.insert(id.to_string(), num);
++        }
++        ListOpen { style: own, item: false, num }
++    }
++
+     fn event(&mut self, ev: &Ev) {
+         match ev {
+             Ev::Start(q, a) => {
+@@ -2483,17 +2638,19 @@ impl<'a> Body<'a> {
+             p.kind = Kind::Rule;
+         }
+         if let Some(lv) = self.lists.len().checked_sub(1)
+-            && self.lists.last().is_some_and(|l| l.1)
++            && self.lists.last().is_some_and(|l| l.item)
+         {
+-            let style = self.lists.iter().rev().find_map(|l| l.0.clone());
+-            let at = style.and_then(|s| self.styles.lists.get(&s)).and_then(|v| v.get(lv.min(9)).copied()).unwrap_or_default();
++            let (style, num) = self.lists.last().map(|l| (l.style.clone(), l.num)).unwrap_or_default();
++            let at = style.and_then(|s| self.styles.lists.get(&s)).and_then(|v| v.get(lv.min(9)));
++            let ordered = at.is_some_and(|l| !matches!(l.level.format, NumFormat::Bullet | NumFormat::None));
++            let (at_left, at_first) = at.map_or((None, None), |l| (l.left, l.first));
+             // The level's indents, unless the paragraph has its own.
+             let common = |v: Option<f32>| v.filter(|v| *v != 0.0);
+-            p.spacing.left = st.own.0.or(at.left).or(common(st.spacing.left));
+-            p.spacing.first = st.own.1.or(at.first).or(common(st.spacing.first));
++            p.spacing.left = st.own.0.or(at_left).or(common(st.spacing.left));
++            p.spacing.first = st.own.1.or(at_first).or(common(st.spacing.first));
+             // Our list style has no space between items; the file's says so itself.
+             p.spacing.contextual = p.spacing.contextual.or(full.contextual);
+-            p.list = Some(ListInfo { ordered: at.ordered, level: lv.min(8) as u8, start: 1 });
++            p.list = Some(ListInfo { ordered, level: lv.min(8) as u8, start: 1, num });
+             self.para_cont = self.item_used.last().copied().unwrap_or(false);
+             if let Some(u) = self.item_used.last_mut() {
+                 *u = true;
+@@ -2817,15 +2974,23 @@ impl<'a> Body<'a> {
+             "list" => {
+                 self.end_para();
+                 if self.lists.len() < 64 {
+-                    self.lists.push((get(a, "text:style-name").map(String::from), false));
++                    let open = self.open_list(a);
++                    self.lists.push(open);
+                     self.item_used.push(false);
+                 } else {
+                     self.skip = 1;
+                 }
+             }
+             "list-item" | "list-header" => {
++                let level = self.lists.len().saturating_sub(1).min(8) as u8;
++                let start = get(a, "text:start-value").and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.min(32_767));
+                 if let Some(l) = self.lists.last_mut() {
+-                    l.1 = true;
++                    l.item = true;
++                    if let Some(v) = start
++                        && let Some(n) = restarted(&mut self.numbering, l.num, vec![(level, v)])
++                    {
++                        l.num = n;
++                    }
+                 }
+                 if let Some(u) = self.item_used.last_mut() {
+                     *u = false;
+@@ -3125,7 +3290,7 @@ impl<'a> Body<'a> {
+             "list-item" | "list-header" => {
+                 self.end_para();
+                 if let Some(l) = self.lists.last_mut() {
+-                    l.1 = false;
++                    l.item = false;
+                 }
+             }
+             "table-cell" => {
+@@ -3361,14 +3526,17 @@ fn parse_tracked(bytes: &[u8]) -> Result<Parsed, String> {
+     }
+     let track = body.track;
+     let comments = std::mem::take(&mut body.comments);
++    let mut numbering = std::mem::take(&mut body.numbering);
+     let stories = pages
+         .stories
+         .iter()
+         .map(|evs| {
+             let mut b = Body::new(&page_styles, &looks, &pages, SectionProps::default(), &mut fetch);
+             b.in_text = true;
++            b.numbering = std::mem::take(&mut numbering);
+             evs.iter().for_each(|ev| b.event(ev));
+             b.finish();
++            numbering = std::mem::take(&mut b.numbering);
+             b.containers.pop().unwrap_or_default()
+         })
+         .collect();
+@@ -3376,7 +3544,7 @@ fn parse_tracked(bytes: &[u8]) -> Result<Parsed, String> {
+     for (_, l) in &mut looks.0 {
+         l.fmt.color = l.fmt.color.filter(|c| *c != Rgb(0, 0, 0));
+     }
+-    Ok(Parsed { flow: Flow { blocks, meta, looks, comments }, last, track, stories, even: pages.even })
++    Ok(Parsed { flow: Flow { blocks, meta, looks, comments, numbering }, last, track, stories, even: pages.even })
+ }
+ 
+ /// Parse an `.odt` package into a document.
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index 543c2414..961483ff 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -18,12 +18,14 @@
+ //! Headers and footers, footnotes, endnotes, comments and page numbers go both ways. A comment's
+ //! replies are read and written as comments of their own.
+ 
+-use std::collections::HashMap;
++use std::collections::{BTreeMap, HashMap};
+ 
+ use wordcraft_doc::{Align, Document, Rgb};
+ 
++use wordcraft_doc::numbering::{AbstractNum, Counters, Level, LevelSuffix, Num, Numbering};
+ use wordcraft_doc::para::{Anchor, FloatAlign};
+ use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, TableFloat, VAlign};
++use wordcraft_doc::section::NumFormat;
+ 
+ use crate::model::{
+     self, Auto, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Metrics, Para, RevMark, Spacing, make_img,
+@@ -68,9 +70,6 @@ pub fn esc(s: &str) -> String {
+     o
+ }
+ 
+-/// A list level: numbered or not, its text's left indent and its first line's, points.
+-type ListLevel = (bool, f32, f32);
+-
+ #[derive(Default)]
+ struct Tables {
+     fonts: Vec<String>,
+@@ -102,8 +101,10 @@ impl Tables {
+ #[derive(Default)]
+ struct Writer {
+     t: Tables,
+-    /// List definitions: per list, each level's ordered flag and (left, first-line) indents.
+-    lists: Vec<[ListLevel; 9]>,
++    numbering: Numbering,
++    counters: Counters,
++    /// The lists used, in the order of their `\ls` numbers, from 1.
++    nums: Vec<u32>,
+     /// How the document's styles look.
+     looks: Looks,
+     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
+@@ -651,17 +652,21 @@ impl Writer {
+         o
+     }
+ 
+-    fn para(&mut self, p: &Para, intbl: bool, ls: Option<(usize, String)>, end: &str, out: &mut String) {
++    /// The `\ls` number of list `num`.
++    fn ls(&mut self, num: u32) -> usize {
++        self.nums.iter().position(|n| *n == num).unwrap_or_else(|| {
++            self.nums.push(num);
++            self.nums.len() - 1
++        }) + 1
++    }
++
++    fn para(&mut self, p: &Para, intbl: bool, end: &str, out: &mut String) {
+         let ctl = self.para_ctl(p, intbl);
+         out.push_str(&ctl);
+         if let Some(c) = &p.fmt_change {
+             // RTF 1.9.1: the paragraph formatting before the change, then who changed it and when.
+             let old = self.para_ctl(&c.old, intbl);
+-            // The old list is the same list instance (only its level may differ).
+-            let list = match (c.old.list, &ls) {
+-                (Some(li), Some((n, _))) => format!("\\ls{n}\\ilvl{}", li.level.min(8)),
+-                _ => String::new(),
+-            };
++            let list = c.old.list.map_or(String::new(), |li| format!("\\ls{}\\ilvl{}", self.ls(li.num), li.level.min(8)));
+             out.push_str(&format!("{{\\*\\oldpprops {old}{list}}}"));
+             let words = self.rev_words("\\prauth", "\\prdate", &c.mark);
+             out.push_str(&words);
+@@ -675,14 +680,11 @@ impl Writer {
+                 }
+             }
+         }
+-        if let (Some(li), Some((n, label))) = (p.list, &ls) {
+-            let lv = li.level.min(8);
+-            out.push_str(&format!("\\ls{n}\\ilvl{lv}"));
+-            if p.spacing.left.is_none() {
+-                out.push_str(&format!("\\fi-360\\li{}", 720 * (u32::from(lv) + 1)));
+-            }
++        if let Some(li) = p.list {
++            let (label, chr) = self.counters.next_label(&self.numbering, li.num, li.level).map(|(t, l)| (t, l.chr)).unwrap_or_default();
++            let ctl = self.char_ctl(&model::plain_fmt(&chr, false));
+             // The closing brace ends the label; a space after it would be text.
+-            out.push_str(&format!(" {{\\listtext\\pard\\plain {}\\tab}}", esc(label)));
++            out.push_str(&format!("\\ls{}\\ilvl{} {{\\listtext\\pard\\plain{ctl} {}\\tab}}", self.ls(li.num), li.level.min(8), esc(&label)));
+         } else {
+             out.push(' ');
+         }
+@@ -734,9 +736,6 @@ impl Writer {
+     }
+ 
+     fn blocks(&mut self, blocks: &[FBlock], intbl: bool, last_end: &str, out: &mut String, depth: usize) {
+-        let mut counter = model::ListCounter::default();
+-        let mut cur_list: Option<usize> = None;
+-        let mut top_ordered = false;
+         let n = blocks.len();
+         for (i, b) in blocks.iter().enumerate() {
+             let mut end = if i + 1 == n { last_end.to_string() } else { "\\par".to_string() };
+@@ -751,52 +750,9 @@ impl Writer {
+                             end.push_str("\\pard\\plain \\par");
+                         }
+                     }
+-                    let ls = match p.list {
+-                        Some(li) => {
+-                            // A top-level item of the other kind starts a new list.
+-                            if li.level == 0 && cur_list.is_some() && top_ordered != li.ordered {
+-                                cur_list = None;
+-                            }
+-                            if li.level == 0 {
+-                                top_ordered = li.ordered;
+-                            }
+-                            let id = match cur_list {
+-                                Some(id) => id,
+-                                None => {
+-                                    // Level kinds from the whole run of list paragraphs.
+-                                    let mut kinds: [ListLevel; 9] = std::array::from_fn(|l| (li.ordered, 36.0 * (l + 1) as f32, -18.0));
+-                                    let mut seen = [false; 9];
+-                                    for q in blocks.iter().skip(i) {
+-                                        let FBlock::Para(q) = q else { break };
+-                                        let Some(ql) = q.list else { break };
+-                                        let l = ql.level.min(8) as usize;
+-                                        if l == 0 && seen[0] && kinds[0].0 != ql.ordered {
+-                                            break;
+-                                        }
+-                                        if let (Some(s), Some(k)) = (seen.get_mut(l), kinds.get_mut(l))
+-                                            && !*s
+-                                        {
+-                                            *s = true;
+-                                            *k = (ql.ordered, q.spacing.left.unwrap_or(k.1), q.spacing.first.unwrap_or(k.2));
+-                                        }
+-                                    }
+-                                    self.lists.push(kinds);
+-                                    counter.reset();
+-                                    self.lists.len()
+-                                }
+-                            };
+-                            cur_list = Some(id);
+-                            Some((id, counter.label(li)))
+-                        }
+-                        None => {
+-                            cur_list = None;
+-                            None
+-                        }
+-                    };
+-                    self.para(p, intbl, ls, &end, out);
++                    self.para(p, intbl, &end, out);
+                 }
+                 FBlock::Table(t) => {
+-                    cur_list = None;
+                     if intbl || depth > 0 {
+                         // Nested table: its cells' paragraphs flow into this cell.
+                         let inner: Vec<FBlock> = t.rows.iter().flatten().flat_map(|c| c.blocks.clone()).collect();
+@@ -931,21 +887,106 @@ fn float_words(f: &TableFloat) -> String {
+     s
+ }
+ 
+-fn level_def((ordered, left, first): ListLevel, l: usize, fonts: &[String]) -> String {
+-    let (indent, first) = (tw(left), tw(first));
+-    if ordered {
+-        let nfc = [0, 4, 2].get(l % 3).copied().unwrap_or(0);
+-        format!(
+-            "{{\\listlevel\\levelnfc{nfc}\\levelnfcn{nfc}\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat1\\levelspace0\\levelindent0{{\\leveltext\\'02\\'{l:02x}.;}}{{\\levelnumbers\\'01;}}\\fi{first}\\li{indent}\\lin{indent}}}"
+-        )
+-    } else {
+-        let (ch, font) = model::BULLETS[l % 3];
+-        let font = fonts.iter().position(|f| f == font).map_or(String::new(), |n| format!("\\f{n}"));
++/// The number format code ([MS-OSHARED] MSONFC) of `f`; what RTF has no code for is decimal.
++fn nfc(f: NumFormat) -> usize {
++    match f {
++        NumFormat::None => 255,
++        f => NumFormat::ALL.iter().position(|x| *x == f).filter(|i| *i <= 0x27).unwrap_or(0),
++    }
++}
++
++impl Writer {
++    /// A `\listlevel`.
++    fn level_def(&mut self, l: &Level) -> String {
++        let (mut text, mut places, mut n) = (String::new(), String::new(), 0usize);
++        let mut it = l.text.chars().peekable();
++        while let Some(c) = it.next().filter(|_| n < 250) {
++            match it.peek().and_then(|d| d.to_digit(10)).filter(|d| c == '%' && *d > 0 && l.format != NumFormat::Bullet) {
++                Some(d) => {
++                    it.next();
++                    n += 1;
++                    text.push_str(&format!("\\'{:02x}", d - 1));
++                    places.push_str(&format!("\\'{n:02x}"));
++                }
++                None => {
++                    n += c.len_utf16();
++                    text.push_str(&esc(c.encode_utf8(&mut [0; 4])));
++                }
++            }
++        }
++        let nfc = nfc(l.format);
++        let jc = match l.align {
++            Align::Center => 1,
++            Align::Right => 2,
++            _ => 0,
++        };
++        let follow = match l.suffix {
++            LevelSuffix::Tab => 0,
++            LevelSuffix::Space => 1,
++            LevelSuffix::Nothing => 2,
++        };
++        let legal = if l.legal { "\\levellegal1" } else { "" };
++        let restart = if l.restart { "" } else { "\\levelnorestart1" };
++        let tab = l.tab.map_or(String::new(), |t| format!("\\jclisttab\\tx{}", tw(t)));
++        let chr = self.char_ctl(&model::plain_fmt(&l.chr, false));
+         format!(
+-            "{{\\listlevel\\levelnfc23\\levelnfcn23\\leveljc0\\leveljcn0\\levelfollow0\\levelstartat1\\levelspace0\\levelindent0{{\\leveltext\\'01\\u{}?;}}{{\\levelnumbers;}}{font}\\fi{first}\\li{indent}\\lin{indent}}}",
+-            ch as u32 as i16
++            "{{\\listlevel\\levelnfc{nfc}\\levelnfcn{nfc}\\leveljc{jc}\\leveljcn{jc}\\levelfollow{follow}\\levelstartat{}\\levelspace0\\levelindent0{{\\leveltext\\'{n:02x}{text};}}{{\\levelnumbers{places};}}{legal}{restart}{chr}\\fi{}\\li{}\\lin{2}{tab}}}",
++            l.start,
++            -tw(l.hanging),
++            tw(l.indent)
+         )
+     }
++
++    /// The `\listtable` and `\listoverridetable` of the lists used: a list definition is a
++    /// `\list`, a list of it an override, as in Word's own files, so lists that go on counting do.
++    fn list_tables(&mut self) -> String {
++        if self.nums.is_empty() {
++            return String::new();
++        }
++        let numbering = std::mem::take(&mut self.numbering);
++        let nums: Vec<&Num> = self.nums.iter().filter_map(|n| numbering.num(*n)).collect();
++        let mut defs: Vec<u32> = Vec::new();
++        for n in &nums {
++            if !defs.contains(&n.abstract_id) {
++                defs.push(n.abstract_id);
++            }
++        }
++        let none = Level { format: NumFormat::None, text: String::new(), ..Default::default() };
++        let mut out = String::from("{\\*\\listtable");
++        for (i, a) in defs.iter().enumerate() {
++            let id = i + 1;
++            let a = numbering.abstracts.iter().find(|x| x.id == *a);
++            let hybrid = if a.and_then(|a| a.multi_level_type.as_deref()) == Some("multilevel") { "" } else { "\\listhybrid" };
++            out.push_str(&format!("\n{{\\list\\listtemplateid{id}{hybrid}"));
++            for l in 0..9 {
++                out.push_str(&self.level_def(a.and_then(|a| a.levels.get(l)).unwrap_or(&none)));
++            }
++            out.push_str(&format!("{{\\listname ;}}\\listid{id}}}"));
++        }
++        out.push_str("}\n{\\*\\listoverridetable");
++        for (i, n) in nums.iter().enumerate() {
++            let id = defs.iter().position(|a| *a == n.abstract_id).unwrap_or(0) + 1;
++            let plain = n.start_overrides.is_empty() && n.level_overrides.is_empty();
++            out.push_str(&format!("{{\\listoverride\\listid{id}\\listoverridecount{}", if plain { 0 } else { 9 }));
++            for l in (0..9u8).filter(|_| !plain) {
++                out.push_str("{\\lfolevel");
++                let level = n.level_overrides.iter().find(|(k, _)| *k == l).map(|(_, d)| d);
++                let start = n.start_overrides.iter().find(|(k, _)| *k == l).map(|(_, s)| *s);
++                if let Some(s) = start {
++                    out.push_str(&format!("\\listoverridestartat\\levelstartat{s}"));
++                }
++                if let Some(d) = level {
++                    out.push_str("\\listoverrideformat1");
++                    out.push_str(&self.level_def(&Level { start: start.unwrap_or(d.start), ..d.clone() }));
++                }
++                out.push('}');
++            }
++            out.push_str(&format!("\\ls{}}}", i + 1));
++        }
++        out.push_str("}\n");
++        self.numbering = numbering;
++        out
++    }
+ }
+ 
+ fn rtf_date(s: &str) -> Option<String> {
+@@ -1018,6 +1059,7 @@ pub fn export(doc: &Document) -> String {
+         t: Tables { fonts: vec![base_font], colors: Vec::new() },
+         looks: flow.looks.clone(),
+         comments: flow.comments.clone(),
++        numbering: std::mem::take(&mut flow.numbering),
+         ..Default::default()
+     };
+     let mut body = String::new();
+@@ -1031,11 +1073,7 @@ pub fn export(doc: &Document) -> String {
+     }
+     w.blocks(&flow.blocks, false, "\\par", &mut body, 0);
+     let stylesheet = w.stylesheet();
+-    if w.lists.iter().flatten().any(|l| !l.0) {
+-        for (_, font) in model::BULLETS {
+-            w.t.font(font);
+-        }
+-    }
++    let lists = w.list_tables();
+     if doc.settings.even_odd_headers {
+         body.insert_str(0, "\\facingp ");
+     }
+@@ -1045,7 +1083,7 @@ pub fn export(doc: &Document) -> String {
+     if !doc.settings.sum_paragraph_spacing {
+         body.insert_str(0, "\\htmautsp ");
+     }
+-    export_with(&flow.meta, &w, &stylesheet, &body, &doc.last_section)
++    export_with(&flow.meta, &w, &(stylesheet + &lists), &body, &doc.last_section)
+ }
+ 
+ fn export_with(m: &Meta, w: &Writer, stylesheet: &str, body: &str, sec: &wordcraft_doc::SectionProps) -> String {
+@@ -1060,22 +1098,6 @@ fn export_with(m: &Meta, w: &Writer, stylesheet: &str, body: &str, sec: &wordcra
+         out.push_str(&format!("\\red{}\\green{}\\blue{};", c.0, c.1, c.2));
+     }
+     out.push_str(&format!("}}\n{{\\*\\generator {};}}\n{stylesheet}", option_env!("OFFICE_PRODUCT_NAME").unwrap_or("WordCraft")));
+-    if !w.lists.is_empty() {
+-        out.push_str("{\\*\\listtable");
+-        for (i, kinds) in w.lists.iter().enumerate() {
+-            let id = i + 1;
+-            out.push_str(&format!("\n{{\\list\\listtemplateid{id}\\listhybrid"));
+-            for (l, k) in kinds.iter().enumerate() {
+-                out.push_str(&level_def(*k, l, &w.t.fonts));
+-            }
+-            out.push_str(&format!("{{\\listname ;}}\\listid{id}}}"));
+-        }
+-        out.push_str("}\n{\\*\\listoverridetable");
+-        for i in 1..=w.lists.len() {
+-            out.push_str(&format!("{{\\listoverride\\listid{i}\\listoverridecount0\\ls{i}}}"));
+-        }
+-        out.push_str("}\n");
+-    }
+     if let Some(authors) = &w.authors {
+         out.push_str("{\\*\\revtbl {Unknown;}");
+         for a in authors {
+@@ -1122,6 +1144,8 @@ enum Dest {
+     Info(u8),
+     ListTable,
+     ListOverride,
++    /// A list level's label (`\leveltext`).
++    LevelText,
+     FldInst,
+     /// A comment's reference start and end, initials, author, date and reference.
+     Atn(u8),
+@@ -1144,6 +1168,19 @@ struct FmtRevSt<T> {
+     old: Option<Box<T>>,
+ }
+ 
++/// A list override: the list it is of, and the starts and definitions of levels it has of its own.
++#[derive(Clone, Debug, Default)]
++struct ListOver {
++    list: i32,
++    starts: Vec<(u8, u32)>,
++    levels: Vec<(u8, Level)>,
++}
++
++/// A list level before its words are read.
++fn blank_level() -> Level {
++    Level { text: String::new(), indent: 0.0, hanging: 0.0, ..Default::default() }
++}
++
+ /// Character formatting words of an `\oldcprops` group, with their parameters.
+ type OldWords = Vec<(String, Option<i32>)>;
+ 
+@@ -1516,13 +1553,15 @@ struct Reader {
+     style_def_cur: StyleDef,
+     meta: Meta,
+     info_text: String,
+-    // Lists: list id → ordered per level; override ls → list id.
+-    lists: HashMap<i32, Vec<bool>>,
+-    list_cur: Vec<bool>,
+-    list_cur_id: i32,
+-    overrides: HashMap<i32, i32>,
+-    ov_list: i32,
+-    ov_ls: i32,
++    // Lists: list id → levels; the levels being read, and the text of the last one.
++    lists: BTreeMap<i32, Vec<Level>>,
++    list_cur: Vec<Level>,
++    level_text: String,
++    /// List overrides by `\ls` number, and the one being read: its place and whether it has a start.
++    overrides: BTreeMap<i32, ListOver>,
++    over_cur: ListOver,
++    over_at: Option<u8>,
++    over_start: bool,
+     fields: Vec<String>,
+     // Picture being read.
+     pict_depth: Option<usize>,
+@@ -1782,6 +1821,7 @@ impl Reader {
+             Dest::FontTbl if !self.font_name.is_empty() => self.commit_font(),
+             Dest::StyleSheet if !self.style_name.is_empty() => self.commit_style(),
+             Dest::RevTbl if !self.rev_name.trim().is_empty() => self.commit_author(),
++            Dest::LevelText => self.commit_level_text(),
+             Dest::Info(k) => {
+                 let t = std::mem::take(&mut self.info_text).trim().to_string();
+                 match k {
+@@ -1841,6 +1881,109 @@ impl Reader {
+         }
+     }
+ 
++    /// `\leveltext`: its length, then the text, where characters 0 to 8 stand for a level's number.
++    fn commit_level_text(&mut self) {
++        let read = std::mem::take(&mut self.level_text);
++        let mut chars = read.chars();
++        let mut left = chars.next().map_or(0, |c| c as usize);
++        let Some(level) = self.list_cur.last_mut() else { return };
++        level.text.clear();
++        for c in chars {
++            if left < c.len_utf16() {
++                break;
++            }
++            left -= c.len_utf16();
++            match c as u32 {
++                k @ 0..=8 => level.text.push_str(&format!("%{}", k + 1)),
++                _ => level.text.push(c),
++            }
++        }
++    }
++
++    /// A word of a `\listlevel`.
++    fn level_word(&mut self, w: &str, pv: i32, on: bool) {
++        let font = self.fonts.get(&pv).cloned();
++        let color = self.color(pv);
++        let pt = |v: i32| (v as f32 / 20.0).clamp(-1584.0, 1584.0);
++        let Some(l) = self.list_cur.last_mut() else { return };
++        match w {
++            "levelnfc" | "levelnfcn" => {
++                l.format = match pv {
++                    255 => NumFormat::None,
++                    v => usize::try_from(v).ok().filter(|v| *v <= 0x27).and_then(|v| NumFormat::ALL.get(v).copied()).unwrap_or_default(),
++                }
++            }
++            "leveljc" | "leveljcn" => {
++                l.align = match pv {
++                    1 => Align::Center,
++                    2 => Align::Right,
++                    _ => Align::Left,
++                }
++            }
++            "levelfollow" => {
++                l.suffix = match pv {
++                    1 => LevelSuffix::Space,
++                    2 => LevelSuffix::Nothing,
++                    _ => LevelSuffix::Tab,
++                }
++            }
++            "levelstartat" => l.start = pv.clamp(0, 32_767) as u32,
++            "levelnorestart" => l.restart = !on,
++            "levellegal" => l.legal = on,
++            "fi" => l.hanging = -pt(pv),
++            "li" | "lin" => l.indent = pt(pv),
++            "tx" => l.tab = Some(pt(pv)),
++            "b" => l.chr.bold = Some(on),
++            "i" => l.chr.italic = Some(on),
++            "fs" => l.chr.size = (pv > 0).then(|| (pv as f32 / 2.0).clamp(1.0, 1638.0)),
++            "cf" => l.chr.color = color.map(wordcraft_doc::TextColor::Rgb),
++            "f" => l.chr.font = font,
++            _ => {}
++        }
++    }
++
++    /// End an override's level: the definition it has is that level's.
++    fn end_over_level(&mut self) {
++        self.over_start = false;
++        if let (Some(l), Some(k)) = (self.list_cur.pop(), self.over_at.filter(|k| *k < 9)) {
++            self.over_cur.levels.push((k, l));
++        }
++    }
++
++    /// The file's lists: a `\list` is a definition, an override a list of it.
++    fn numbering(&self) -> Numbering {
++        let level = |l: &Level| {
++            let mut l = l.clone();
++            // A symbol font's characters are at U+F000.
++            if l.format == NumFormat::Bullet && l.chr.font.as_deref().is_some_and(|f| matches!(f, "Symbol" | "Wingdings")) {
++                l.text =
++                    l.text.chars().map(|c| char::from_u32(c as u32 + 0xF000).filter(|_| (0x20..0x100).contains(&(c as u32))).unwrap_or(c)).collect();
++            }
++            l
++        };
++        let ids: Vec<i32> = self.lists.keys().copied().collect();
++        Numbering {
++            abstracts: self
++                .lists
++                .values()
++                .enumerate()
++                .map(|(i, ls)| AbstractNum { id: i as u32, levels: ls.iter().map(level).collect(), ..Default::default() })
++                .collect(),
++            nums: self
++                .overrides
++                .iter()
++                .filter_map(|(ls, o)| {
++                    Some(Num {
++                        id: u32::try_from(*ls).ok().filter(|n| *n > 0)?,
++                        abstract_id: ids.binary_search(&o.list).ok()? as u32,
++                        start_overrides: o.starts.clone(),
++                        level_overrides: o.levels.iter().map(|(k, l)| (*k, level(l))).collect(),
++                    })
++                })
++                .collect(),
++        }
++    }
++
+     fn commit_author(&mut self) {
+         let name = std::mem::take(&mut self.rev_name).trim().to_string();
+         if self.rev_authors.len() < MAX_REV_AUTHORS {
+@@ -2121,6 +2264,11 @@ impl Reader {
+                     n.push_str(s);
+                 }
+             }
++            Dest::LevelText => {
++                if self.level_text.len() < 1024 {
++                    self.level_text.push_str(s);
++                }
++            }
+             Dest::RevTbl => {
+                 for c in s.chars() {
+                     if c == ';' {
+@@ -2202,11 +2350,15 @@ impl Reader {
+             p.keep_next &= !self.style_defs.get(&st.style).is_some_and(|d| d.keepn);
+         }
+         p.borders = st.borders.any_visible().then_some(st.borders);
+-        if let Some(ls) = st.ls {
+-            let list = self.overrides.get(&ls).and_then(|id| self.lists.get(id));
++        if let Some(ls) = st.ls.filter(|ls| *ls != 0) {
+             let lv = st.ilvl.min(8);
+-            let ordered = list.and_then(|l| l.get(lv as usize).copied()).unwrap_or(false);
+-            p.list = Some(ListInfo { ordered, level: lv, start: 1 });
++            let level = self.overrides.get(&ls).and_then(|o| self.lists.get(&o.list)).and_then(|l| l.get(lv as usize));
++            p.list = Some(ListInfo {
++                ordered: level.is_some_and(|l| !matches!(l.format, NumFormat::Bullet | NumFormat::None)),
++                level: lv,
++                start: 1,
++                num: level.and_then(|_| u32::try_from(ls).ok()).unwrap_or(0),
++            });
+             // Our list style has no space between items; the file says so itself.
+             p.spacing.contextual = p.spacing.contextual.or(Some(false));
+         }
+@@ -2384,6 +2536,8 @@ impl Reader {
+             "keywords" if self.in_info() => Some(Dest::Info(4)),
+             "doccomm" if self.in_info() => Some(Dest::Info(5)),
+             "listtable" => Some(Dest::ListTable),
++            "leveltext" if matches!(self.st.dest, Dest::ListTable | Dest::ListOverride) => Some(Dest::LevelText),
++            "levelnumbers" | "listname" => Some(Dest::Skip),
+             "revtbl" => Some(Dest::RevTbl),
+             "oldcprops" => Some(Dest::OldProps(false)),
+             "oldpprops" => Some(Dest::OldProps(true)),
+@@ -2543,41 +2697,47 @@ impl Reader {
+             }
+             Dest::ListTable => {
+                 match w {
+-                    "list" => {
+-                        self.list_cur.clear();
+-                        self.list_cur_id = 0;
++                    "list" => self.list_cur.clear(),
++                    "listlevel" if self.list_cur.len() < 9 => self.list_cur.push(blank_level()),
++                    "listid" if self.lists.len() < 4096 => {
++                        self.lists.insert(pv, std::mem::take(&mut self.list_cur));
+                     }
+-                    "listlevel" if self.list_cur.len() < 9 => {
+-                        self.list_cur.push(true);
+-                    }
+-                    "levelnfc" | "levelnfcn" => {
+-                        if let Some(l) = self.list_cur.last_mut() {
+-                            *l = !matches!(pv, 23 | 255);
+-                        }
+-                    }
+-                    "listid" => {
+-                        self.list_cur_id = pv;
+-                        if self.lists.len() < 4096 {
+-                            self.lists.insert(pv, self.list_cur.clone());
+-                        }
+-                    }
+-                    _ => {}
++                    _ => self.level_word(w, pv, on),
+                 }
+                 return;
+             }
+             Dest::ListOverride => {
+                 match w {
+-                    "listid" => self.ov_list = pv,
++                    "listoverride" => {
++                        self.over_cur = ListOver::default();
++                        self.over_at = None;
++                        self.list_cur.clear();
++                    }
++                    "listid" => self.over_cur.list = pv,
++                    "lfolevel" => {
++                        self.end_over_level();
++                        self.over_at = Some(self.over_at.map_or(0, |k| k.saturating_add(1)));
++                    }
++                    "listoverridestartat" => self.over_start = on,
++                    "listlevel" if self.list_cur.is_empty() => self.list_cur.push(blank_level()),
++                    "levelstartat" if self.over_start => {
++                        if let Some(k) = self.over_at.filter(|k| *k < 9 && self.over_cur.starts.iter().all(|s| s.0 != *k)) {
++                            self.over_cur.starts.push((k, pv.clamp(0, 32_767) as u32));
++                        }
++                        self.level_word(w, pv, on);
++                    }
+                     "ls" => {
+-                        self.ov_ls = pv;
++                        self.end_over_level();
+                         if self.overrides.len() < 4096 {
+-                            self.overrides.insert(pv, self.ov_list);
++                            self.overrides.insert(pv, std::mem::take(&mut self.over_cur));
+                         }
+                     }
+-                    _ => {}
++                    _ => self.level_word(w, pv, on),
+                 }
+                 return;
+             }
++            Dest::LevelText if !matches!(w, "u" | "uc") => return,
++            Dest::LevelText => {}
+             // Author names take Unicode escapes like the other text destinations.
+             Dest::RevTbl if !matches!(w, "u" | "uc") => return,
+             Dest::RevTbl => {}
+@@ -3426,8 +3586,9 @@ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
+     let default_font = r.normal().1;
+     let looks = r.looks();
+     drop_style_spacing(&mut blocks, &looks);
++    let numbering = r.numbering();
+     Ok(Parsed {
+-        flow: Flow { blocks, meta: r.meta, looks, comments: r.comments },
++        flow: Flow { blocks, meta: r.meta, looks, comments: r.comments, numbering },
+         facing: r.facing,
+         html_spacing: r.html_spacing,
+         page: r.page,
+@@ -4224,7 +4385,7 @@ mod tests {
+     fn list_item_with_a_formatting_change_keeps_its_list_on_reject() {
+         use model::{FmtChange, ListInfo};
+         // A numbered item Alice centred (it was left-aligned), and a second plain item.
+-        let li = Some(ListInfo { ordered: true, level: 0, start: 1 });
++        let li = Some(ListInfo { ordered: true, level: 0, start: 1, num: 0 });
+         let mark = RevMark { author: "Alice".into(), date: "2024-03-15T10:30:00Z".into(), id: None };
+         let old = Para { list: li, align: Some(Align::Left), ..Default::default() };
+         let mut item = Para { list: li, align: Some(Align::Center), fmt_change: Some(Box::new(FmtChange { mark, old })), ..Default::default() };
+@@ -4254,7 +4415,7 @@ mod tests {
+         use model::{FmtChange, ListInfo};
+         // Alice took the paragraph out of a numbered list: it is no list item now, but was one.
+         let mark = RevMark { author: "Alice".into(), date: "2024-03-15T10:30:00Z".into(), id: None };
+-        let old = Para { list: Some(ListInfo { ordered: true, level: 0, start: 1 }), ..Default::default() };
++        let old = Para { list: Some(ListInfo { ordered: true, level: 0, start: 1, num: 0 }), ..Default::default() };
+         let mut item = Para { fmt_change: Some(Box::new(FmtChange { mark, old })), ..Default::default() };
+         item.push_text("Item", &Fmt::default());
+         let flow = Flow { blocks: vec![FBlock::Para(item)], ..Default::default() };
+@@ -4270,9 +4431,9 @@ mod tests {
+     fn numbered_item_made_bulleted_gets_its_numbered_list_back_on_reject() {
+         use model::{FmtChange, ListInfo};
+         let mark = RevMark { author: "Alice".into(), date: "2024-03-15T10:30:00Z".into(), id: None };
+-        let old = Para { list: Some(ListInfo { ordered: true, level: 0, start: 1 }), ..Default::default() };
++        let old = Para { list: Some(ListInfo { ordered: true, level: 0, start: 1, num: 0 }), ..Default::default() };
+         let mut item = Para {
+-            list: Some(ListInfo { ordered: false, level: 0, start: 1 }),
++            list: Some(ListInfo { ordered: false, level: 0, start: 1, num: 0 }),
+             fmt_change: Some(Box::new(FmtChange { mark, old })),
+             ..Default::default()
+         };
+@@ -4445,7 +4606,7 @@ mod tests {
+         );
+         let mut w = Writer { t: Tables { fonts: vec!["Aptos".into()], colors: Vec::new() }, ..Default::default() };
+         let mut out = String::new();
+-        w.para(&p, false, None, "\\par", &mut out);
++        w.para(&p, false, "\\par", &mut out);
+         let mono = w.t.font(model::MONO_FONT);
+         assert!(out.contains(&format!("{{\\*\\oldcprops \\f{mono}\\crauth1}}")), "{out}");
+     }
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index 96bc6904..7cb5808b 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -205,7 +205,7 @@ fn markdown_list_items_that_start_like_blocks_keep_their_text() {
+         let bytes = export("md", &d).unwrap().unwrap();
+         let blocks = flat(&import("md", &bytes).unwrap().unwrap());
+         let [FBlock::Para(p)] = blocks.as_slice() else { panic!("{text}: {}", String::from_utf8_lossy(&bytes)) };
+-        assert_eq!((p.text().as_str(), p.kind, p.list), (text, Kind::Normal, Some(model::ListInfo { ordered: false, level: 0, start: 1 })));
++        assert_eq!((p.text().as_str(), p.kind, p.list.map(|l| (l.ordered, l.level, l.start))), (text, Kind::Normal, Some((false, 0, 1))));
+     }
+ }
+ 
+@@ -856,3 +856,47 @@ fn appearance_round_trips_through_rtf_and_odt() {
+         assert!(c.borders.unwrap().bottom.is_none_or(|b| b.style == BorderStyle::None), "{f}");
+     }
+ }
++
++/// List definitions go through `.odt` and `.rtf` as they are: every item keeps its label, lists of
++/// one definition go on counting across other text, and one with a start of its own starts over.
++#[test]
++fn list_definitions_keep_their_labels() {
++    use wordcraft_doc::numbering::{Counters, Level, Num};
++    use wordcraft_doc::section::NumFormat;
++    let lvl = |format, text: &str, start| Level { format, text: text.into(), start, ..Default::default() };
++    let mut bullet = lvl(NumFormat::Bullet, "\u{F0B7}", 1);
++    bullet.chr.font = Some("Symbol".into());
++    let mut levels = vec![lvl(NumFormat::Decimal, "%1)", 3), lvl(NumFormat::LowerLetter, "(%1.%2)", 1), lvl(NumFormat::UpperRoman, "\u{a7}%3", 1)];
++    levels.push(bullet);
++    levels.resize(9, lvl(NumFormat::None, "", 1));
++    let mut doc = Document::from_text("a\nb\nc\nd\ntext\ne\nf\ntext\ng\nh\ni");
++    let one = doc.numbering.try_add_levels(None, levels).unwrap();
++    let again = one + 1;
++    let abstract_id = doc.numbering.num(one).unwrap().abstract_id;
++    doc.numbering.nums.push(Num { id: again, abstract_id, start_overrides: vec![(0, 7)], ..Default::default() });
++    let items = [(0, one, 0), (1, one, 1), (2, one, 1), (3, one, 2), (5, one, 0), (6, one, 3), (8, again, 0), (9, again, 0), (10, one, 0)];
++    for (at, num, level) in items {
++        let p = wordcraft_doc::Pos::body(at, 0);
++        doc.format_paragraphs(&p, &p, &|q| q.numbering = Some(wordcraft_doc::props::NumRef { num, level })).unwrap();
++    }
++    let labels = |d: &Document| {
++        let mut c = Counters::default();
++        let mut out = Vec::new();
++        for b in d.body.iter() {
++            let wordcraft_doc::Block::Para(p) = &**b else { continue };
++            let label = d.styles.resolve_para(&p.props).numbering.and_then(|n| c.next_label(&d.numbering, n.num, n.level));
++            out.push(label.map(|(t, l)| (t, l.chr.font, l.indent, l.hanging)));
++        }
++        out
++    };
++    let want = labels(&doc);
++    let texts: Vec<&str> = want.iter().flatten().map(|l| l.0.as_str()).collect();
++    assert_eq!(texts, ["3)", "(3.a)", "(3.b)", "\u{a7}I", "4)", "\u{F0B7}", "7)", "8)", "9)"]);
++    for ext in ["rtf", "odt"] {
++        let mut d = doc.clone();
++        for round in 1..=2 {
++            d = import(ext, &export(ext, &d).unwrap().unwrap()).unwrap().unwrap();
++            assert_eq!(labels(&d), want, "{ext}, round {round}");
++        }
++    }
++}

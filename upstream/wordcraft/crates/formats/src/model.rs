@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, levels_for};
+use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, Numbering, levels_for};
 use wordcraft_doc::para::{InlineObject, NoteKind, OBJ, PAGE_BREAK, Run};
 use wordcraft_doc::props::{
     Border, BorderStyle, Borders, CellProps, CharProps, HeightRule, LineSpacing, NumRef, ParaProps, PropChange, RowProps, TabStop, TextColor,
@@ -215,6 +215,9 @@ pub struct ListInfo {
     pub level: u8,
     /// Number of the first item of an ordered list (1 unless the source says otherwise).
     pub start: u32,
+    /// The list in [`Flow::numbering`] this is an item of; 0 = none is known, and consecutive items
+    /// make one list.
+    pub num: u32,
 }
 
 /// Paragraph spacing and indents (points) that a source states on the paragraph itself (RTF, ODT);
@@ -540,6 +543,8 @@ pub struct Flow {
     /// [`from_doc_tracked`], and by the readers of formats with styles of their own.
     pub looks: Looks,
     pub comments: std::collections::BTreeMap<u32, Comment>,
+    /// The lists [`ListInfo::num`] names.
+    pub numbering: Numbering,
 }
 
 /// `inlines` with equations as their linear text (default formatting), for formats that have no
@@ -765,6 +770,7 @@ impl<'a> Builder<'a> {
             // paragraph that is no list now gets an instance of its own, so Reject can restore it.
             // The same goes for an item whose list kind changed (numbered to bulleted or back).
             let old_num = match (c.old.list, p.list, list_num) {
+                (Some(old), ..) if self.doc.numbering.num(old.num).is_some() => Some(old.num),
                 (Some(old), Some(now), Some(num)) if old.ordered == now.ordered => Some(num),
                 (Some(old), _, _) => Some(self.new_list(&[old])),
                 _ => None,
@@ -912,6 +918,9 @@ impl<'a> Builder<'a> {
         let mut i = 0;
         while let Some(b) = blocks.get(i) {
             match b {
+                FBlock::Para(p) if p.list.is_some_and(|l| self.doc.numbering.num(l.num).is_some()) => {
+                    out.push(para_block(self.para(p, p.list.map(|l| l.num))));
+                }
                 FBlock::Para(p) if p.list.is_some() => {
                     // A run of consecutive list paragraphs is one list, until a top-level item of
                     // the other kind (bulleted or numbered) starts a new one.
@@ -919,7 +928,7 @@ impl<'a> Builder<'a> {
                     let mut group: Vec<ListInfo> = Vec::new();
                     let mut top: Option<bool> = None;
                     while let Some(FBlock::Para(q)) = blocks.get(j) {
-                        let Some(li) = q.list else { break };
+                        let Some(li) = q.list.filter(|l| self.doc.numbering.num(l.num).is_none()) else { break };
                         if li.level == 0 {
                             if top.is_some_and(|o| o != li.ordered) {
                                 break;
@@ -1040,7 +1049,7 @@ pub fn to_doc(flow: &Flow) -> Document {
 pub fn to_doc_in(flow: &Flow, section: wordcraft_doc::SectionProps) -> Document {
     let mut doc = Document::new();
     doc.last_section = section;
-    doc.numbering = Default::default();
+    doc.numbering = flow.numbering.clone();
     let uses_code = uses_kind(&flow.blocks, Kind::Code, 0);
     if uses_code {
         doc.styles.upsert(code_style());
@@ -1170,7 +1179,11 @@ fn effective(doc: &Document, cp: &CharProps) -> CharProps {
 }
 
 fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
-    let e = effective(doc, cp);
+    plain_fmt(&effective(doc, cp), in_code)
+}
+
+/// Character properties as a flow's formatting, no style looked up.
+pub fn plain_fmt(e: &CharProps, in_code: bool) -> Fmt {
     let code = !in_code && e.font.as_deref().is_some_and(is_mono);
     Fmt {
         bold: e.bold.unwrap_or(false),
@@ -1228,7 +1241,7 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
     };
     let list = rp.numbering.and_then(|n| {
         let lv = doc.numbering.level(n.num, n.level)?;
-        Some(ListInfo { ordered: !matches!(lv.format, NumFormat::Bullet | NumFormat::None), level: n.level.min(8), start: lv.start })
+        Some(ListInfo { ordered: !matches!(lv.format, NumFormat::Bullet | NumFormat::None), level: n.level.min(8), start: lv.start, num: n.num })
     });
     (kind, list)
 }
@@ -1733,6 +1746,7 @@ fn flow_of(doc: &Document, tracked: bool) -> Flow {
             created: c.created.clone(),
         },
         looks,
+        numbering: if tracked { doc.numbering.clone() } else { Numbering::default() },
     }
 }
 
@@ -1741,10 +1755,6 @@ pub fn part_flow(doc: &Document, looks: &Looks, id: u32) -> Vec<FBlock> {
     let ctx = FlowCtx { doc, looks: Some(looks), part: Some(id) };
     doc.parts.get(&id).map(|p| flow_blocks(&ctx, &p.blocks, 0, None)).unwrap_or_default()
 }
-
-/// Bullets of the list levels, with their fonts, as Word writes them: the font gives a line with a
-/// bullet its height.
-pub const BULLETS: [(char, &str); 3] = [('\u{F0B7}', "Symbol"), ('o', "Courier New"), ('\u{F0A7}', "Wingdings")];
 
 /// The flow as ODF and RTF can say it: a page break inside a paragraph splits it, and the space
 /// between paragraphs of one style that want none is taken out of them (the flow's list items and
@@ -2135,12 +2145,12 @@ mod tests {
     #[test]
     fn list_labels() {
         let mut c = ListCounter::default();
-        let o = |level| ListInfo { ordered: true, level, start: 1 };
+        let o = |level| ListInfo { ordered: true, level, start: 1, num: 0 };
         assert_eq!(c.label(o(0)), "1.");
         assert_eq!(c.label(o(1)), "a.");
         assert_eq!(c.label(o(1)), "b.");
         assert_eq!(c.label(o(0)), "2.");
-        assert_eq!(c.label(ListInfo { ordered: false, level: 0, start: 1 }), "•");
+        assert_eq!(c.label(ListInfo { ordered: false, level: 0, start: 1, num: 0 }), "•");
     }
 
     #[test]
