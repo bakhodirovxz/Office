@@ -1,0 +1,15 @@
+# Web build only (scripts/build.sh runs trunk from this folder): code that is not on a hot path is compiled for size, so the
+# editor stays within web/budgets.toml. Measured 2026-12-28, medians: 10,107,616 -> 9,801,345 B brotli; a 103-page .docx
+# opens in 1,003 ms (1,050 before), a key press takes 18.3 ms (19.3).
+[profile.release.package.wordcraft-formats]
+opt-level = "s"
+[profile.release.package.wordcraft-docbin]
+opt-level = "s"
+[profile.release.package.wordcraft-pdf]
+opt-level = "s"
+[profile.release.package.wordcraft-zotero]
+opt-level = "s"
+[profile.release.package.wordcraft-ui-egui]
+opt-level = "s"
+[profile.release.package.wordcraft-proof]
+opt-level = "s"

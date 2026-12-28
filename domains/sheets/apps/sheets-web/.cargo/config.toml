@@ -1,0 +1,7 @@
+# Web build only (scripts/build.sh runs trunk from this folder): code that is not on a hot path is compiled for size, so the
+# editor stays within web/budgets.toml. Measured 2026-12-28, medians: 5,175,992 -> 5,131,312 B brotli; a 7 MB .xlsx opens
+# in 4.58 s (4.41 before), an ordinary one in the same time.
+[profile.release.package.gridcraft-xlsx]
+opt-level = "s"
+[profile.release.package.gridcraft-pdf]
+opt-level = "s"
