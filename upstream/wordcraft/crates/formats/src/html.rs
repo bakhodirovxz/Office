@@ -1138,6 +1138,9 @@ impl<'r> Builder<'r> {
                 let img = attr(attrs, "src")
                     .and_then(|src| if src.trim_start().starts_with("data:") { data_uri(src).map(Arc::new) } else { (self.images)(src.trim()) })
                     .and_then(|d| make_img(d, w, h, &alt));
+                // A page of the web is as wide as its window; ours isn't.
+                let img =
+                    img.map(|i| if i.w > model::FIT_WIDTH { model::Img { h: i.h * model::FIT_WIDTH / i.w, w: model::FIT_WIDTH, ..i } } else { i });
                 let f = self.fmt();
                 match img {
                     Some(im) => self.start_para().inlines.push(Inline::Image(im)),

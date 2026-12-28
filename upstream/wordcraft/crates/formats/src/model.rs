@@ -143,6 +143,53 @@ pub enum Drawn {
     },
 }
 
+impl Drawing {
+    /// Its size, and what is in it, times `sx` and `sy`.
+    pub fn stretch(&mut self, sx: f32, sy: f32) {
+        self.w *= sx;
+        self.h *= sy;
+        if let Drawn::Group { w, h, children } = &mut self.what {
+            *w *= sx;
+            *h *= sy;
+            for (x, y, c) in children {
+                *x *= sx;
+                *y *= sy;
+                c.stretch(sx, sy);
+            }
+        }
+    }
+
+    /// The text in it, a group's members' in order.
+    fn texts<'a>(&'a self, out: &mut Vec<&'a [FBlock]>) {
+        match &self.what {
+            Drawn::Shape(s) => out.extend(s.text.as_deref()),
+            Drawn::Group { children, .. } => children.iter().for_each(|(_, _, c)| c.texts(out)),
+            Drawn::Picture(_) => {}
+        }
+    }
+}
+
+/// `blocks` for a text box, which has no text boxes in it: the text of those there follows the
+/// paragraph they were in.
+fn spill(blocks: &[FBlock]) -> Vec<FBlock> {
+    let mut out = Vec::new();
+    for b in blocks {
+        out.push(b.clone());
+        if let FBlock::Para(p) = b {
+            let mut texts = Vec::new();
+            for i in &p.inlines {
+                if let Inline::Drawing(d) = i {
+                    d.texts(&mut texts);
+                }
+            }
+            for t in texts {
+                out.extend(spill(t));
+            }
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shape {
     pub kind: ShapeKind,
@@ -728,6 +775,8 @@ struct Builder<'a> {
     ended: std::collections::HashSet<u32>,
     /// The note whose text is being made.
     note: Option<InlineObject>,
+    /// The text of a box is being made.
+    in_box: bool,
 }
 
 fn rev_key(kind: RevisionKind) -> u8 {
@@ -747,7 +796,7 @@ impl<'a> Builder<'a> {
                 revs.entry((rev_key(r.kind), mark)).or_insert(i);
             }
         }
-        Builder { doc, revs, started: Default::default(), ended: Default::default(), note: None }
+        Builder { doc, revs, started: Default::default(), ended: Default::default(), note: None, in_box: false }
     }
 
     /// [`Builder::blocks`] of a whole story.
@@ -789,6 +838,66 @@ impl<'a> Builder<'a> {
             p.blocks = blocks;
         }
         Some(obj)
+    }
+
+    fn drawing(&mut self, d: &Drawing) -> Option<InlineObject> {
+        let size = |v: f32, least: f32| finite_or(v, 72.0).clamp(least, 1584.0);
+        let mut float = d.float.clone();
+        for v in [&mut float.x, &mut float.y, &mut float.dist, &mut float.dist_top, &mut float.dist_bottom, &mut float.rot] {
+            *v = finite_or(*v, 0.0).clamp(-3168.0, 3168.0);
+        }
+        Some(match &d.what {
+            Drawn::Picture(img) => {
+                let media = self.doc.add_media(img.data.to_vec(), &img.ext);
+                InlineObject::Image { media, w: size(d.w, 1.0), h: size(d.h, 1.0), alt: img.alt.clone(), float, crop: [0.0; 4], ole: None }
+            }
+            // The text of what is drawn in a box is in the box's own ([`spill`]).
+            _ if self.in_box => return None,
+            Drawn::Shape(s) => {
+                let story = s.text.as_ref().and_then(|blocks| {
+                    let id = self.doc.try_add_part(PartKind::TextBox, Blocks::new()).ok()?;
+                    self.in_box = true;
+                    let blocks = self.blocks(&spill(blocks), 0);
+                    self.in_box = false;
+                    let part = self.doc.parts.get_mut(&id)?;
+                    part.body = s.body;
+                    if !blocks.is_empty() {
+                        part.blocks = blocks;
+                    }
+                    Some(id)
+                });
+                let extra =
+                    wordcraft_doc::connector::ShapeExtra { arrow_start: s.arrows.0, arrow_end: s.arrows.1, corner: s.corner, ..Default::default() };
+                InlineObject::Shape {
+                    kind: s.kind,
+                    w: size(d.w, 0.0),
+                    h: size(d.h, 0.0),
+                    fill: s.fill,
+                    stroke: s.stroke,
+                    stroke_width: finite_or(s.stroke_width, 0.75).clamp(0.0, 1584.0),
+                    float,
+                    story,
+                    freeform: None,
+                    effects: Default::default(),
+                    extra,
+                }
+            }
+            Drawn::Group { w, h, children } => InlineObject::Group {
+                w: size(d.w, 1.0),
+                h: size(d.h, 1.0),
+                float,
+                ch_w: size(*w, 1.0),
+                ch_h: size(*h, 1.0),
+                children: children
+                    .iter()
+                    .take(wordcraft_doc::para::MAX_GROUP_CHILDREN)
+                    .filter_map(|(x, y, c)| {
+                        Some(wordcraft_doc::para::GroupChild { x: finite_or(*x, 0.0), y: finite_or(*y, 0.0), obj: self.drawing(c)? })
+                    })
+                    .collect(),
+                canvas: None,
+            },
+        })
     }
 
     /// The document revision for a tracked change, added the first time it is seen.
@@ -857,7 +966,12 @@ impl<'a> Builder<'a> {
                     append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkStart { name: name.clone() }));
                     append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkEnd { name: name.clone() }));
                 }
-                Inline::Figure(_) | Inline::Drawing(_) => {}
+                Inline::Figure(_) => {}
+                Inline::Drawing(d) => {
+                    if let Some(obj) = self.drawing(d) {
+                        append(&mut out, "", &CharProps::default(), Some(obj));
+                    }
+                }
                 Inline::Equation { linear, display } => {
                     let linear = clean_text(linear);
                     if !linear.is_empty() {
@@ -1989,22 +2103,26 @@ pub fn decode_bounded(data: &[u8]) -> Option<image::DynamicImage> {
     reader.decode().ok()
 }
 
+/// The width a picture is shrunk to when nothing says it is wider: a 6.5" column.
+pub const FIT_WIDTH: f32 = 468.0;
+
 /// A picture from bytes with an optional display size (points); the natural size (96 dpi) is
-/// used otherwise, shrunk to fit a 6.5" column.
+/// used otherwise. A size not given in full is shrunk to fit a 6.5" column.
 pub fn make_img(data: impl Into<Arc<Vec<u8>>>, w: Option<f32>, h: Option<f32>, alt: &str) -> Option<Img> {
     let data = data.into();
     let ext = sniff_image(&data)?;
     let (pw, ph) = image_px(&data).map(|(a, b)| (a as f32 * 0.75, b as f32 * 0.75)).unwrap_or((72.0, 72.0));
     let (pw, ph) = (pw.max(1.0), ph.max(1.0));
+    let given = w.is_some() && h.is_some();
     let (mut w, mut h) = match (w.filter(|v| v.is_finite() && *v > 0.0), h.filter(|v| v.is_finite() && *v > 0.0)) {
         (Some(w), Some(h)) => (w, h),
         (Some(w), None) => (w, w * ph / pw),
         (None, Some(h)) => (h * pw / ph, h),
         (None, None) => (pw, ph),
     };
-    if w > 468.0 {
-        h *= 468.0 / w;
-        w = 468.0;
+    if w > FIT_WIDTH && !given {
+        h *= FIT_WIDTH / w;
+        w = FIT_WIDTH;
     }
     Some(Img { data, ext: ext.to_string(), w: w.clamp(1.0, 1584.0), h: h.clamp(1.0, 1584.0), alt: alt.to_string() })
 }

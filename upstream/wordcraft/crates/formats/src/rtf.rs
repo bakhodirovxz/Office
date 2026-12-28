@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use wordcraft_doc::{Align, Document, Rgb, TEXT_BOX_INSET, TextBody};
 
 use wordcraft_doc::numbering::{AbstractNum, Counters, Level, LevelSuffix, Num, Numbering};
-use wordcraft_doc::para::{Anchor, FloatAlign, ShapeKind, Wrap, WrapText};
+use wordcraft_doc::para::{Anchor, Float, FloatAlign, ShapeKind, Wrap, WrapText};
 use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, TableFloat, TextVert, VAlign};
 use wordcraft_doc::section::NumFormat;
 
@@ -1390,6 +1390,10 @@ enum Dest {
     Bookmark,
     /// The author table of tracked changes (`\revtbl`).
     RevTbl,
+    /// A drawing (`\shp`, `\shpgrp`), and the name and value of a property of it.
+    Shape,
+    ShapeName,
+    ShapeValue,
     /// Formatting before a tracked change (`\oldpprops` when true, else `\oldcprops`): read
     /// into the group's own state, which the group's end keeps as the change's old formatting.
     OldProps(bool),
@@ -1470,6 +1474,206 @@ struct Output {
     table_rights: Vec<Vec<i32>>,
     row_fmt: RowFmt,
     table_fmts: Vec<RowFmt>,
+}
+
+/// Most properties of a drawing kept, the longest value, and the deepest groups (hostile files).
+const MAX_SHAPE_PROPS: usize = 512;
+const MAX_SHAPE_VALUE: usize = 8192;
+const MAX_SHAPE_DEPTH: usize = 16;
+
+/// A drawing being read: the depth of its group, its own words and its properties.
+#[derive(Default)]
+struct ShapeSt {
+    depth: usize,
+    group: bool,
+    /// Left, top, right, bottom, twips.
+    rect: [i32; 4],
+    wrap: i32,
+    side: i32,
+    behind: bool,
+    rel: (Anchor, Anchor),
+    name: String,
+    value: String,
+    props: HashMap<String, String>,
+    pict: Option<model::Img>,
+    /// The depth its text started at, and the output set aside for it.
+    held: Option<(usize, Box<Output>)>,
+    text: Option<Vec<FBlock>>,
+    children: Vec<(f32, f32, Drawing)>,
+}
+
+impl ShapeSt {
+    fn num(&self, name: &str) -> Option<f32> {
+        self.props.get(name)?.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+    }
+    /// A property in English Metric Units, in points.
+    fn pt(&self, name: &str, default: f32) -> f32 {
+        self.num(name).map_or(default, |v| v / 12_700.0)
+    }
+    fn on(&self, name: &str, default: bool) -> bool {
+        self.num(name).map_or(default, |v| v != 0.0)
+    }
+    fn color(&self, name: &str) -> Option<Rgb> {
+        let v = self.num(name)? as u32;
+        Some(Rgb(v as u8, (v >> 8) as u8, (v >> 16) as u8))
+    }
+
+    fn word(&mut self, w: &str, pv: i32) {
+        match w {
+            "shpleft" => self.rect[0] = pv,
+            "shptop" => self.rect[1] = pv,
+            "shpright" => self.rect[2] = pv,
+            "shpbottom" => self.rect[3] = pv,
+            "shpwr" => self.wrap = pv,
+            "shpwrk" => self.side = pv,
+            "shpfblwtxt" => self.behind = pv != 0,
+            "shpbxpage" => self.rel.0 = Anchor::Page,
+            "shpbxmargin" => self.rel.0 = Anchor::Margin,
+            "shpbxcolumn" => self.rel.0 = Anchor::Column,
+            "shpbypage" => self.rel.1 = Anchor::Page,
+            "shpbymargin" => self.rel.1 = Anchor::Margin,
+            "shpbypara" => self.rel.1 = Anchor::Paragraph,
+            _ => {}
+        }
+    }
+
+    /// What was read, and its place: in the space of the group it is a `member` of, or in points.
+    /// `None` when there is nothing to see or read in it.
+    fn finish(mut self, member: bool) -> Option<(f32, f32, Drawing)> {
+        let edge = |n: &str| self.num(n).unwrap_or(0.0);
+        let [l, t, r, b] =
+            if member { [edge("relLeft"), edge("relTop"), edge("relRight"), edge("relBottom")] } else { self.rect.map(|v| v as f32 / 20.0) };
+        let (mut x, mut y, mut w, mut h) = (l.min(r), t.min(b), (r - l).abs(), (b - t).abs());
+        let flip_h = self.on("fFlipH", false) || self.on("fRelFlipH", false);
+        let flip_v = self.on("fFlipV", false) || self.on("fRelFlipV", false);
+        // As written ([`Writer::drawing`]): a mirrored shape turns the other way, and what is on its
+        // side has the place it takes up there.
+        let rot = self.num("relRotation").or(self.num("rotation")).unwrap_or(0.0) / 65_536.0;
+        let rot = if flip_h == flip_v { rot } else { -rot }.rem_euclid(360.0);
+        if (45.0..135.0).contains(&rot.rem_euclid(180.0)) {
+            (x, y, w, h) = (x + (w - h) / 2.0, y + (h - w) / 2.0, h, w);
+        }
+        let mut float = Float { rot, flip_h, flip_v, ..Default::default() };
+        float.alt.text = self.props.remove("wzDescription").unwrap_or_default();
+        if !member {
+            let align = |n: &str| match self.num(n) {
+                Some(1.0) => Some(FloatAlign::Start),
+                Some(2.0) => Some(FloatAlign::Center),
+                Some(3.0) => Some(FloatAlign::End),
+                Some(4.0) => Some(FloatAlign::Inside),
+                Some(5.0) => Some(FloatAlign::Outside),
+                _ => None,
+            };
+            let rel = |n: &str, old: Anchor, text: Anchor| match self.num(n) {
+                Some(0.0) => Anchor::Margin,
+                Some(1.0) => Anchor::Page,
+                Some(_) => text,
+                None => old,
+            };
+            float.wrap = if self.on("fPseudoInline", false) {
+                Wrap::Inline
+            } else if self.behind || self.on("fBehindDocument", false) {
+                Wrap::BehindText
+            } else {
+                match self.wrap {
+                    1 => Wrap::TopAndBottom,
+                    2 => Wrap::Square,
+                    4 => Wrap::Tight,
+                    5 => Wrap::Through,
+                    _ => Wrap::InFrontOfText,
+                }
+            };
+            float.wrap_text = match self.side {
+                1 => WrapText::Left,
+                2 => WrapText::Right,
+                3 => WrapText::Largest,
+                _ => WrapText::BothSides,
+            };
+            (float.h_align, float.v_align) = (align("posh"), align("posv"));
+            float.h_rel = rel("posrelh", self.rel.0, Anchor::Column);
+            float.v_rel = rel("posrelv", self.rel.1, Anchor::Paragraph);
+            (float.x, float.y) = (x, y);
+            float.dist = self.pt("dxWrapDistLeft", 9.0);
+            float.dist_top = self.pt("dyWrapDistTop", 0.0);
+            float.dist_bottom = self.pt("dyWrapDistBottom", 0.0);
+            float.outside_cell = !self.on("fLayoutInCell", true);
+            float.hidden = self.on("fHidden", false);
+        }
+        if self.group {
+            let (gx, gy) = (self.num("groupLeft").unwrap_or(0.0), self.num("groupTop").unwrap_or(0.0));
+            let (gw, gh) = (self.num("groupRight").unwrap_or(0.0) - gx, self.num("groupBottom").unwrap_or(0.0) - gy);
+            let (sx, sy) = (if gw > 0.0 { w / gw } else { 1.0 }, if gh > 0.0 { h / gh } else { 1.0 });
+            let mut children = self.children;
+            if children.is_empty() {
+                return None;
+            }
+            for (cx, cy, c) in &mut children {
+                (*cx, *cy) = ((*cx - gx) * sx, (*cy - gy) * sy);
+                c.stretch(sx, sy);
+            }
+            return Some((x, y, Drawing { w, h, float, what: Drawn::Group { w, h, children } }));
+        }
+        if let Some(mut img) = self.pict {
+            img.alt = std::mem::take(&mut float.alt.text);
+            return Some((x, y, Drawing { w, h, float, what: Drawn::Picture(img) }));
+        }
+        // shortcut: a shape of a type not named here is a rectangle, one drawn point by point only
+        // its text; both need the preset paths and pVertices.
+        let kind = match self.num("shapeType").unwrap_or(0.0) as u32 {
+            2 | 116 | 176 => ShapeKind::RoundedRectangle,
+            3 | 120 => ShapeKind::Ellipse,
+            4 | 110 => ShapeKind::Diamond,
+            5 => ShapeKind::Triangle,
+            6 => ShapeKind::RightTriangle,
+            12 => ShapeKind::Star,
+            13 => ShapeKind::Arrow,
+            20 => ShapeKind::Line,
+            32 => ShapeKind::StraightConnector,
+            33..=36 => ShapeKind::ElbowConnector,
+            37..=40 => ShapeKind::CurvedConnector,
+            74 => ShapeKind::Heart,
+            124 => ShapeKind::FlowchartOr,
+            202 => ShapeKind::TextBox,
+            0 | 75 if self.text.is_none() => return None,
+            0 | 75 => ShapeKind::TextBox,
+            _ => ShapeKind::Rectangle,
+        };
+        let drawn = !matches!(self.num("shapeType"), None | Some(0.0 | 75.0));
+        // A line of ours rises from its left end; theirs falls.
+        float.flip_v = flip_v != (kind == ShapeKind::Line);
+        let fill = (drawn && !kind.is_open() && self.on("fFilled", true)).then(|| self.color("fillColor").unwrap_or(Rgb(255, 255, 255)));
+        let stroke = (drawn && self.on("fLine", true)).then(|| self.color("lineColor").unwrap_or(Rgb(0, 0, 0)));
+        let adjust = self.num("adjustValue").filter(|_| self.num("shapeType") == Some(2.0));
+        let mut body = TextBody::default();
+        if self.text.is_some() {
+            let inset = |n: &str, d: u32| self.num(n).map_or(d, |v| v.clamp(0.0, wordcraft_doc::MAX_TEXT_BOX_INSET as f32) as u32);
+            let [dl, dt, dr, db] = TEXT_BOX_INSET;
+            let insets = [inset("dxTextLeft", dl), inset("dyTextTop", dt), inset("dxTextRight", dr), inset("dyTextBottom", db)];
+            body.inset = (insets != TEXT_BOX_INSET).then_some(insets);
+            body.anchor = match self.num("anchorText") {
+                Some(1.0 | 4.0) => VAlign::Center,
+                Some(2.0 | 5.0) => VAlign::Bottom,
+                _ => VAlign::Top,
+            };
+            body.vert = match self.num("txflTextFlow") {
+                Some(1.0 | 3.0 | 5.0) => TextVert::Vert,
+                Some(2.0) => TextVert::Vert270,
+                _ => TextVert::Horz,
+            };
+            body.auto_fit = self.on("fFitShapeToText", false);
+        }
+        let shape = Shape {
+            kind,
+            fill,
+            stroke,
+            stroke_width: self.pt("lineWidth", 0.75),
+            corner: adjust.map(|v| (v.clamp(0.0, 10_800.0) * 125.0 / 27.0).round() as u32),
+            arrows: (self.on("lineStartArrowhead", false), self.on("lineEndArrowhead", false)),
+            body,
+            text: self.text,
+        };
+        Some((x, y, Drawing { w, h, float, what: Drawn::Shape(shape) }))
+    }
 }
 
 /// The note or comment being read.
@@ -1760,6 +1964,8 @@ struct Reader {
     /// The current section's headers and footers, in order.
     hf_parts: Vec<(HeaderFooter, Vec<FBlock>)>,
     note: Option<NoteSt>,
+    /// The drawings being read, the innermost last.
+    shapes: Vec<ShapeSt>,
     /// A `\chftn` was read for the note that comes next.
     numbered: bool,
     /// The number of the page field being read is in the text.
@@ -1889,6 +2095,50 @@ impl Reader {
         self.st.page = None;
     }
 
+    fn start_shape(&mut self, group: bool) {
+        self.shapes.push(ShapeSt { depth: self.depth(), group, ..Default::default() });
+        self.st.dest = Dest::Shape;
+    }
+
+    /// `\shptxt`: the drawing's text is read into an output of its own.
+    fn start_shape_text(&mut self) {
+        let out = Box::new(self.swap_output(Output::default()));
+        let depth = self.depth();
+        if let Some(s) = self.shapes.last_mut() {
+            s.held = Some((depth, out));
+        }
+        self.st = St { dest: Dest::Body, uc: self.st.uc, ..Default::default() };
+    }
+
+    fn end_shape_text(&mut self) {
+        let Some((_, out)) = self.shapes.last_mut().and_then(|s| s.held.take()) else { return };
+        if self.para_has || !self.para.inlines.is_empty() {
+            self.end_para(false);
+        }
+        self.close_table();
+        let blocks = self.swap_output(*out).body;
+        if let Some(s) = self.shapes.last_mut() {
+            s.text = Some(blocks);
+        }
+    }
+
+    /// The innermost drawing ends: it goes into the group it is in, or into the paragraph.
+    fn end_shape(&mut self) {
+        self.end_shape_text();
+        let Some(s) = self.shapes.pop() else { return };
+        // A group with no text open is what this one is a member of.
+        let group = self.shapes.last_mut().filter(|p| p.held.is_none());
+        let Some((x, y, d)) = s.finish(group.is_some()) else { return };
+        match group {
+            Some(p) if p.children.len() < wordcraft_doc::para::MAX_GROUP_CHILDREN => p.children.push((x, y, d)),
+            Some(_) => {}
+            None => {
+                self.para.inlines.push(Inline::Drawing(Box::new(d)));
+                self.para_has = true;
+            }
+        }
+    }
+
     fn end_note(&mut self) {
         let Some(n) = self.note.take() else { return };
         if self.para_has || !self.para.inlines.is_empty() {
@@ -1980,7 +2230,7 @@ impl Reader {
     /// [`MAX_SECTIONS`], it only ends the paragraph.
     fn end_section(&mut self) {
         self.end_para_mark();
-        if self.hf.is_some() || self.note.is_some() || self.st.intbl || self.section_parts.len() + 1 >= MAX_SECTIONS {
+        if self.hf.is_some() || self.note.is_some() || !self.shapes.is_empty() || self.st.intbl || self.section_parts.len() + 1 >= MAX_SECTIONS {
             return;
         }
         let props = self.sec.props(&self.page);
@@ -1998,7 +2248,7 @@ impl Reader {
         let pv = p.unwrap_or(0);
         // Inside a header or footer the word is read into a scratch copy and dropped.
         let mut scratch;
-        let sec = if self.hf.is_some() || self.note.is_some() {
+        let sec = if self.hf.is_some() || self.note.is_some() || !self.shapes.is_empty() {
             scratch = self.sec.clone();
             &mut scratch
         } else {
@@ -2093,7 +2343,7 @@ impl Reader {
         }
         if self.pict_depth.is_some_and(|d| self.depth() < d) {
             self.pict_depth = None;
-            self.finish_pict();
+            self.finish_pict(prev.dest == Dest::ShapeValue);
         }
         if let Some((d, _)) = &self.bkmk
             && self.depth() < *d
@@ -2109,7 +2359,21 @@ impl Reader {
             let t = std::mem::take(&mut self.atn_text).trim().to_string();
             self.comment_info(k, t);
         }
+        if closing == Dest::ShapeValue
+            && prev.dest != Dest::ShapeValue
+            && let Some(s) = self.shapes.last_mut()
+            && s.props.len() < MAX_SHAPE_PROPS
+        {
+            s.props.insert(s.name.clone(), std::mem::take(&mut s.value));
+        }
         self.st = prev;
+        let depth = self.depth();
+        if self.shapes.last().and_then(|s| s.held.as_ref()).is_some_and(|(d, _)| depth < *d) {
+            self.end_shape_text();
+        }
+        if self.shapes.last().is_some_and(|s| depth < s.depth) {
+            self.end_shape();
+        }
         if self.note.as_ref().is_some_and(|n| self.depth() < n.depth) {
             self.end_note();
         }
@@ -2386,7 +2650,8 @@ impl Reader {
         Looks(all)
     }
 
-    fn finish_pict(&mut self) {
+    /// The picture read: one of a drawing's properties (`shape`), or one in the text.
+    fn finish_pict(&mut self, shape: bool) {
         if self.pict_half.take().is_some() {
             // Odd hex digit count: drop the dangling nibble.
         }
@@ -2399,6 +2664,12 @@ impl Reader {
         let w = self.pict_w.map(|v| v * sx);
         let h = self.pict_h.map(|v| v * sy);
         if let Some(img) = make_img(data, w, h, "") {
+            if shape {
+                if let Some(s) = self.shapes.last_mut().filter(|s| s.name == "pib") {
+                    s.pict = Some(img);
+                }
+                return;
+            }
             self.para.inlines.push(Inline::Image(img));
             self.para_has = true;
         }
@@ -2515,7 +2786,15 @@ impl Reader {
                     }
                 }
             }
-            Dest::Skip | Dest::ListTable | Dest::ListOverride | Dest::OldProps(_) => {}
+            Dest::ShapeName | Dest::ShapeValue => {
+                if let Some(sh) = self.shapes.last_mut() {
+                    let (to, most) = if self.st.dest == Dest::ShapeName { (&mut sh.name, 64) } else { (&mut sh.value, MAX_SHAPE_VALUE) };
+                    if to.len() + s.len() <= most {
+                        to.push_str(s);
+                    }
+                }
+            }
+            Dest::Skip | Dest::ListTable | Dest::ListOverride | Dest::OldProps(_) | Dest::Shape => {}
         }
     }
 
@@ -2762,7 +3041,26 @@ impl Reader {
             return;
         }
         // Destinations.
+        let in_shape = self.st.dest == Dest::Shape;
         let dest = match w {
+            "shp" | "shpgrp" if (self.st.dest == Dest::Body || in_shape) && self.shapes.len() < MAX_SHAPE_DEPTH => {
+                self.start_shape(w == "shpgrp");
+                return;
+            }
+            "shp" | "shpgrp" => Some(Dest::Skip),
+            "shpinst" | "sp" if in_shape => return,
+            "shptxt" if in_shape && self.shapes.last().is_some_and(|s| !s.group && s.text.is_none()) => {
+                self.start_shape_text();
+                return;
+            }
+            // The same again for older readers.
+            "shprslt" | "shptxt" if in_shape => Some(Dest::Skip),
+            "sn" | "sv" if in_shape => {
+                if let Some(s) = self.shapes.last_mut() {
+                    if w == "sn" { &mut s.name } else { &mut s.value }.clear();
+                }
+                Some(if w == "sn" { Dest::ShapeName } else { Dest::ShapeValue })
+            }
             "fonttbl" => Some(Dest::FontTbl),
             "colortbl" => Some(Dest::ColorTbl),
             "stylesheet" => Some(Dest::StyleSheet),
@@ -2854,6 +3152,14 @@ impl Reader {
             }
         }
         match self.st.dest {
+            Dest::Shape => {
+                if let Some(s) = self.shapes.last_mut() {
+                    s.word(w, pv);
+                }
+                return;
+            }
+            Dest::ShapeName | Dest::ShapeValue if !matches!(w, "u" | "uc") => return,
+            Dest::ShapeName | Dest::ShapeValue => {}
             Dest::Skip => {
                 if self.in_creatim {
                     let v = pv.clamp(0, 9999) as u32;
@@ -3713,7 +4019,10 @@ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
                         r.info_depth = Some(r.depth());
                     }
                     if r.skip_chars > 0
-                        && matches!(r.st.dest, Dest::Body | Dest::Info(_) | Dest::FldInst | Dest::Bookmark | Dest::Atn(_) | Dest::FontTbl)
+                        && matches!(
+                            r.st.dest,
+                            Dest::Body | Dest::Info(_) | Dest::FldInst | Dest::Bookmark | Dest::Atn(_) | Dest::FontTbl | Dest::ShapeValue
+                        )
                         && !matches!(word, "par" | "pard" | "cell" | "row")
                     {
                         r.skip_chars -= 1;
@@ -3793,7 +4102,10 @@ fn parse_full(bytes: &[u8]) -> Result<Parsed, String> {
             }
         }
     }
-    // A note, header or footer left open by a truncated file ends here.
+    // A drawing, note, header or footer left open by a truncated file ends here.
+    while !r.shapes.is_empty() {
+        r.end_shape();
+    }
     r.end_note();
     r.end_header_footer();
     if r.para_has || !r.para.inlines.is_empty() {

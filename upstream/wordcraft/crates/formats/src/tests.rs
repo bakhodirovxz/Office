@@ -968,3 +968,117 @@ fn drawings_are_written_with_their_text() {
     }
     assert!(styles.contains("<draw:marker draw:name=\"Arrow\""));
 }
+
+/// Drawings come back from what the writers made of them, their text included; a text box in a
+/// text box leaves its text in the outer one.
+#[test]
+fn drawings_are_read_back() {
+    use wordcraft_doc::para::{Anchor, Float, GroupChild, InlineObject, ShapeKind, Wrap};
+    use wordcraft_doc::{CharProps, Paragraph, PartKind, Pos};
+    let shape = |kind, rot, flip_h, story| InlineObject::Shape {
+        kind,
+        w: 100.0,
+        h: 20.0,
+        fill: (kind != ShapeKind::ElbowConnector).then_some(wordcraft_doc::Rgb(1, 2, 3)),
+        stroke: Some(wordcraft_doc::Rgb(255, 0, 0)),
+        stroke_width: 1.5,
+        float: Float { wrap: Wrap::Square, h_rel: Anchor::Page, v_rel: Anchor::Paragraph, x: 30.0, y: 50.0, rot, flip_h, ..Default::default() },
+        story,
+        freeform: None,
+        effects: Default::default(),
+        extra: Default::default(),
+    };
+    type Seen = (ShapeKind, [f32; 7], bool, Option<wordcraft_doc::Rgb>, String);
+    fn seen(doc: &Document, obj: &InlineObject, at: (f32, f32), out: &mut Vec<Seen>) {
+        match obj {
+            InlineObject::Shape { kind, w, h, fill, stroke_width, float: f, story, .. } => {
+                let text = story.and_then(|id| doc.parts.get(&id)).map_or(String::new(), |p| {
+                    let paras = p.blocks.iter().filter_map(|b| if let wordcraft_doc::Block::Para(p) = &**b { Some(p.plain_text()) } else { None });
+                    paras.collect::<Vec<_>>().join("|")
+                });
+                let v = [at.0, at.1, f.x, f.y, *w, *h, f.rot].map(|v| (v * 10.0).round() / 10.0);
+                out.push((*kind, [v[0], v[1], v[2], v[3], v[4], v[5], v[6] + stroke_width], f.flip_h, *fill, text));
+            }
+            InlineObject::Group { children, .. } => children.iter().for_each(|c| seen(doc, &c.obj, (c.x, c.y), out)),
+            _ => {}
+        }
+    }
+    let all = |doc: &Document| {
+        let mut out = Vec::new();
+        for b in doc.body.iter() {
+            if let wordcraft_doc::Block::Para(p) = &**b {
+                p.objects.iter().for_each(|o| seen(doc, o, (0.0, 0.0), &mut out));
+            }
+        }
+        out
+    };
+    let mut doc = Document::from_text("body");
+    let mut text = |t: &str| {
+        let p = Paragraph::with_text(t, CharProps::default());
+        doc.add_part(PartKind::TextBox, vec![std::sync::Arc::new(wordcraft_doc::Block::Para(p))])
+    };
+    let (one, two) = (text("Ўзбек"), text("two"));
+    let member = |x, y, obj| {
+        let mut obj: InlineObject = obj;
+        *obj.float_mut().unwrap() = Float { rot: obj.frame().unwrap().2.rot, flip_h: obj.frame().unwrap().2.flip_h, ..Default::default() };
+        GroupChild { x, y, obj }
+    };
+    let children = vec![
+        member(0.0, 0.0, shape(ShapeKind::Rectangle, 0.0, false, None)),
+        member(20.0, 60.0, shape(ShapeKind::RoundedRectangle, 30.0, false, Some(two))),
+        member(90.0, 70.0, shape(ShapeKind::ElbowConnector, 0.0, true, None)),
+    ];
+    let group = InlineObject::Group {
+        w: 200.0,
+        h: 100.0,
+        float: Float { wrap: Wrap::Inline, ..Default::default() },
+        ch_w: 200.0,
+        ch_h: 100.0,
+        children,
+        canvas: None,
+    };
+    for obj in [
+        group,
+        shape(ShapeKind::TextBox, 0.0, false, Some(one)),
+        shape(ShapeKind::Arrow, 270.0, true, None),
+        shape(ShapeKind::Ellipse, 90.0, false, None),
+    ] {
+        doc.insert_object(&Pos::body(0, 0), obj, &CharProps::default()).unwrap();
+    }
+    let want = all(&doc);
+    assert_eq!(want.len(), 6);
+    for ext in ["rtf", "odt"] {
+        let mut d = doc.clone();
+        for round in 1..=2 {
+            d = import(ext, &export(ext, &d).unwrap().unwrap()).unwrap().unwrap();
+            assert_eq!(all(&d), want, "{ext}, round {round}");
+        }
+    }
+    let nested = br"{\rtf1 a{\shp{\*\shpinst\shpright2000\shpbottom900{\sp{\sn shapeType}{\sv 202}}{\shptxt out{\shp{\*\shpinst{\shptxt in\par}}{\shprslt old}}\par}}{\shprslt old}}b\par}";
+    let d = import("rtf", nested).unwrap().unwrap();
+    assert_eq!(all(&d).iter().map(|s| s.4.as_str()).collect::<Vec<_>>(), ["out|in"]);
+}
+
+/// A picture wider than a 6.5" column keeps the size its file gives it.
+#[test]
+fn a_wide_picture_keeps_its_size() {
+    let mut doc = Document::from_text("body");
+    let mut png = Vec::new();
+    image::RgbaImage::new(2, 1).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    doc.media.insert("m.png".into(), std::sync::Arc::new(png));
+    let pic = wordcraft_doc::para::InlineObject::Image {
+        media: "m.png".into(),
+        w: 524.0,
+        h: 288.0,
+        alt: String::new(),
+        float: Default::default(),
+        crop: [0.0; 4],
+        ole: None,
+    };
+    doc.insert_object(&wordcraft_doc::Pos::body(0, 0), pic, &Default::default()).unwrap();
+    for ext in ["rtf", "odt"] {
+        let d = import(ext, &export(ext, &doc).unwrap().unwrap()).unwrap().unwrap();
+        let wordcraft_doc::Block::Para(p) = &*d.body[0] else { panic!("no paragraph") };
+        assert_eq!(p.objects[0].frame().map(|(w, h, _)| (w, h)), Some((524.0, 288.0)), "{ext}");
+    }
+}
