@@ -90,6 +90,12 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         }
     };
     wb.source_dir = path.and_then(crate::io::source_dir);
+    // office overlay (gridcraft/0946): a sheet whose file names no paper prints on the interface's, as Excel prints it on
+    // the printer's own.
+    let paper = s.new_sheet_paper();
+    for sheet in wb.sheets.iter_mut().filter(|sh| sh.print.paper.is_empty()) {
+        std::sync::Arc::make_mut(sheet).print.paper = paper.into();
+    }
     let imported =
         matches!(crate::io::FileKind::from_path(&name), Some(crate::io::FileKind::Ods | crate::io::FileKind::Xlsb | crate::io::FileKind::Xls))
             || matches!(sniffed, gridcraft_xlsx::Format::Ods | gridcraft_xlsx::Format::Xlsb | gridcraft_xlsx::Format::Xls);

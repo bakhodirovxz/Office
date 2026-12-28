@@ -146,6 +146,7 @@ pub fn read_csv(bytes: &[u8], opts: &CsvOptions) -> Result<Workbook, IoError> {
     // A file separated by the locale's decimal cannot hold locale numbers: it is en-US text.
     let loc = if delim == opts.locale.decimal() { NumLocale::EnUs } else { opts.locale };
     let mut sheet = Sheet::new("Sheet1");
+    sheet.print.paper.clear();
     let mut styles = std::mem::take(&mut wb.styles);
     let mut fmt_cache: Vec<(&'static str, StyleId)> = vec![];
     let mut row: u32 = 0;

@@ -324,7 +324,9 @@ impl Import {
                 if name != original {
                     self.report.warn("Some ODS sheet names were shortened or renamed to valid, unique XLSX sheet names.");
                 }
-                self.sheet = Some(SheetDraft { sheet: Sheet::new(name), depth, row: 0 });
+                let mut sheet = Sheet::new(name);
+                sheet.print.paper.clear();
+                self.sheet = Some(SheetDraft { sheet, depth, row: 0 });
             }
             Tag::Row if self.sheet.as_ref().is_some_and(|s| self.stack.get(s.depth + 1..).is_some_and(|p| p.iter().all(|t| *t == Tag::Rows))) => {
                 self.row =

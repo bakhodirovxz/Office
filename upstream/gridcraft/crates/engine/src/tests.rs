@@ -3495,3 +3495,23 @@ fn an_empty_workbook_opens_in_times_new_roman_and_one_with_content_keeps_its_fon
     let (kept, _) = crate::io::open_bytes("full.xlsx", &gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
     assert_eq!(kept.styles.get(gridcraft_model::StyleId::DEFAULT).font.name, "Calibri");
 }
+
+/// office overlay (gridcraft/0946): a file that names no paper opens on the interface's; one that names it keeps it.
+#[test]
+fn files_without_a_paper_open_on_the_interface_paper() {
+    let open = |s: &mut Session, name: &str, bytes: &[u8]| {
+        let base64 = crate::io::base64_encode(bytes);
+        s.execute("file.open", json!({"base64": base64, "name": name})).unwrap();
+        s.doc().unwrap().wb.active().unwrap().print.paper.clone()
+    };
+    let mut wb = gridcraft_model::Workbook::new();
+    let letter = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    std::sync::Arc::make_mut(&mut wb.sheets[0]).print.paper = "Legal".into();
+    let legal = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut s = Session::new();
+    assert_eq!(open(&mut s, "a.csv", b"1,2"), "Letter");
+    s.prefs.num_locale = gridcraft_core::NumLocale::UzLatn;
+    assert_eq!(open(&mut s, "a.csv", b"1,2"), "A4");
+    assert_eq!(open(&mut s, "b.xlsx", &letter), "Letter");
+    assert_eq!(open(&mut s, "c.xlsx", &legal), "Legal");
+}

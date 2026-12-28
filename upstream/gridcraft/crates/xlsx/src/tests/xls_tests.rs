@@ -653,3 +653,227 @@ fn xls_column_width_uses_the_normal_font_digit_width() {
     assert_eq!(px(&[]), Some(63.0));
     assert_eq!(px(&font("Times New Roman", 12)), Some(72.0));
 }
+
+/// XF: font, number format, lock flags, alignment bytes, border and fill bits.
+fn xf(font: u16, ifmt: u16, align: [u8; 3], side: u32, side_color: u32, fill: u16) -> Vec<u8> {
+    cat(&[&u16s(&[font, ifmt, 1]), &align, &[0], &side.to_le_bytes(), &side_color.to_le_bytes(), &fill.to_le_bytes()])
+}
+
+fn frt(id: u16) -> Vec<u8> {
+    cat(&[&id.to_le_bytes(), &[0; 10]])
+}
+
+/// A colour property ([MS-XLS] ExtProp with a FullColorExt).
+fn color_ext(kind: u16, ty: u16, tint: i16, value: [u8; 4]) -> Vec<u8> {
+    cat(&[&u16s(&[kind, 20, ty]), &tint.to_le_bytes(), &value, &[0; 8]])
+}
+
+/// The checksum over the XF records below, as Excel's algorithm gives it.
+const LOOK_CRC: u32 = 0xA1C4_159D;
+
+fn look_book(crc: u32, sheet_records: &[u8]) -> gridcraft_model::Workbook {
+    let font = |size: u16, flags: u16, icv: u16, weight: u16, line: u8, name: &str| {
+        rec(0x0031, &cat(&[&u16s(&[size * 20, flags, icv, weight, 0]), &[line, 0, 0, 0, name.len() as u8, 0], name.as_bytes()]))
+    };
+    let plain = xf(0, 0, [0x20, 0, 0], 0, 0, 0x20C0);
+    // Font number 5 is the fifth record: 4 does not exist. Centred both ways, wrapped, turned
+    // down 45 degrees; thin red left line, double bottom line; solid fill in the changed colour 8.
+    let fancy = xf(5, 2, [0x1A, 135, 0], 1 | 6 << 12 | 10 << 16, 1 << 26, 0x40 << 7 | 8);
+    let xfs = cat(&[&rec(0x00E0, &plain).repeat(16), &rec(0x00E0, &fancy)]);
+    let globals = |pos: u32| {
+        cat(&[
+            &bof(0x0005),
+            &font(11, 0, 0x7FFF, 400, 0, "Calibri").repeat(4),
+            &font(14, 0x0A, 10, 700, 1, "Arial"),
+            &rec(0x0092, &cat(&[&u16s(&[1]), &[1, 2, 3, 0]])),
+            &xfs,
+            &rec(0x087C, &cat(&[&frt(0x087C), &u16s(&[0, 17]), &crc.to_le_bytes()])),
+            &rec(
+                0x087D,
+                &cat(&[&frt(0x087D), &u16s(&[0, 16, 0, 2]), &color_ext(4, 2, 0, [0xD9, 0xD8, 0xD7, 0xFF]), &color_ext(13, 3, -16384, [4, 0, 0, 0])]),
+            ),
+            &rec(0x0896, &cat(&[&frt(0x0896), &124_226u32.to_le_bytes()])),
+            &rec(0x0085, &cat(&[&pos.to_le_bytes(), &[0, 0, 6, 0], b"Sheet1"])),
+            &eof(),
+        ])
+    };
+    let sheet = cat(&[&bof(0x0010), sheet_records, &rec(0x0201, &cell(0, 0, 16)), &eof()]);
+    read_xls(&compound("Workbook", &cat(&[&globals(globals(0).len() as u32), &sheet]))).unwrap().0
+}
+
+#[test]
+fn xls_cell_formats_are_read_with_their_exact_colours() {
+    use gridcraft_model::{BorderStyle, Color, HAlign, PatternType, StyleId, Underline, VAlign};
+    let wb = look_book(LOOK_CRC, &[]);
+    let normal = wb.styles.get(StyleId::DEFAULT);
+    assert_eq!((normal.font.name.as_str(), normal.font.size, normal.align.v), ("Calibri", 11.0, VAlign::Bottom));
+    let s = wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, 0))).clone();
+    assert_eq!((s.font.name.as_str(), s.font.size, s.font.bold, s.font.italic, s.font.strike), ("Arial", 14.0, true, true, true));
+    assert_eq!(s.font.underline, Underline::Single);
+    assert_eq!((s.align.h, s.align.v, s.align.wrap, s.align.rotation), (HAlign::Center, VAlign::Center, true, -45));
+    assert_eq!((s.borders.left.style, s.borders.left.color), (BorderStyle::Thin, Color::Rgb(0xFF0000)));
+    assert_eq!((s.borders.bottom.style, s.borders.bottom.color, s.borders.top.is_none()), (BorderStyle::Double, Color::Auto, true));
+    assert_eq!(s.num_fmt.0.as_ref(), "0.00");
+    // The exact colours come from XFExt; the theme is the Office 2007 one.
+    assert_eq!((s.fill.pattern, s.fill.fg, s.font.color), (PatternType::Solid, Color::Rgb(0xD9D8D7), Color::Theme(4, -500)));
+    assert_eq!(wb.theme.colors[4], 0x4F81BD);
+    // A file changed since by an older program: the palette colours are the true ones.
+    let wb = look_book(LOOK_CRC ^ 1, &[]);
+    let s = wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, 0)));
+    assert_eq!((s.fill.fg, s.font.color), (Color::Rgb(0x010203), Color::Rgb(0xFF0000)));
+}
+
+#[test]
+fn xls_conditional_formats_and_page_setup_are_read() {
+    use gridcraft_model::{CfOperator, CfRule, Color, Orientation};
+    // DXFN: a bold red font (118 bytes), then a solid fill with background colour 13.
+    let mut font = vec![0u8; 118];
+    font[72..74].copy_from_slice(&700u16.to_le_bytes());
+    put32(&mut font, 80, 10);
+    put32(&mut font, 88, 0x82);
+    put32(&mut font, 92, 1);
+    put32(&mut font, 96, 1);
+    let dxf = cat(&[&(0x003F_FFFFu32 & !(1 << 18) | 1 << 26 | 1 << 29).to_le_bytes(), &[0, 0], &font, &(13u32 << 23).to_le_bytes()]);
+    // B2:B9 > A2 (an offset of one column to the left), with the order and colour Excel 2007 adds.
+    let left = cat(&[&[0x4C], &u16s(&[0, 0xC0FF])]);
+    let cf = cat(&[&[1, 5], &u16s(&[left.len() as u16, 0]), &dxf, &left]);
+    let dxf12 = cat(&[&dxf, &[0; 6], &1u16.to_le_bytes(), &color_ext(5, 2, 0, [0xFF, 0xCC, 0xCD, 0xFF])]);
+    let more = cat(&[&frt(0x087B), &[0; 4], &u16s(&[7, 0]), &[5, 0], &u16s(&[3]), &[1, 1], &(dxf12.len() as u32).to_le_bytes(), &dxf12]);
+    let block = cat(&[&u16s(&[1, 7 << 1, 1, 8, 1, 1, 1]), &u16s(&[1, 8, 1, 1])]);
+    let setup = cat(&[&u16s(&[9, 80, 1, 1, 0, 0, 600, 600]), &0.25f64.to_le_bytes(), &0.5f64.to_le_bytes(), &u16s(&[1])]);
+    let sheet = cat(&[
+        &rec(0x0081, &u16s(&[0x0100])),
+        &rec(0x0014, &xlstr("&CTitle")),
+        &rec(0x0026, &1.25f64.to_le_bytes()),
+        &rec(0x00A1, &setup),
+        &rec(0x001B, &u16s(&[1, 5, 0, 255])),
+        &rec(0x023E, &u16s(&[0x000E, 0, 0, 64, 0, 0, 0, 0, 0])),
+        &rec(0x00A0, &u16s(&[3, 4])),
+        &rec(0x0041, &u16s(&[1, 3, 7, 2, 0])),
+        &rec(0x01B0, &block),
+        &rec(0x01B1, &cf),
+        &rec(0x087B, &more),
+    ]);
+    let wb = look_book(LOOK_CRC, &sheet);
+    let sh = &wb.sheets[0];
+    let [cond] = sh.cond_formats.as_slice() else { panic!("{:?}", sh.cond_formats) };
+    assert_eq!((cond.ranges[0].a1(), cond.priority, cond.stop_if_true), ("B2:B9".into(), 3, false));
+    let CfRule::CellIs { op, a, b: None, style } = &cond.rule else { panic!("{:?}", cond.rule) };
+    assert_eq!((*op, a.as_str()), (CfOperator::Greater, "A2"));
+    assert!(style.font.bold && !style.font.italic);
+    assert_eq!((style.font.color, style.fill.fg), (Color::Rgb(0xFF0000), Color::Rgb(0xFFCCCD)));
+    let p = &sh.print;
+    assert_eq!((p.paper.as_str(), p.scale, p.orientation, p.fit_to), ("A4", 80, Orientation::Landscape, Some((1, 0))));
+    assert_eq!((p.margins, p.header.as_str(), p.row_breaks.as_slice()), ([1.25, 0.75, 1.0, 1.0, 0.25, 0.5], "&CTitle", [5].as_slice()));
+    assert_eq!((sh.zoom, sh.freeze, sh.view_top_left), (75, Some((3, 1)), CellRef::new(7, 2)));
+}
+
+/// A drawing record: version and instance, type, body.
+fn art(ver: u16, kind: u16, body: &[u8]) -> Vec<u8> {
+    cat(&[&u16s(&[ver, kind]), &(body.len() as u32).to_le_bytes(), body])
+}
+
+#[test]
+fn xls_charts_and_pictures_are_read() {
+    use gridcraft_model::{ChartKind, Color, LegendPos};
+    // A drawing group whose second picture is a PNG; the first is a metafile.
+    let png = cat(&[&[0; 17], b"PNG bytes"]);
+    let bse = |blip: Vec<u8>| art(0x0062, 0xF007, &cat(&[&[0; 36], &blip]));
+    let store = cat(&[&bse(art(0x3D40, 0xF01A, &[0; 40])), &bse(art(0x6E00, 0xF01E, &png))]);
+    let group = rec(0x00EB, &art(0x000F, 0xF000, &art(0x002F, 0xF001, &store)));
+    // A shape two columns wide and three rows high from the middle of B2; `pib` names a picture.
+    let shape = |pib: u32| {
+        let anchor = art(0, 0xF010, &u16s(&[2, 1, 512, 1, 128, 3, 512, 4, 128]));
+        let options = art(0x0013, 0xF00B, &cat(&[&0x4104u16.to_le_bytes(), &pib.to_le_bytes()]));
+        rec(0x00EC, &art(0x000F, 0xF004, &cat(&[&options, &anchor])))
+    };
+    let obj = |kind: u16| rec(0x005D, &u16s(&[0x15, 0x12, kind, 1, 0, 0, 0, 0, 0, 0, 0]));
+    let (begin, end) = (rec(0x1033, &[]), rec(0x1034, &[]));
+    let area = |r: u16, c: u16, last: u16| cat(&[&[0x3B], &u16s(&[0, r, last, c, c])]);
+    let link = |id: u8, rgce: &[u8]| rec(0x1051, &cat(&[&[id, if rgce.is_empty() { 1 } else { 2 }], &u16s(&[0, 0, rgce.len() as u16]), rgce]));
+    let text = |s: &str| rec(0x100D, &cat(&[&[0, 0, s.len() as u8, 0], s.as_bytes()]));
+    let series = |col: u16, group: u16, look: &[u8]| {
+        cat(&[
+            &rec(0x1003, &u16s(&[3, 1, 5, 5, 1, 0])),
+            &begin,
+            &link(0, &[]),
+            &text("Total"),
+            &link(1, &area(1, col, 5)),
+            &link(2, &area(1, 0, 5)),
+            &rec(0x1006, &u16s(&[0xFFFF, 0, 0, 0])),
+            &begin,
+            look,
+            &end,
+            &rec(0x1045, &u16s(&[group])),
+            &end,
+        ])
+    };
+    let red = rec(0x100A, &cat(&[&[0xC0, 0, 0, 0], &[0; 4], &u16s(&[1, 0, 0, 0])]));
+    let title = |to: u16, s: &str| cat(&[&rec(0x1025, &[0; 32]), &begin, &link(0, &[]), &text(s), &rec(0x1027, &u16s(&[to, 0, 0])), &end]);
+    let format = |kind: Vec<u8>| cat(&[&rec(0x1014, &[0; 20]), &begin, &kind, &end]);
+    let axis = cat(&[&rec(0x101D, &cat(&[&u16s(&[1]), &[0; 16]])), &begin, &rec(0x1021, &u16s(&[1])), &end]);
+    let legend =
+        |x: u32, y: u32| rec(0x1015, &cat(&[&x.to_le_bytes(), &y.to_le_bytes(), &200u32.to_le_bytes(), &200u32.to_le_bytes(), &[7, 1, 0, 0]]));
+    let chart = |series: &[u8]| {
+        cat(&[
+            &bof(0x0020),
+            &rec(0x1002, &[0; 16]),
+            &begin,
+            series,
+            &rec(0x1041, &[0; 18]),
+            &begin,
+            &axis,
+            &format(cat(&[&rec(0x1017, &u16s(&[0, 150, 2])), &legend(1900, 3700)])),
+            &end,
+            &rec(0x1041, &cat(&[&u16s(&[1]), &[0; 16]])),
+            &begin,
+            &format(rec(0x1018, &u16s(&[0]))),
+            &end,
+            &title(1, "Report"),
+            &title(2, "Sum"),
+            &title(3, "Unit"),
+            &end,
+            &eof(),
+        ])
+    };
+    let both = cat(&[&series(1, 0, &red), &series(2, 1, &[])]);
+    let links = cat(&[&rec(0x01AE, &u16s(&[1, 0x0401])), &rec(0x0017, &cat(&[&u16s(&[1]), &u16s(&[0, 0, 0])]))]);
+    let sheet = cat(&[
+        &bof(0x0010),
+        &shape(2),
+        &obj(8),
+        &shape(1),
+        &obj(8),
+        &shape(0),
+        &obj(5),
+        &chart(&both),
+        &shape(0),
+        &obj(5),
+        &chart(&[]),
+        &rec(0x0203, &cat(&[&cell(0, 0, 0), &7.0f64.to_le_bytes()])),
+        &eof(),
+    ]);
+    let globals = |pos: u32| cat(&[&bof(0x0005), &rec(0x0085, &cat(&[&pos.to_le_bytes(), &[0, 0, 6, 0], b"Sheet1"])), &links, &group, &eof()]);
+    let (wb, report) = read_xls(&compound("Workbook", &cat(&[&globals(globals(0).len() as u32), &sheet]))).unwrap();
+    let sh = &wb.sheets[0];
+    assert_eq!(v(&wb, 0, "A1"), Value::Number(7.0), "records after a chart are read");
+    let [image] = sh.images.as_slice() else { panic!("{} pictures", sh.images.len()) };
+    assert_eq!((image.mime.as_str(), image.data.as_slice()), ("image/png", b"PNG bytes".as_slice()));
+    let a = image.anchor;
+    assert_eq!((a.cell.a1(), a.dx, a.dy, a.width, a.height), ("B2".into(), 32.0, 10.0, 128.0, 60.0));
+    let [ch] = sh.charts.as_slice() else { panic!("{} charts", sh.charts.len()) };
+    assert_ne!(ch.id, image.id);
+    assert_eq!((ch.kind, ch.legend, ch.gridlines, ch.anchor.width), (ChartKind::Combo, LegendPos::Bottom, true, 128.0));
+    assert_eq!([&ch.title, &ch.x_title, &ch.y_title].map(|t| t.as_deref()), [Some("Report"), Some("Unit"), Some("Sum")]);
+    let [first, second] = ch.series.as_slice() else { panic!("{:?}", ch.series) };
+    assert_eq!(
+        (first.name.as_deref(), first.values.as_str(), first.categories.as_deref()),
+        (Some("Total"), "Sheet1!$B$2:$B$6", Some("Sheet1!$A$2:$A$6"))
+    );
+    assert_eq!((first.color, first.kind, first.secondary), (Some(Color::Rgb(0xC00000)), None, false));
+    // An automatic line of a file older than Excel 2007 has the palette's colour for its place.
+    assert_eq!((second.color, second.kind, second.secondary), (Some(Color::Rgb(0xFF00FF)), Some(ChartKind::LineMarkers), true));
+    for what in ["metafile", "Some charts"] {
+        assert!(report.warnings.iter().any(|w| w.contains(what)), "{what}: {:?}", report.warnings);
+    }
+}

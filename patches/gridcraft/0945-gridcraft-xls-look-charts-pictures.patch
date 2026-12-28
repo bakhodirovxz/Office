@@ -1,0 +1,1644 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] gridcraft: an .xls opens with its formats, page setup, charts and pictures
+
+The .xls reader kept values and formulas only. It now reads fonts, fills, borders, number formats and their exact colours (XFExt), conditional formats, page setup, freeze and zoom, embedded charts and PNG/JPEG pictures. From the public [MS-XLS] and [MS-ODRAW].
+---
+
+diff --git a/crates/xlsx/src/tests/xls_tests.rs b/crates/xlsx/src/tests/xls_tests.rs
+index d7bf74cc..8e60c6a9 100644
+--- a/crates/xlsx/src/tests/xls_tests.rs
++++ b/crates/xlsx/src/tests/xls_tests.rs
+@@ -653,3 +653,227 @@ fn xls_column_width_uses_the_normal_font_digit_width() {
+     assert_eq!(px(&[]), Some(63.0));
+     assert_eq!(px(&font("Times New Roman", 12)), Some(72.0));
+ }
++
++/// XF: font, number format, lock flags, alignment bytes, border and fill bits.
++fn xf(font: u16, ifmt: u16, align: [u8; 3], side: u32, side_color: u32, fill: u16) -> Vec<u8> {
++    cat(&[&u16s(&[font, ifmt, 1]), &align, &[0], &side.to_le_bytes(), &side_color.to_le_bytes(), &fill.to_le_bytes()])
++}
++
++fn frt(id: u16) -> Vec<u8> {
++    cat(&[&id.to_le_bytes(), &[0; 10]])
++}
++
++/// A colour property ([MS-XLS] ExtProp with a FullColorExt).
++fn color_ext(kind: u16, ty: u16, tint: i16, value: [u8; 4]) -> Vec<u8> {
++    cat(&[&u16s(&[kind, 20, ty]), &tint.to_le_bytes(), &value, &[0; 8]])
++}
++
++/// The checksum over the XF records below, as Excel's algorithm gives it.
++const LOOK_CRC: u32 = 0xA1C4_159D;
++
++fn look_book(crc: u32, sheet_records: &[u8]) -> gridcraft_model::Workbook {
++    let font = |size: u16, flags: u16, icv: u16, weight: u16, line: u8, name: &str| {
++        rec(0x0031, &cat(&[&u16s(&[size * 20, flags, icv, weight, 0]), &[line, 0, 0, 0, name.len() as u8, 0], name.as_bytes()]))
++    };
++    let plain = xf(0, 0, [0x20, 0, 0], 0, 0, 0x20C0);
++    // Font number 5 is the fifth record: 4 does not exist. Centred both ways, wrapped, turned
++    // down 45 degrees; thin red left line, double bottom line; solid fill in the changed colour 8.
++    let fancy = xf(5, 2, [0x1A, 135, 0], 1 | 6 << 12 | 10 << 16, 1 << 26, 0x40 << 7 | 8);
++    let xfs = cat(&[&rec(0x00E0, &plain).repeat(16), &rec(0x00E0, &fancy)]);
++    let globals = |pos: u32| {
++        cat(&[
++            &bof(0x0005),
++            &font(11, 0, 0x7FFF, 400, 0, "Calibri").repeat(4),
++            &font(14, 0x0A, 10, 700, 1, "Arial"),
++            &rec(0x0092, &cat(&[&u16s(&[1]), &[1, 2, 3, 0]])),
++            &xfs,
++            &rec(0x087C, &cat(&[&frt(0x087C), &u16s(&[0, 17]), &crc.to_le_bytes()])),
++            &rec(
++                0x087D,
++                &cat(&[&frt(0x087D), &u16s(&[0, 16, 0, 2]), &color_ext(4, 2, 0, [0xD9, 0xD8, 0xD7, 0xFF]), &color_ext(13, 3, -16384, [4, 0, 0, 0])]),
++            ),
++            &rec(0x0896, &cat(&[&frt(0x0896), &124_226u32.to_le_bytes()])),
++            &rec(0x0085, &cat(&[&pos.to_le_bytes(), &[0, 0, 6, 0], b"Sheet1"])),
++            &eof(),
++        ])
++    };
++    let sheet = cat(&[&bof(0x0010), sheet_records, &rec(0x0201, &cell(0, 0, 16)), &eof()]);
++    read_xls(&compound("Workbook", &cat(&[&globals(globals(0).len() as u32), &sheet]))).unwrap().0
++}
++
++#[test]
++fn xls_cell_formats_are_read_with_their_exact_colours() {
++    use gridcraft_model::{BorderStyle, Color, HAlign, PatternType, StyleId, Underline, VAlign};
++    let wb = look_book(LOOK_CRC, &[]);
++    let normal = wb.styles.get(StyleId::DEFAULT);
++    assert_eq!((normal.font.name.as_str(), normal.font.size, normal.align.v), ("Calibri", 11.0, VAlign::Bottom));
++    let s = wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, 0))).clone();
++    assert_eq!((s.font.name.as_str(), s.font.size, s.font.bold, s.font.italic, s.font.strike), ("Arial", 14.0, true, true, true));
++    assert_eq!(s.font.underline, Underline::Single);
++    assert_eq!((s.align.h, s.align.v, s.align.wrap, s.align.rotation), (HAlign::Center, VAlign::Center, true, -45));
++    assert_eq!((s.borders.left.style, s.borders.left.color), (BorderStyle::Thin, Color::Rgb(0xFF0000)));
++    assert_eq!((s.borders.bottom.style, s.borders.bottom.color, s.borders.top.is_none()), (BorderStyle::Double, Color::Auto, true));
++    assert_eq!(s.num_fmt.0.as_ref(), "0.00");
++    // The exact colours come from XFExt; the theme is the Office 2007 one.
++    assert_eq!((s.fill.pattern, s.fill.fg, s.font.color), (PatternType::Solid, Color::Rgb(0xD9D8D7), Color::Theme(4, -500)));
++    assert_eq!(wb.theme.colors[4], 0x4F81BD);
++    // A file changed since by an older program: the palette colours are the true ones.
++    let wb = look_book(LOOK_CRC ^ 1, &[]);
++    let s = wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, 0)));
++    assert_eq!((s.fill.fg, s.font.color), (Color::Rgb(0x010203), Color::Rgb(0xFF0000)));
++}
++
++#[test]
++fn xls_conditional_formats_and_page_setup_are_read() {
++    use gridcraft_model::{CfOperator, CfRule, Color, Orientation};
++    // DXFN: a bold red font (118 bytes), then a solid fill with background colour 13.
++    let mut font = vec![0u8; 118];
++    font[72..74].copy_from_slice(&700u16.to_le_bytes());
++    put32(&mut font, 80, 10);
++    put32(&mut font, 88, 0x82);
++    put32(&mut font, 92, 1);
++    put32(&mut font, 96, 1);
++    let dxf = cat(&[&(0x003F_FFFFu32 & !(1 << 18) | 1 << 26 | 1 << 29).to_le_bytes(), &[0, 0], &font, &(13u32 << 23).to_le_bytes()]);
++    // B2:B9 > A2 (an offset of one column to the left), with the order and colour Excel 2007 adds.
++    let left = cat(&[&[0x4C], &u16s(&[0, 0xC0FF])]);
++    let cf = cat(&[&[1, 5], &u16s(&[left.len() as u16, 0]), &dxf, &left]);
++    let dxf12 = cat(&[&dxf, &[0; 6], &1u16.to_le_bytes(), &color_ext(5, 2, 0, [0xFF, 0xCC, 0xCD, 0xFF])]);
++    let more = cat(&[&frt(0x087B), &[0; 4], &u16s(&[7, 0]), &[5, 0], &u16s(&[3]), &[1, 1], &(dxf12.len() as u32).to_le_bytes(), &dxf12]);
++    let block = cat(&[&u16s(&[1, 7 << 1, 1, 8, 1, 1, 1]), &u16s(&[1, 8, 1, 1])]);
++    let setup = cat(&[&u16s(&[9, 80, 1, 1, 0, 0, 600, 600]), &0.25f64.to_le_bytes(), &0.5f64.to_le_bytes(), &u16s(&[1])]);
++    let sheet = cat(&[
++        &rec(0x0081, &u16s(&[0x0100])),
++        &rec(0x0014, &xlstr("&CTitle")),
++        &rec(0x0026, &1.25f64.to_le_bytes()),
++        &rec(0x00A1, &setup),
++        &rec(0x001B, &u16s(&[1, 5, 0, 255])),
++        &rec(0x023E, &u16s(&[0x000E, 0, 0, 64, 0, 0, 0, 0, 0])),
++        &rec(0x00A0, &u16s(&[3, 4])),
++        &rec(0x0041, &u16s(&[1, 3, 7, 2, 0])),
++        &rec(0x01B0, &block),
++        &rec(0x01B1, &cf),
++        &rec(0x087B, &more),
++    ]);
++    let wb = look_book(LOOK_CRC, &sheet);
++    let sh = &wb.sheets[0];
++    let [cond] = sh.cond_formats.as_slice() else { panic!("{:?}", sh.cond_formats) };
++    assert_eq!((cond.ranges[0].a1(), cond.priority, cond.stop_if_true), ("B2:B9".into(), 3, false));
++    let CfRule::CellIs { op, a, b: None, style } = &cond.rule else { panic!("{:?}", cond.rule) };
++    assert_eq!((*op, a.as_str()), (CfOperator::Greater, "A2"));
++    assert!(style.font.bold && !style.font.italic);
++    assert_eq!((style.font.color, style.fill.fg), (Color::Rgb(0xFF0000), Color::Rgb(0xFFCCCD)));
++    let p = &sh.print;
++    assert_eq!((p.paper.as_str(), p.scale, p.orientation, p.fit_to), ("A4", 80, Orientation::Landscape, Some((1, 0))));
++    assert_eq!((p.margins, p.header.as_str(), p.row_breaks.as_slice()), ([1.25, 0.75, 1.0, 1.0, 0.25, 0.5], "&CTitle", [5].as_slice()));
++    assert_eq!((sh.zoom, sh.freeze, sh.view_top_left), (75, Some((3, 1)), CellRef::new(7, 2)));
++}
++
++/// A drawing record: version and instance, type, body.
++fn art(ver: u16, kind: u16, body: &[u8]) -> Vec<u8> {
++    cat(&[&u16s(&[ver, kind]), &(body.len() as u32).to_le_bytes(), body])
++}
++
++#[test]
++fn xls_charts_and_pictures_are_read() {
++    use gridcraft_model::{ChartKind, Color, LegendPos};
++    // A drawing group whose second picture is a PNG; the first is a metafile.
++    let png = cat(&[&[0; 17], b"PNG bytes"]);
++    let bse = |blip: Vec<u8>| art(0x0062, 0xF007, &cat(&[&[0; 36], &blip]));
++    let store = cat(&[&bse(art(0x3D40, 0xF01A, &[0; 40])), &bse(art(0x6E00, 0xF01E, &png))]);
++    let group = rec(0x00EB, &art(0x000F, 0xF000, &art(0x002F, 0xF001, &store)));
++    // A shape two columns wide and three rows high from the middle of B2; `pib` names a picture.
++    let shape = |pib: u32| {
++        let anchor = art(0, 0xF010, &u16s(&[2, 1, 512, 1, 128, 3, 512, 4, 128]));
++        let options = art(0x0013, 0xF00B, &cat(&[&0x4104u16.to_le_bytes(), &pib.to_le_bytes()]));
++        rec(0x00EC, &art(0x000F, 0xF004, &cat(&[&options, &anchor])))
++    };
++    let obj = |kind: u16| rec(0x005D, &u16s(&[0x15, 0x12, kind, 1, 0, 0, 0, 0, 0, 0, 0]));
++    let (begin, end) = (rec(0x1033, &[]), rec(0x1034, &[]));
++    let area = |r: u16, c: u16, last: u16| cat(&[&[0x3B], &u16s(&[0, r, last, c, c])]);
++    let link = |id: u8, rgce: &[u8]| rec(0x1051, &cat(&[&[id, if rgce.is_empty() { 1 } else { 2 }], &u16s(&[0, 0, rgce.len() as u16]), rgce]));
++    let text = |s: &str| rec(0x100D, &cat(&[&[0, 0, s.len() as u8, 0], s.as_bytes()]));
++    let series = |col: u16, group: u16, look: &[u8]| {
++        cat(&[
++            &rec(0x1003, &u16s(&[3, 1, 5, 5, 1, 0])),
++            &begin,
++            &link(0, &[]),
++            &text("Total"),
++            &link(1, &area(1, col, 5)),
++            &link(2, &area(1, 0, 5)),
++            &rec(0x1006, &u16s(&[0xFFFF, 0, 0, 0])),
++            &begin,
++            look,
++            &end,
++            &rec(0x1045, &u16s(&[group])),
++            &end,
++        ])
++    };
++    let red = rec(0x100A, &cat(&[&[0xC0, 0, 0, 0], &[0; 4], &u16s(&[1, 0, 0, 0])]));
++    let title = |to: u16, s: &str| cat(&[&rec(0x1025, &[0; 32]), &begin, &link(0, &[]), &text(s), &rec(0x1027, &u16s(&[to, 0, 0])), &end]);
++    let format = |kind: Vec<u8>| cat(&[&rec(0x1014, &[0; 20]), &begin, &kind, &end]);
++    let axis = cat(&[&rec(0x101D, &cat(&[&u16s(&[1]), &[0; 16]])), &begin, &rec(0x1021, &u16s(&[1])), &end]);
++    let legend =
++        |x: u32, y: u32| rec(0x1015, &cat(&[&x.to_le_bytes(), &y.to_le_bytes(), &200u32.to_le_bytes(), &200u32.to_le_bytes(), &[7, 1, 0, 0]]));
++    let chart = |series: &[u8]| {
++        cat(&[
++            &bof(0x0020),
++            &rec(0x1002, &[0; 16]),
++            &begin,
++            series,
++            &rec(0x1041, &[0; 18]),
++            &begin,
++            &axis,
++            &format(cat(&[&rec(0x1017, &u16s(&[0, 150, 2])), &legend(1900, 3700)])),
++            &end,
++            &rec(0x1041, &cat(&[&u16s(&[1]), &[0; 16]])),
++            &begin,
++            &format(rec(0x1018, &u16s(&[0]))),
++            &end,
++            &title(1, "Report"),
++            &title(2, "Sum"),
++            &title(3, "Unit"),
++            &end,
++            &eof(),
++        ])
++    };
++    let both = cat(&[&series(1, 0, &red), &series(2, 1, &[])]);
++    let links = cat(&[&rec(0x01AE, &u16s(&[1, 0x0401])), &rec(0x0017, &cat(&[&u16s(&[1]), &u16s(&[0, 0, 0])]))]);
++    let sheet = cat(&[
++        &bof(0x0010),
++        &shape(2),
++        &obj(8),
++        &shape(1),
++        &obj(8),
++        &shape(0),
++        &obj(5),
++        &chart(&both),
++        &shape(0),
++        &obj(5),
++        &chart(&[]),
++        &rec(0x0203, &cat(&[&cell(0, 0, 0), &7.0f64.to_le_bytes()])),
++        &eof(),
++    ]);
++    let globals = |pos: u32| cat(&[&bof(0x0005), &rec(0x0085, &cat(&[&pos.to_le_bytes(), &[0, 0, 6, 0], b"Sheet1"])), &links, &group, &eof()]);
++    let (wb, report) = read_xls(&compound("Workbook", &cat(&[&globals(globals(0).len() as u32), &sheet]))).unwrap();
++    let sh = &wb.sheets[0];
++    assert_eq!(v(&wb, 0, "A1"), Value::Number(7.0), "records after a chart are read");
++    let [image] = sh.images.as_slice() else { panic!("{} pictures", sh.images.len()) };
++    assert_eq!((image.mime.as_str(), image.data.as_slice()), ("image/png", b"PNG bytes".as_slice()));
++    let a = image.anchor;
++    assert_eq!((a.cell.a1(), a.dx, a.dy, a.width, a.height), ("B2".into(), 32.0, 10.0, 128.0, 60.0));
++    let [ch] = sh.charts.as_slice() else { panic!("{} charts", sh.charts.len()) };
++    assert_ne!(ch.id, image.id);
++    assert_eq!((ch.kind, ch.legend, ch.gridlines, ch.anchor.width), (ChartKind::Combo, LegendPos::Bottom, true, 128.0));
++    assert_eq!([&ch.title, &ch.x_title, &ch.y_title].map(|t| t.as_deref()), [Some("Report"), Some("Unit"), Some("Sum")]);
++    let [first, second] = ch.series.as_slice() else { panic!("{:?}", ch.series) };
++    assert_eq!(
++        (first.name.as_deref(), first.values.as_str(), first.categories.as_deref()),
++        (Some("Total"), "Sheet1!$B$2:$B$6", Some("Sheet1!$A$2:$A$6"))
++    );
++    assert_eq!((first.color, first.kind, first.secondary), (Some(Color::Rgb(0xC00000)), None, false));
++    // An automatic line of a file older than Excel 2007 has the palette's colour for its place.
++    assert_eq!((second.color, second.kind, second.secondary), (Some(Color::Rgb(0xFF00FF)), Some(ChartKind::LineMarkers), true));
++    for what in ["metafile", "Some charts"] {
++        assert!(report.warnings.iter().any(|w| w.contains(what)), "{what}: {:?}", report.warnings);
++    }
++}
+diff --git a/crates/xlsx/src/xls/draw.rs b/crates/xlsx/src/xls/draw.rs
+new file mode 100644
+index 00000000..6a33f779
+--- /dev/null
++++ b/crates/xlsx/src/xls/draw.rs
+@@ -0,0 +1,440 @@
++//! Charts and pictures of an `.xls` sheet: the drawing container ([MS-ODRAW] 2.2, only the
++//! anchor, the picture number and the stored PNG/JPEG pictures are read) and the chart substream
++//! ([MS-XLS] 2.1.7.20.1).
++
++use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
++use gridcraft_model::{Anchor, AnchorMode, Chart, ChartKind, Color, LegendPos, Series, Sheet};
++
++use super::formula::{Links, Mode, decode};
++use super::records::{Cursor, Record, Records};
++use super::{BOF, Budget, EOF, look::Look};
++use crate::IoError;
++
++const MAX_SERIES: usize = 4096;
++/// Chart distances are in 1/4000 of the chart.
++const CHART_UNITS: u32 = 4000;
++
++/// Calls `f` with the type, instance and body of every drawing record that holds data. A
++/// container's length is not used: Excel splits a drawing over many BIFF records.
++fn each<'a>(data: &'a [u8], f: &mut dyn FnMut(u16, u16, &'a [u8])) {
++    let mut rest = data;
++    while let Some((&[v0, v1, t0, t1, l0, l1, l2, l3], body)) = rest.split_first_chunk::<8>() {
++        let ver = u16::from_le_bytes([v0, v1]);
++        if ver & 0xF == 0xF {
++            rest = body;
++            continue;
++        }
++        let len = u32::from_le_bytes([l0, l1, l2, l3]) as usize;
++        let (body, after) = body.split_at(len.min(body.len()));
++        f(u16::from_le_bytes([t0, t1]), ver >> 4, body);
++        rest = after;
++    }
++}
++
++/// A picture stored in the workbook: its MIME type and bytes. `None` for a format not read here.
++pub(super) type Blip = Option<(&'static str, Vec<u8>)>;
++
++/// The workbook's picture store (the MsoDrawingGroup records), in the order shapes number it.
++pub(super) fn blips(data: &[u8]) -> Vec<Blip> {
++    let mut out = vec![];
++    each(data, &mut |kind, _, body| {
++        // OfficeArtFBSE: 36 bytes, the name, then the picture.
++        if kind != 0xF007 {
++            return;
++        }
++        let name = body.get(33).map_or(0, |n| usize::from(*n));
++        let mut blip = None;
++        each(body.get(36 + name..).unwrap_or(&[]), &mut |kind, instance, body| {
++            let mime = match kind {
++                0xF01D | 0xF02A => "image/jpeg",
++                0xF01E => "image/png",
++                _ => return,
++            };
++            // One or two 16-byte checksums and a tag byte.
++            let head = if instance & 1 != 0 { 33 } else { 17 };
++            blip = body.get(head..).map(|b| (mime, b.to_vec()));
++        });
++        out.push(blip);
++    });
++    out
++}
++
++/// Where the shape of one MsoDrawing record is, and the number (from 1) of the picture it shows.
++pub(super) fn shape(data: &[u8], sheet: &Sheet) -> (Option<Anchor>, Option<usize>) {
++    let (mut anchor, mut picture) = (None, None);
++    each(data, &mut |kind, instance, body| match kind {
++        0xF010 => anchor = client_anchor(body, sheet),
++        0xF00B => {
++            picture = body
++                .as_chunks::<6>()
++                .0
++                .iter()
++                .take(usize::from(instance))
++                .find(|[a, b, ..]| u16::from_le_bytes([*a, *b]) & 0x3FFF == 0x0104)
++                .and_then(|[_, _, v @ ..]| usize::try_from(u32::from_le_bytes(*v)).ok());
++        }
++        _ => {}
++    });
++    (anchor, picture)
++}
++
++fn client_anchor(body: &[u8], sheet: &Sheet) -> Option<Anchor> {
++    let parts = [body];
++    let mut c = Cursor::new(&parts);
++    let mut next = || c.u16().ok().map(u32::from);
++    let flags = next()?;
++    let (c1, x1, r1, y1) = (next()?, next()?, next()?, next()?);
++    let (c2, x2, r2, y2) = (next()?, next()?, next()?, next()?);
++    if c1.max(c2) >= MAX_COLS || r1.max(r2) >= MAX_ROWS {
++        return None;
++    }
++    // Offsets are in 1/1024 of the column's width and 1/256 of the row's height.
++    let dx = |col: u32, x: u32| f64::from(sheet.col_width(col)) * f64::from(x.min(1024)) / 1024.0;
++    let dy = |row: u32, y: u32| f64::from(sheet.row_height(row)) * f64::from(y.min(256)) / 256.0;
++    let (left, top) = (dx(c1, x1), dy(r1, y1));
++    Some(Anchor {
++        cell: CellRef::new(r1, c1),
++        dx: left as f32,
++        dy: top as f32,
++        width: (sheet.col_left(c2) + dx(c2, x2) - sheet.col_left(c1) - left).max(0.0) as f32,
++        height: (sheet.row_top(r2) + dy(r2, y2) - sheet.row_top(r1) - top).max(0.0) as f32,
++        mode: match flags & 3 {
++            0 => AnchorMode::MoveAndSize,
++            3 => AnchorMode::Absolute,
++            _ => AnchorMode::MoveOnly,
++        },
++    })
++}
++
++/// Records that hold others between Begin and End.
++const SERIES: u16 = 0x1003;
++const DATA_FORMAT: u16 = 0x1006;
++const CHART_FORMAT: u16 = 0x1014;
++const AXIS: u16 = 0x101D;
++const TEXT: u16 = 0x1025;
++
++#[derive(Default)]
++struct SeriesIn {
++    series: Series,
++    /// Its chart group.
++    group: usize,
++    /// A trendline or error bars, stored as a series of its own.
++    child: bool,
++    /// A colour kept by Excel 2007 and later; `Some(None)` is "automatic".
++    exact: Option<Option<Color>>,
++    fill: Option<Color>,
++    line: Option<Color>,
++}
++
++struct Group {
++    kind: Option<ChartKind>,
++    secondary: bool,
++}
++
++/// Reads the chart substream whose BOF was just read, up to and with its EOF. `None` when it
++/// shows no series from cells in a chart type the model has.
++pub(super) fn chart(recs: &mut Records<'_>, budget: &mut Budget, links: &Links, look: &Look) -> Result<Option<Chart>, IoError> {
++    let mut r = Reader::new(links, look);
++    let mut depth = 1usize;
++    while let Some(rec) = recs.next_record()? {
++        budget.record()?;
++        match rec.id {
++            BOF => depth += 1,
++            EOF => {
++                depth -= 1;
++                if depth == 0 {
++                    break;
++                }
++            }
++            // A damaged record costs its own detail, not the chart.
++            _ if depth == 1 => drop(r.record(&rec)),
++            _ => {}
++        }
++    }
++    Ok(r.finish())
++}
++
++struct Reader<'a> {
++    links: &'a Links,
++    look: &'a Look,
++    /// The records whose Begin is open, and the record before this one.
++    open: Vec<u16>,
++    last: u16,
++    series: Vec<SeriesIn>,
++    groups: Vec<Group>,
++    /// What the link of the last BRAI record is for: a series name follows as text.
++    link: u8,
++    secondary: bool,
++    axis: u16,
++    /// DataFormat.xi: 0xFFFF for the whole series.
++    point: u16,
++    text: Option<String>,
++    text_for: u16,
++    titles: [Option<String>; 3],
++    legend: LegendPos,
++    gridlines: bool,
++    labels: bool,
++    no_marker: bool,
++    no_line: bool,
++}
++
++impl<'a> Reader<'a> {
++    fn new(links: &'a Links, look: &'a Look) -> Self {
++        Reader {
++            links,
++            look,
++            open: vec![],
++            last: 0,
++            series: vec![],
++            groups: vec![],
++            link: 0,
++            secondary: false,
++            axis: 0,
++            point: 0,
++            text: None,
++            text_for: 0,
++            titles: [None, None, None],
++            legend: LegendPos::None,
++            gridlines: false,
++            labels: false,
++            no_marker: false,
++            no_line: false,
++        }
++    }
++
++    fn within(&self, id: u16) -> bool {
++        self.open.contains(&id)
++    }
++
++    fn record(&mut self, rec: &Record<'_>) -> Result<(), IoError> {
++        let before = std::mem::replace(&mut self.last, rec.id);
++        let mut c = Cursor::new(&rec.parts);
++        match rec.id {
++            0x1033 => self.open.push(before),
++            0x1034 => {
++                if self.open.pop() == Some(TEXT)
++                    && let Some(text) = self.text.take()
++                    && let Some(slot) = usize::from(self.text_for).checked_sub(1).and_then(|i| self.titles.get_mut(i))
++                {
++                    *slot = Some(text);
++                }
++            }
++            SERIES if self.series.len() < MAX_SERIES => self.series.push(SeriesIn::default()),
++            TEXT => (self.text, self.text_for) = (None, 0),
++            // ObjectLink: 1 the chart's title, 2 the value axis, 3 the category axis.
++            0x1027 => self.text_for = c.u16()?,
++            0x100D => {
++                c.skip(2)?;
++                let text = c.short_string()?;
++                if self.within(TEXT) {
++                    self.text = Some(text);
++                } else if self.within(SERIES)
++                    && self.link == 0
++                    && let Some(s) = self.series.last_mut()
++                {
++                    // The cached text of a name taken from a cell comes after its link.
++                    s.series.name.get_or_insert(text);
++                }
++            }
++            0x1051 if self.within(SERIES) => {
++                self.link = c.u8()?;
++                let from_cells = c.u8()? == 2;
++                c.skip(4)?;
++                let len = usize::from(c.u16()?);
++                let rgce = c.take(len)?;
++                let text = if from_cells { decode(&rgce, &[], CellRef::new(0, 0), Mode::Cell, self.links).ok() } else { None };
++                let text = text.map(|e| gridcraft_formula::print(&e));
++                let Some(s) = self.series.last_mut().map(|s| &mut s.series) else { return Ok(()) };
++                match self.link {
++                    0 => s.name = text,
++                    1 => s.values = text.unwrap_or_default(),
++                    2 => s.categories = text,
++                    3 => s.bubble_sizes = text,
++                    _ => {}
++                }
++            }
++            0x1045 => {
++                let group = usize::from(c.u16()?);
++                if let Some(s) = self.series.last_mut() {
++                    s.group = group;
++                }
++            }
++            0x104A => {
++                if let Some(s) = self.series.last_mut() {
++                    s.child = true;
++                }
++            }
++            // The look of the whole series; the points' own looks (xi below 0xFFFF) are not kept.
++            DATA_FORMAT => self.point = c.u16()?,
++            0x1007 | 0x100A if self.within(DATA_FORMAT) => {
++                let (red, green, blue) = (c.u8()?, c.u8()?, c.u8()?);
++                c.skip(1)?;
++                let color = Color::rgb(red, green, blue);
++                let auto = if rec.id == 0x1007 {
++                    self.no_line |= c.u16()? == 5;
++                    c.skip(2)?;
++                    c.u16()? & 1 != 0
++                } else {
++                    c.skip(6)?;
++                    c.u16()? & 1 != 0
++                };
++                if self.point == u16::MAX
++                    && self.within(SERIES)
++                    && !auto
++                    && let Some(s) = self.series.last_mut()
++                {
++                    *(if rec.id == 0x1007 { &mut s.line } else { &mut s.fill }) = Some(color);
++                }
++            }
++            // ShapePropsStream: the same look as DrawingML; empty when it is automatic.
++            0x08A4 if self.point == u16::MAX && self.within(SERIES) && self.within(DATA_FORMAT) => {
++                c.skip(20)?;
++                let len = c.u32()? as usize;
++                let xml = c.take(len.min(c.remaining()))?;
++                let sp = if xml.is_empty() { None } else { crate::xml::parse(&xml).ok() };
++                let color = sp.and_then(|sp| {
++                    let own = sp.child("solidFill").and_then(crate::drawing::dml_color);
++                    own.or_else(|| sp.path(&["ln", "solidFill"]).and_then(crate::drawing::dml_color))
++                });
++                if let Some(s) = self.series.last_mut() {
++                    s.exact = Some(color);
++                }
++            }
++            0x1009 if self.within(DATA_FORMAT) => {
++                c.skip(8)?;
++                self.no_marker |= c.u16()? == 0;
++            }
++            0x100C if self.within(DATA_FORMAT) => self.labels |= c.u16()? & 1 != 0,
++            0x105D if self.within(SERIES) => {
++                let smooth = c.u16()? & 1 != 0;
++                if let Some(s) = self.series.last_mut() {
++                    s.series.smooth |= smooth;
++                }
++            }
++            0x1041 => self.secondary = c.u16()? == 1,
++            CHART_FORMAT => self.groups.push(Group { kind: None, secondary: self.secondary }),
++            AXIS => self.axis = c.u16()?,
++            // The value axis (1) and its major gridlines (1).
++            0x1021 if self.within(AXIS) && self.axis == 1 => self.gridlines |= c.u16()? == 1,
++            0x1015 => {
++                let (x, y, dx, dy) = (c.u32()?, c.u32()?, c.u32()?, c.u32()?);
++                let mid = |at: u32, size: u32| at.saturating_add(size / 2);
++                self.legend = match c.u8()? {
++                    0 => LegendPos::Bottom,
++                    2 => LegendPos::Top,
++                    4 => LegendPos::Left,
++                    // Placed by its coordinates.
++                    7 if mid(x, dx) < CHART_UNITS / 4 => LegendPos::Left,
++                    7 if mid(x, dx) <= CHART_UNITS / 4 * 3 && mid(y, dy) < CHART_UNITS / 2 => LegendPos::Top,
++                    7 if mid(x, dx) <= CHART_UNITS / 4 * 3 => LegendPos::Bottom,
++                    _ => LegendPos::Right,
++                };
++            }
++            0x1017..=0x101B | 0x103E | 0x1040 if self.within(CHART_FORMAT) => {
++                let kind = group_kind(rec.id, &mut c)?;
++                if let Some(g) = self.groups.last_mut() {
++                    g.kind = Some(kind);
++                }
++            }
++            _ => {}
++        }
++        Ok(())
++    }
++
++    fn finish(self) -> Option<Chart> {
++        let combo = self.groups.len() > 1;
++        let refine = |kind: ChartKind| match kind {
++            ChartKind::LineMarkers if self.no_marker => ChartKind::Line,
++            ChartKind::ScatterLines if self.no_line => ChartKind::Scatter,
++            k => k,
++        };
++        // Excel 2007 and later write the exact look of every series; in an older chart an
++        // automatic series takes its colour from the palette by its place.
++        let exact = self.series.iter().any(|s| s.exact.is_some());
++        let mut series = vec![];
++        for (i, s) in self.series.into_iter().filter(|s| !s.child).enumerate() {
++            let Some(group) = self.groups.get(s.group) else { continue };
++            let Some(kind) = group.kind.filter(|_| !s.series.values.is_empty()) else { continue };
++            let lines = matches!(kind, ChartKind::LineMarkers | ChartKind::LineStacked | ChartKind::ScatterLines | ChartKind::Radar);
++            let place = (i % 8) as u32;
++            let classic = || match (lines, s.line, s.fill) {
++                (true, line, _) => line.unwrap_or_else(|| self.look.color(32 + place)),
++                (false, _, fill) => fill.unwrap_or_else(|| self.look.color(24 + place)),
++            };
++            let pie = matches!(kind, ChartKind::Pie | ChartKind::Doughnut);
++            series.push(Series {
++                color: if exact {
++                    s.exact.flatten()
++                } else if pie {
++                    None
++                } else {
++                    Some(classic())
++                },
++                kind: (combo && s.group > 0).then(|| refine(kind)),
++                secondary: s.group > 0 && group.secondary,
++                ..s.series
++            });
++        }
++        let first = self.groups.first()?.kind?;
++        if series.is_empty() {
++            return None;
++        }
++        let [title, y_title, x_title] = self.titles;
++        Some(Chart {
++            id: 0,
++            kind: if combo { ChartKind::Combo } else { refine(first) },
++            anchor: Anchor::default(),
++            title,
++            series,
++            legend: self.legend,
++            data_labels: self.labels,
++            gridlines: self.gridlines,
++            style: 2,
++            x_title,
++            y_title,
++            source: None,
++            by_rows: false,
++            pivot: None,
++        })
++    }
++}
++
++fn group_kind(id: u16, c: &mut Cursor<'_, '_>) -> Result<ChartKind, IoError> {
++    Ok(match id {
++        0x1017 => {
++            c.skip(4)?;
++            let flags = c.u16()?;
++            match (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0) {
++                (false, false, _) => ChartKind::ColumnClustered,
++                (false, true, false) => ChartKind::ColumnStacked,
++                (false, true, true) => ChartKind::ColumnStacked100,
++                (true, false, _) => ChartKind::BarClustered,
++                (true, true, false) => ChartKind::BarStacked,
++                (true, true, true) => ChartKind::BarStacked100,
++            }
++        }
++        0x1018 => {
++            if c.u16()? & 1 != 0 {
++                ChartKind::LineStacked
++            } else {
++                ChartKind::LineMarkers
++            }
++        }
++        0x1019 => {
++            c.skip(2)?;
++            if c.u16()? > 0 { ChartKind::Doughnut } else { ChartKind::Pie }
++        }
++        0x101A => {
++            if c.u16()? & 1 != 0 {
++                ChartKind::AreaStacked
++            } else {
++                ChartKind::Area
++            }
++        }
++        0x101B => {
++            c.skip(4)?;
++            if c.u16()? & 1 != 0 { ChartKind::Bubble } else { ChartKind::ScatterLines }
++        }
++        _ => ChartKind::Radar,
++    })
++}
+diff --git a/crates/xlsx/src/xls/look.rs b/crates/xlsx/src/xls/look.rs
+new file mode 100644
+index 00000000..cf7b5141
+--- /dev/null
++++ b/crates/xlsx/src/xls/look.rs
+@@ -0,0 +1,588 @@
++//! How an `.xls` workbook looks: fonts, colours, cell formats and conditional formats
++//! ([MS-XLS] 2.4.122 Font, 2.4.353 XF, 2.4.355 XFExt, 2.4.42 CF, 2.5.92 DXFN).
++//!
++//! The classic records only know the 56 palette colours. Excel 2007 and later write the exact
++//! colour beside them (XFExt, CFEx), which is used when the file still matches its checksum.
++
++use std::sync::Arc;
++
++use gridcraft_core::{CellRef, RangeRef};
++use gridcraft_model::{
++    Alignment, BorderLine, BorderStyle, Borders, CfOperator, CfRule, Color, CondFormat, Fill, Font, HAlign, NumFmt, PatternType, Style, Theme,
++    Underline, VAlign, VertAlign, style::Protection,
++};
++
++use super::formula::{Links, Mode, decode};
++use super::records::Cursor;
++use crate::IoError;
++use crate::tables::INDEXED;
++
++const MAX_FONTS: usize = 65_536;
++const MAX_CF_RANGES: usize = 8192;
++/// The default cell format's place in the XF table.
++const DEFAULT_CELL_XF: usize = 15;
++/// Bytes of an XF record, and of the DXFN font and border blocks.
++const XF_LEN: usize = 20;
++const DXF_FONT_LEN: usize = 118;
++/// FrtHeader: the start of every "future" record.
++const FRT_HEADER: usize = 12;
++
++/// The Office theme of Excel 2007 and 2010, which a workbook names by version only.
++const THEME_2007: [u32; 12] =
++    [0xFFFFFF, 0x000000, 0xEEECE1, 0x1F497D, 0x4F81BD, 0xC0504D, 0x9BBB59, 0x8064A2, 0x4BACC6, 0xF79646, 0x0000FF, 0x800080];
++/// The Office theme of Excel 2013 to 2021.
++const THEME_2013: [u32; 12] =
++    [0xFFFFFF, 0x000000, 0xE7E6E6, 0x44546A, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72];
++const LAST_2007_THEME: u32 = 124_226;
++
++pub(super) struct Xf {
++    pub ifmt: u16,
++    font: usize,
++    style: Style,
++}
++
++pub(super) struct Look {
++    pub fonts: Vec<Font>,
++    /// Their colours: the palette follows the fonts.
++    font_colors: Vec<u16>,
++    pub xfs: Vec<Xf>,
++    palette: [u32; 64],
++    /// The bytes of the XF records so far, checksummed by XFCRC.
++    crc: u32,
++    /// The XFExt records belong to these XFs.
++    exts: bool,
++    theme_version: Option<u32>,
++    theme_package: Vec<u8>,
++}
++
++impl Default for Look {
++    fn default() -> Self {
++        Look { fonts: vec![], font_colors: vec![], xfs: vec![], palette: INDEXED, crc: 0, exts: false, theme_version: None, theme_package: vec![] }
++    }
++}
++
++/// A colour given by an extension property ([MS-XLS] 2.5.107, ExtProp).
++struct Ext {
++    kind: u16,
++    color: Color,
++}
++
++impl Look {
++    pub fn color(&self, icv: u32) -> Color {
++        usize::try_from(icv).ok().and_then(|i| self.palette.get(i)).map_or(Color::Auto, |&c| Color::Rgb(c))
++    }
++
++    /// Palette: the 56 changeable colours, from index 8.
++    pub fn palette(&mut self, c: &mut Cursor<'_, '_>) -> Result<(), IoError> {
++        let n = usize::from(c.u16()?);
++        for slot in self.palette.iter_mut().skip(8).take(n) {
++            let (r, g, b) = (c.u8()?, c.u8()?, c.u8()?);
++            c.skip(1)?;
++            *slot = u32::from_be_bytes([0, r, g, b]);
++        }
++        Ok(())
++    }
++
++    pub fn font(&mut self, c: &mut Cursor<'_, '_>) -> Result<(), IoError> {
++        if self.fonts.len() >= MAX_FONTS {
++            return Ok(());
++        }
++        let size = f32::from(c.u16()?) / 20.0;
++        let flags = c.u16()?;
++        let icv = c.u16()?;
++        let weight = c.u16()?;
++        let vert = script(c.u16()?);
++        let underline = underline(c.u8()?);
++        c.skip(3)?;
++        let name = c.short_string()?;
++        self.font_colors.push(icv);
++        self.fonts.push(Font {
++            name,
++            size,
++            bold: weight >= 600,
++            italic: flags & 0x02 != 0,
++            strike: flags & 0x08 != 0,
++            underline,
++            color: Color::Auto,
++            vert,
++        });
++        Ok(())
++    }
++
++    pub fn xf(&mut self, c: &mut Cursor<'_, '_>) -> Result<(), IoError> {
++        let mut raw = c.rest();
++        if raw.len() < XF_LEN {
++            // Kept for its place in the table.
++            raw.resize(XF_LEN, 0);
++        }
++        self.crc = checksum(self.crc, &raw);
++        let parts = [raw.as_slice()];
++        let mut c = Cursor::new(&parts);
++        // Font 4 does not exist: the number after 3 is 5.
++        let font = usize::from(c.u16()?);
++        let ifmt = c.u16()?;
++        let flags = c.u16()?;
++        let (align, rotation, indent, _used) = (c.u8()?, c.u8()?, c.u8()?, c.u8()?);
++        let (side, side_color, fill_color) = (c.u32()?, c.u32()?, u32::from(c.u16()?));
++        let line = |style: u32, icv: u32| BorderLine { style: border(style & 0xF), color: self.border_color(icv & 0x7F) };
++        let diag = line(side_color >> 21, side_color >> 14);
++        let none = BorderLine::default();
++        let style = Style {
++            align: Alignment {
++                h: halign(align & 7),
++                v: valign((align >> 4) & 7),
++                wrap: align & 0x08 != 0,
++                shrink: indent & 0x10 != 0,
++                indent: indent & 0x0F,
++                rotation: degrees(rotation),
++            },
++            borders: Borders {
++                left: line(side, side >> 16),
++                right: line(side >> 4, side >> 23),
++                top: line(side >> 8, side_color),
++                bottom: line(side >> 12, side_color >> 7),
++                diag_down: if side & 0x4000_0000 != 0 { diag } else { none },
++                diag_up: if side & 0x8000_0000 != 0 { diag } else { none },
++            },
++            fill: match pattern(side_color >> 26) {
++                PatternType::None => Fill::default(),
++                pattern => Fill { pattern, fg: self.color(fill_color & 0x7F), bg: self.color((fill_color >> 7) & 0x7F) },
++            },
++            protection: Protection { locked: flags & 1 != 0, hidden: flags & 2 != 0 },
++            ..Style::default()
++        };
++        self.xfs.push(Xf { ifmt, font: if font > 4 { font - 1 } else { font }, style });
++        Ok(())
++    }
++
++    /// A line without a colour of its own is automatic.
++    fn border_color(&self, icv: u32) -> Color {
++        if icv == 0 { Color::Auto } else { self.color(icv) }
++    }
++
++    /// XFCRC: the XFExt records are only true while the XFs are the ones they were written for.
++    pub fn xf_crc(&mut self, c: &mut Cursor<'_, '_>) -> Result<(), IoError> {
++        c.skip(FRT_HEADER + 2)?;
++        self.exts = usize::from(c.u16()?) == self.xfs.len() && c.u32()? == self.crc;
++        Ok(())
++    }
++
++    pub fn xf_ext(&mut self, c: &mut Cursor<'_, '_>) -> Result<(), IoError> {
++        if !self.exts {
++            return Ok(());
++        }
++        c.skip(FRT_HEADER + 2)?;
++        let i = usize::from(c.u16()?);
++        c.skip(2)?;
++        let exts = ext_props(c)?;
++        let Some(xf) = self.xfs.get_mut(i) else { return Ok(()) };
++        apply_exts(&mut xf.style, &exts);
++        Ok(())
++    }
++
++    pub fn theme(&mut self, c: &mut Cursor<'_, '_>) -> Result<(), IoError> {
++        c.skip(FRT_HEADER)?;
++        self.theme_version = Some(c.u32()?);
++        self.theme_package = c.rest();
++        Ok(())
++    }
++
++    /// ContinueFrt12 after the Theme record.
++    pub fn theme_more(&mut self, c: &mut Cursor<'_, '_>) -> Result<(), IoError> {
++        if self.theme_version.is_some() {
++            c.skip(FRT_HEADER)?;
++            self.theme_package.extend_from_slice(&c.rest());
++        }
++        Ok(())
++    }
++
++    /// The workbook's theme; `None` for files older than themes.
++    pub fn read_theme(&self) -> Option<Theme> {
++        let version = self.theme_version?;
++        if version == 0 {
++            let root = crate::package::Package::open(&self.theme_package).ok()?.read_xml("theme/theme/theme1.xml").ok()??;
++            return Some(crate::theme::read_theme(&root));
++        }
++        let colors = if version <= LAST_2007_THEME { THEME_2007 } else { THEME_2013 };
++        Some(Theme { name: "Office".into(), colors, ..Theme::default() })
++    }
++
++    /// One model style per XF, and the default cell format among them.
++    pub fn styles(&self, num_fmt: impl Fn(u16) -> NumFmt) -> (Vec<Style>, Option<Style>) {
++        let styles: Vec<Style> = self
++            .xfs
++            .iter()
++            .map(|xf| {
++                let mut s = Style { num_fmt: num_fmt(xf.ifmt), ..xf.style.clone() };
++                let exact = s.font.color;
++                if let (Some(f), Some(icv)) = (self.fonts.get(xf.font), self.font_colors.get(xf.font)) {
++                    s.font = f.clone();
++                    s.font.color = match exact {
++                        Color::Auto => self.color(u32::from(*icv)),
++                        // Text 1 is what "automatic" means in practice, as when an .xlsx is read.
++                        Color::Theme(1, 0) => Color::Auto,
++                        c => c,
++                    };
++                }
++                s
++            })
++            .collect();
++        let default = styles.get(DEFAULT_CELL_XF).cloned();
++        (styles, default)
++    }
++
++    /// A differential format ([MS-XLS] 2.5.92): only what it sets is taken.
++    fn dxf(&self, c: &mut Cursor<'_, '_>, num_fmt: impl Fn(u16) -> NumFmt) -> Result<Style, IoError> {
++        let unset = c.u32()?;
++        let more = c.u16()?;
++        let has = |bit: u32| unset & (1 << bit) != 0;
++        let set = |bit: u32| !has(bit);
++        let mut s = Style::default();
++        if has(25) {
++            if more & 1 == 0 {
++                c.skip(1)?;
++                let ifmt = u16::from(c.u8()?);
++                if set(19) {
++                    s.num_fmt = num_fmt(ifmt);
++                }
++            } else {
++                c.skip(2)?;
++                let code = c.string()?;
++                if set(19) {
++                    s.num_fmt = NumFmt::new(&code);
++                }
++            }
++        }
++        if has(26) {
++            let raw = c.take(DXF_FONT_LEN)?;
++            let parts = [raw.as_slice()];
++            let mut f = Cursor::new(&parts);
++            f.skip(64 + 4)?; // the name, the height
++            let flags = f.u32()?;
++            let (weight, vert, line) = (f.u16()?, f.u16()?, f.u8()?);
++            f.skip(3)?;
++            let icv = f.u32()?;
++            f.skip(4)?;
++            let (flags_unset, vert_unset, line_unset, weight_unset) = (f.u32()?, f.u32()?, f.u32()?, f.u32()?);
++            s.font.italic = flags_unset & 0x02 == 0 && flags & 0x02 != 0;
++            s.font.strike = flags_unset & 0x80 == 0 && flags & 0x80 != 0;
++            s.font.bold = weight_unset == 0 && weight >= 600;
++            if vert_unset == 0 {
++                s.font.vert = script(vert);
++            }
++            if line_unset == 0 {
++                s.font.underline = underline(line);
++            }
++            s.font.color = self.color(icv);
++        }
++        if has(27) {
++            c.skip(8)?;
++        }
++        if has(28) {
++            let (side, side_color) = (c.u32()?, c.u32()?);
++            let line = |bit: u32, style: u32, icv: u32| {
++                if set(bit) { BorderLine { style: border(style & 0xF), color: self.border_color(icv & 0x7F) } } else { BorderLine::default() }
++            };
++            s.borders.left = line(10, side, side >> 16);
++            s.borders.right = line(11, side >> 4, side >> 23);
++            s.borders.top = line(12, side >> 8, side_color);
++            s.borders.bottom = line(13, side >> 12, side_color >> 7);
++        }
++        if has(29) {
++            let v = c.u32()?;
++            let fg = if set(17) { self.color((v >> 16) & 0x7F) } else { Color::Auto };
++            let bg = if set(18) { self.color((v >> 23) & 0x7F) } else { Color::Auto };
++            s.fill = dxf_fill(set(16).then(|| pattern((v >> 10) & 0x3F)), fg, bg);
++        }
++        if has(30) {
++            c.skip(2)?;
++        }
++        Ok(s)
++    }
++}
++
++/// As in an .xlsx, the colour of a solid differential fill is its background colour.
++fn dxf_fill(pattern: Option<PatternType>, fg: Color, bg: Color) -> Fill {
++    match pattern {
++        None | Some(PatternType::Solid) => match if bg != Color::Auto { bg } else { fg } {
++            Color::Auto if pattern.is_none() => Fill::default(),
++            c => Fill::solid(c),
++        },
++        Some(PatternType::None) => Fill::default(),
++        Some(pattern) => Fill { pattern, fg, bg },
++    }
++}
++
++fn apply_exts(s: &mut Style, exts: &[Ext]) {
++    for e in exts {
++        match e.kind {
++            4 => s.fill.fg = e.color,
++            5 => s.fill.bg = e.color,
++            7 => s.borders.top.color = e.color,
++            8 => s.borders.bottom.color = e.color,
++            9 => s.borders.left.color = e.color,
++            10 => s.borders.right.color = e.color,
++            11 => {
++                s.borders.diag_down.color = e.color;
++                s.borders.diag_up.color = e.color;
++            }
++            13 => s.font.color = e.color,
++            _ => {}
++        }
++    }
++    // A side without a line has no colour to keep: equal styles stay equal.
++    let b = &mut s.borders;
++    for l in [&mut b.left, &mut b.right, &mut b.top, &mut b.bottom, &mut b.diag_down, &mut b.diag_up] {
++        if l.is_none() {
++            *l = BorderLine::default();
++        }
++    }
++    if s.fill.pattern == PatternType::None {
++        s.fill = Fill::default();
++    }
++}
++
++/// `cexts` and the extension properties after it; only colours are kept.
++fn ext_props(c: &mut Cursor<'_, '_>) -> Result<Vec<Ext>, IoError> {
++    let n = usize::from(c.u16()?);
++    let mut out = vec![];
++    for _ in 0..n.min(c.remaining() / 4) {
++        let kind = c.u16()?;
++        let len = usize::from(c.u16()?).saturating_sub(4);
++        let data = c.take(len)?;
++        if !matches!(kind, 4 | 5 | 7..=11 | 13) {
++            continue;
++        }
++        // FullColorExt: the colour's type, its tint and its value.
++        let parts = [data.as_slice()];
++        let mut d = Cursor::new(&parts);
++        let (Ok(ty), Ok(tint), Ok(value)) = (d.u16(), d.u16(), d.u32()) else { continue };
++        let [r, g, b, _] = value.to_le_bytes();
++        let color = match ty {
++            2 => Color::rgb(r, g, b),
++            3 if value < 12 => Color::Theme(r, (f64::from(tint as i16) / f64::from(i16::MAX) * 1000.0).round() as i16),
++            _ => continue,
++        };
++        out.push(Ext { kind, color });
++    }
++    Ok(out)
++}
++
++/// MsoCrc32Compute ([MS-OSHARED] 2.4.3).
++fn checksum(mut crc: u32, bytes: &[u8]) -> u32 {
++    for b in bytes {
++        let mut v = (crc >> 24 ^ u32::from(*b)) << 24;
++        for _ in 0..8 {
++            v = if v & 0x8000_0000 != 0 { v << 1 ^ 0xAF } else { v << 1 };
++        }
++        crc = crc << 8 ^ (v & 0xFFFF);
++    }
++    crc
++}
++
++fn script(v: u16) -> VertAlign {
++    match v {
++        1 => VertAlign::Superscript,
++        2 => VertAlign::Subscript,
++        _ => VertAlign::Baseline,
++    }
++}
++
++fn underline(v: u8) -> Underline {
++    match v {
++        1 => Underline::Single,
++        2 => Underline::Double,
++        0x21 => Underline::SingleAccounting,
++        0x22 => Underline::DoubleAccounting,
++        _ => Underline::None,
++    }
++}
++
++fn halign(v: u8) -> HAlign {
++    match v {
++        1 => HAlign::Left,
++        2 => HAlign::Center,
++        3 => HAlign::Right,
++        4 => HAlign::Fill,
++        5 => HAlign::Justify,
++        6 => HAlign::CenterAcross,
++        7 => HAlign::Distributed,
++        _ => HAlign::General,
++    }
++}
++
++fn valign(v: u8) -> VAlign {
++    match v {
++        0 => VAlign::Top,
++        1 => VAlign::Center,
++        3 => VAlign::Justify,
++        4 => VAlign::Distributed,
++        _ => VAlign::Bottom,
++    }
++}
++
++fn degrees(v: u8) -> i16 {
++    match v {
++        0..=90 => i16::from(v),
++        91..=180 => 90 - i16::from(v),
++        255 => 255,
++        _ => 0,
++    }
++}
++
++fn border(v: u32) -> BorderStyle {
++    match v {
++        1 => BorderStyle::Thin,
++        2 => BorderStyle::Medium,
++        3 => BorderStyle::Dashed,
++        4 => BorderStyle::Dotted,
++        5 => BorderStyle::Thick,
++        6 => BorderStyle::Double,
++        7 => BorderStyle::Hair,
++        8 => BorderStyle::MediumDashed,
++        9 => BorderStyle::DashDot,
++        10 => BorderStyle::MediumDashDot,
++        11 => BorderStyle::DashDotDot,
++        12 => BorderStyle::MediumDashDotDot,
++        13 => BorderStyle::SlantDashDot,
++        _ => BorderStyle::None,
++    }
++}
++
++fn pattern(v: u32) -> PatternType {
++    match v {
++        1 => PatternType::Solid,
++        2 => PatternType::Gray50,
++        3 => PatternType::Gray75,
++        4 => PatternType::Gray25,
++        5 => PatternType::DarkHorizontal,
++        6 => PatternType::DarkVertical,
++        7 => PatternType::DarkDown,
++        8 => PatternType::DarkUp,
++        9 => PatternType::DarkGrid,
++        10 => PatternType::DarkTrellis,
++        11 => PatternType::LightHorizontal,
++        12 => PatternType::LightVertical,
++        13 => PatternType::LightDown,
++        14 => PatternType::LightUp,
++        15 => PatternType::LightGrid,
++        16 => PatternType::LightTrellis,
++        17 => PatternType::Gray125,
++        18 => PatternType::Gray0625,
++        _ => PatternType::None,
++    }
++}
++
++/// The conditional formats of one sheet while its records are read.
++#[derive(Default)]
++pub(super) struct CondFormats {
++    out: Vec<CondFormat>,
++    /// CondFmt.nID and the number of the rule in its block, for the CFEx record that adds to it.
++    ids: Vec<(u16, u16)>,
++    block: Option<(u16, u16, Vec<RangeRef>)>,
++}
++
++impl CondFormats {
++    /// CondFmt: the cells the next CF records are for.
++    pub fn block(&mut self, c: &mut Cursor<'_, '_>) -> Result<(), IoError> {
++        c.skip(2)?;
++        let id = c.u16()? >> 1;
++        c.skip(8)?;
++        let n = usize::from(c.u16()?);
++        let mut ranges = vec![];
++        for _ in 0..n.min(c.remaining() / 8).min(MAX_CF_RANGES) {
++            let (r0, r1, c0, c1) = (c.u16()?, c.u16()?, c.u16()?, c.u16()?);
++            if r0 <= r1 && c0 <= c1 && c1 < 256 {
++                ranges.push(RangeRef::new(CellRef::new(u32::from(r0), u32::from(c0)), CellRef::new(u32::from(r1), u32::from(c1))));
++            }
++        }
++        self.block = Some((id, 0, ranges));
++        Ok(())
++    }
++
++    /// CF: one rule. `Ok(false)` when it uses something the model can't hold.
++    pub fn rule(&mut self, c: &mut Cursor<'_, '_>, look: &Look, links: &Links, num_fmt: impl Fn(u16) -> NumFmt) -> Result<bool, IoError> {
++        let Some((id, index, ranges)) = self.block.as_mut() else { return Ok(true) };
++        let key = (*id, *index);
++        *index = index.saturating_add(1);
++        let Some(base) = ranges.first().map(|r| r.start) else { return Ok(true) };
++        let ranges = ranges.clone();
++        let (kind, op) = (c.u8()?, c.u8()?);
++        let (len_a, len_b) = (usize::from(c.u16()?), usize::from(c.u16()?));
++        let style = Arc::new(look.dxf(c, num_fmt)?);
++        let (a, b) = (c.take(len_a)?, c.take(len_b)?);
++        // The references are offsets from the cell the rule is tested on.
++        let text = |rgce: &[u8]| decode(rgce, &[], base, Mode::Shared, links).ok().map(|e| gridcraft_formula::print(&e));
++        let Some(a) = text(&a) else { return Ok(false) };
++        let b = if b.is_empty() { None } else { text(&b) };
++        let rule = match (kind, op) {
++            (1, 1..=8) => {
++                let op = match op {
++                    1 => CfOperator::Between,
++                    2 => CfOperator::NotBetween,
++                    3 => CfOperator::Equal,
++                    4 => CfOperator::NotEqual,
++                    5 => CfOperator::Greater,
++                    6 => CfOperator::Less,
++                    7 => CfOperator::GreaterOrEqual,
++                    _ => CfOperator::LessOrEqual,
++                };
++                if b.is_none() && matches!(op, CfOperator::Between | CfOperator::NotBetween) {
++                    return Ok(false);
++                }
++                CfRule::CellIs { op, a, b, style }
++            }
++            (2, _) => CfRule::Expression { formula: a, style },
++            _ => return Ok(false),
++        };
++        let priority = u32::try_from(self.out.len()).unwrap_or(u32::MAX).saturating_add(1);
++        // Before Excel 2007 the first true rule was the only one applied.
++        self.out.push(CondFormat { ranges, rule, priority, stop_if_true: true });
++        self.ids.push(key);
++        Ok(true)
++    }
++
++    /// CFEx: what Excel 2007 and later add to a rule (order, exact colours). `Ok(false)` for a
++    /// rule of a newer kind.
++    pub fn more(&mut self, c: &mut Cursor<'_, '_>, look: &Look, num_fmt: impl Fn(u16) -> NumFmt) -> Result<bool, IoError> {
++        c.skip(FRT_HEADER)?;
++        if c.u32()? != 0 {
++            return Ok(false);
++        }
++        let key = (c.u16()?, c.u16()?);
++        c.skip(2)?;
++        let priority = u32::from(c.u16()?);
++        let flags = c.u8()?;
++        let has_dxf = c.u8()? != 0;
++        let Some(cf) = self.ids.iter().position(|k| *k == key).and_then(|i| self.out.get_mut(i)) else { return Ok(true) };
++        cf.priority = priority;
++        cf.stop_if_true = flags & 0x02 != 0;
++        if !has_dxf {
++            return Ok(true);
++        }
++        let len = c.u32()? as usize;
++        let raw = c.take(len.min(c.remaining()))?;
++        let parts = [raw.as_slice()];
++        let mut d = Cursor::new(&parts);
++        let mut style = look.dxf(&mut d, num_fmt)?;
++        if d.remaining() > 8 {
++            d.skip(6)?;
++            for e in ext_props(&mut d)? {
++                match e.kind {
++                    4 | 5 if matches!(style.fill.pattern, PatternType::Solid | PatternType::None) => style.fill = Fill::solid(e.color),
++                    13 => style.font.color = e.color,
++                    _ => apply_exts(&mut style, &[e]),
++                }
++            }
++        }
++        if let CfRule::CellIs { style: s, .. } | CfRule::Expression { style: s, .. } = &mut cf.rule {
++            *s = Arc::new(style);
++        }
++        Ok(true)
++    }
++
++    pub fn finish(mut self) -> Vec<CondFormat> {
++        self.out.sort_by_key(|c| c.priority);
++        self.out
++    }
++}
+diff --git a/crates/xlsx/src/xls/mod.rs b/crates/xlsx/src/xls/mod.rs
+index c12f94cf..656f6e9e 100644
+--- a/crates/xlsx/src/xls/mod.rs
++++ b/crates/xlsx/src/xls/mod.rs
+@@ -3,26 +3,33 @@
+ //! <https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/cd03cb5f-ca02-4934-a391-bb674cb8aa06>.
+ //!
+ //! Read: worksheets, shared strings, cell values, formulas (text and cached results, including
+-//! shared and array formulas), number formats, the 1904 date system, merged cells, column
+-//! widths, row heights, defined names, print areas, print titles and the calculation settings
+-//! (mode, iteration, precision as displayed). Everything else (fonts, fills, borders, charts,
+-//! pictures, comments, conditional formats, validation, macros) is skipped with a warning.
++//! shared and array formulas), cell formats (`look`), conditional formats, the 1904 date system,
++//! merged cells, column widths, row heights, frozen panes, zoom, page setup, defined names, print
++//! areas, print titles, the calculation settings (mode, iteration, precision as displayed), and the
++//! charts and PNG/JPEG pictures on worksheets (`draw`). Everything else (chart sheets, shapes,
++//! comments, validation, macros) is skipped with a warning.
+ //! Encrypted workbooks and pre-BIFF8 versions are refused.
+ 
++mod draw;
+ mod formula;
+ mod ftab;
++mod look;
+ mod records;
+ 
+ use std::collections::HashMap;
+ use std::sync::Arc;
+ 
+ use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
+-use gridcraft_model::{CalcMode, CalcSettings, Cell, DefinedName, Formula, LineInfo, NumFmt, Sheet, Style, StyleId, Visibility, Workbook};
++use gridcraft_model::{
++    Anchor, CalcMode, CalcSettings, Cell, Chart, DefinedName, Formula, Image, LineInfo, NumFmt, Orientation, Sheet, SheetViewMode, StyleId,
++    StyleTable, Visibility, Workbook,
++};
+ 
+ use crate::cfb::Compound;
+-use crate::tables::{builtin_format, col_width_to_px, pt_to_px};
++use crate::tables::{builtin_format, col_width_to_px, paper_name, pt_to_px};
+ use crate::{IoError, ReadReport};
+ use formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
++use look::{CondFormats, Look};
+ use records::{Cursor, Record, Records};
+ 
+ const MAX_CELLS: usize = 4_000_000;
+@@ -123,13 +130,24 @@ struct Globals {
+     sheets: Vec<BoundSheet>,
+     date1904: bool,
+     formats: HashMap<u16, String>,
+-    xf_formats: Vec<u16>,
++    look: Look,
++    blips: Vec<draw::Blip>,
+     sst: Vec<Arc<str>>,
+     links: Links,
+     names: Vec<Lbl>,
+     precision_as_displayed: bool,
+-    /// The first FONT record is the Normal font; its digit width is the unit of column widths.
+-    normal_font: Option<(String, f32)>,
++}
++
++impl Globals {
++    /// The digit width of the Normal font (the first FONT record), the unit of column widths.
++    fn digit_width(&self) -> f64 {
++        self.look.fonts.first().map_or(7.0, |f| gridcraft_model::max_digit_width(&f.name, f.size))
++    }
++
++    fn num_fmt(&self, ifmt: u16) -> NumFmt {
++        let code = self.formats.get(&ifmt).map(String::as_str).or_else(|| builtin_format(u32::from(ifmt))).unwrap_or("General");
++        if code.eq_ignore_ascii_case("General") { NumFmt::default() } else { NumFmt::new(code) }
++    }
+ }
+ 
+ /// Reads an Excel 97-2003 workbook. Inspect the report's warnings for what was skipped.
+@@ -155,19 +173,14 @@ pub(crate) fn read_xls_with(bytes: &[u8], mut budget: Budget) -> Result<(Workboo
+     let mut wb = Workbook::new();
+     wb.sheets.clear();
+     wb.date_system = if g.date1904 { DateSystem::D1904 } else { DateSystem::D1900 };
+-    // One model style per XF: only the number format is imported.
+-    let styles: Vec<StyleId> = g
+-        .xf_formats
+-        .iter()
+-        .map(|ifmt| {
+-            let code = g.formats.get(ifmt).map(String::as_str).or_else(|| builtin_format(u32::from(*ifmt))).unwrap_or("General");
+-            if code.eq_ignore_ascii_case("General") {
+-                StyleId::DEFAULT
+-            } else {
+-                wb.styles.intern(Style { num_fmt: NumFmt::new(code), ..Style::default() })
+-            }
+-        })
+-        .collect();
++    if let Some(theme) = g.look.read_theme() {
++        wb.theme = theme;
++    }
++    let (looks, normal) = g.look.styles(|ifmt| g.num_fmt(ifmt));
++    if let Some(normal) = normal {
++        wb.styles = StyleTable::with_default(normal);
++    }
++    let styles: Vec<StyleId> = looks.into_iter().map(|s| wb.styles.intern(s)).collect();
+ 
+     // BoundSheet8 index → model sheet index.
+     let mut model_index: Vec<Option<usize>> = Vec::with_capacity(g.sheets.len());
+@@ -188,6 +201,9 @@ pub(crate) fn read_xls_with(bytes: &[u8], mut budget: Budget) -> Result<(Workboo
+             continue;
+         };
+         sheet.visibility = bs.visibility;
++        for (id, slot) in (wb.next_object_id()..).zip(sheet.charts.iter_mut().map(|c| &mut c.id).chain(sheet.images.iter_mut().map(|i| &mut i.id))) {
++            *slot = id;
++        }
+         // Every worksheet repeats the workbook's calculation settings; Excel applies the first.
+         if wb.sheets.is_empty() {
+             wb.calc = calc;
+@@ -204,7 +220,7 @@ pub(crate) fn read_xls_with(bytes: &[u8], mut budget: Budget) -> Result<(Workboo
+     // The overview comes first.
+     report.warnings.insert(
+         0,
+-        "Imported from an Excel 97-2003 (.xls) workbook: values, formulas, number formats, merged cells, column widths, row heights and defined names were read. Fonts, fills, borders, charts, pictures, comments and other features are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
++        "Imported from an Excel 97-2003 (.xls) workbook: values, formulas, cell formats, conditional formats, merged cells, column widths, row heights, page setup, charts, pictures and defined names were read. Shapes, comments and other features are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
+     );
+     Ok((wb, report))
+ }
+@@ -233,6 +249,7 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Resul
+     }
+     let mut g = Globals::default();
+     let mut offsets = std::collections::HashSet::new();
++    let mut drawings = vec![];
+     while let Some(rec) = recs.next_record()? {
+         budget.record()?;
+         let mut c = Cursor::new(&rec.parts);
+@@ -274,15 +291,15 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Resul
+                 budget.text(code.len())?;
+                 g.formats.insert(ifmt, code);
+             }
+-            0x00E0 if g.xf_formats.len() < MAX_XFS => {
+-                c.u16()?;
+-                g.xf_formats.push(c.u16()?);
+-            }
+-            0x0031 if g.normal_font.is_none() => {
+-                let size = f32::from(c.u16()?) / 20.0;
+-                c.skip(12)?;
+-                g.normal_font = Some((c.short_string()?, size));
+-            }
++            0x00E0 if g.look.xfs.len() < MAX_XFS => g.look.xf(&mut c)?,
++            0x0031 => g.look.font(&mut c)?,
++            0x00EB => drawings.extend_from_slice(&c.rest()),
++            0x0092 => g.look.palette(&mut c)?,
++            // What later versions add beside the classic records: a file is still read without it.
++            0x087C => drop(g.look.xf_crc(&mut c)),
++            0x087D => drop(g.look.xf_ext(&mut c)),
++            0x0896 => drop(g.look.theme(&mut c)),
++            0x087F => drop(g.look.theme_more(&mut c)),
+             0x00FC => g.sst = shared_strings(&mut c, budget)?,
+             0x01AE => {
+                 let _ctab = c.u16()?;
+@@ -321,6 +338,7 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Resul
+             _ => {}
+         }
+     }
++    g.blips = draw::blips(&drawings);
+     // The same test `defined_names` applies, before any cell formula is decoded.
+     let skipped = g.names.iter().map(|l| !l.rgce.is_empty() && decode(&l.rgce, &l.rgcb, CellRef::new(0, 0), Mode::Name, &g.links).is_err()).collect();
+     g.links.skipped = skipped;
+@@ -423,6 +441,11 @@ struct SheetState<'g> {
+     dropped: usize,
+     unsupported: Vec<&'static str>,
+     calc: CalcSettings,
++    conds: CondFormats,
++    fit_to_page: bool,
++    frozen: bool,
++    /// Where the shape of the last MsoDrawing record is, and its picture.
++    shape: (Option<Anchor>, Option<usize>),
+ }
+ 
+ impl SheetState<'_> {
+@@ -514,13 +537,27 @@ fn worksheet(
+         dropped: 0,
+         unsupported: vec![],
+         calc: CalcSettings::default(),
++        conds: CondFormats::default(),
++        fit_to_page: false,
++        frozen: false,
++        shape: (None, None),
+     };
++    // The paper and margins of a sheet that doesn't store them.
++    st.sheet.print.paper.clear();
++    st.sheet.print.margins = [0.75, 0.75, 1.0, 1.0, 0.5, 0.5];
+     let mut depth = 1usize;
+     while let Some(rec) = recs.next_record()? {
+         budget.record()?;
+         match rec.id {
+             BOF => {
+                 // An embedded chart's substream.
++                if depth == 1 && bof(&rec)?.1 == 0x0020 {
++                    match (draw::chart(&mut recs, budget, &g.links, &g.look)?, st.shape.0.take()) {
++                        (Some(chart), Some(anchor)) => st.sheet.charts.push(Chart { anchor, ..chart }),
++                        _ => report.warn("Some charts of a kind not supported in .xls files were skipped."),
++                    }
++                    continue;
++                }
+                 depth += 1;
+                 continue;
+             }
+@@ -567,9 +604,12 @@ fn worksheet(
+     for why in &st.unsupported {
+         report.warn(format!("Some formulas use {why}; their saved results were kept as values."));
+     }
++    st.sheet.cond_formats = st.conds.finish();
+     Ok(Some((st.sheet, st.calc)))
+ }
+ 
++const CF_SKIPPED: &str = "Some conditional formats of newer kinds (colour scales, data bars, icon sets) were skipped.";
++
+ /// The shortest WINDOW2 a file holds (the chart-sheet form); a shorter one is truncated.
+ const WINDOW2_MIN_LEN: usize = 10;
+ 
+@@ -704,8 +744,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget,
+                 return Ok(());
+             }
+             let mut info = LineInfo::default();
+-            let px =
+-                col_width_to_px(f64::from(width) / 256.0, st.g.normal_font.as_ref().map_or(7.0, |(n, s)| gridcraft_model::max_digit_width(n, *s)));
++            let px = col_width_to_px(f64::from(width) / 256.0, st.g.digit_width());
+             if flags & 0x0002 != 0 || px != st.sheet.default_col_width {
+                 info.size = Some(px);
+             }
+@@ -761,10 +800,119 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget,
+             st.sheet.show_headings = on(0x0004);
+             st.sheet.show_zeros = on(0x0010);
+             st.sheet.right_to_left = on(0x0040);
++            st.frozen = on(0x0008);
++            if on(0x0800) {
++                st.sheet.view = SheetViewMode::PageBreakPreview;
++            }
++            st.sheet.view_top_left = CellRef::new(u32::from(c.u16()?), u32::from(c.u16()?).min(MAX_COLS - 1));
++        }
++        // Pane, after Window2.
++        0x0041 if st.frozen => {
++            let (cols, rows) = (u32::from(c.u16()?), u32::from(c.u16()?));
++            let (top, left) = (u32::from(c.u16()?), u32::from(c.u16()?));
++            if (rows > 0 || cols > 0) && cols < MAX_COLS && left < MAX_COLS {
++                st.sheet.freeze = Some((rows, cols));
++                st.sheet.view_top_left = CellRef::new(top, left);
++            }
++        }
++        0x00A0 => {
++            let (num, den) = (u32::from(c.u16()?), u32::from(c.u16()?));
++            if let Some(zoom) = (num * 100).checked_div(den) {
++                st.sheet.zoom = zoom.clamp(10, 400) as u16;
++            }
++        }
++        WSBOOL => st.fit_to_page = c.u16()? & 0x0100 != 0,
++        0x0014 | 0x0015 if c.remaining() > 0 => {
++            let text = c.string()?;
++            budget.text(text.len())?;
++            let print = &mut st.sheet.print;
++            *(if rec.id == 0x0014 { &mut print.header } else { &mut print.footer }) = text;
++        }
++        0x0026..=0x0029 => {
++            let inches = c.f64()?;
++            if let Some(m) = st.sheet.print.margins.get_mut(usize::from(rec.id - 0x0026))
++                && (0.0..49.0).contains(&inches)
++            {
++                *m = inches as f32;
++            }
++        }
++        0x002A => st.sheet.print.headings = c.u16()? & 1 != 0,
++        0x002B => st.sheet.print.gridlines = c.u16()? & 1 != 0,
++        0x0083 => st.sheet.print.center_h = c.u16()? & 1 != 0,
++        0x0084 => st.sheet.print.center_v = c.u16()? & 1 != 0,
++        0x001A | 0x001B => {
++            let n = usize::from(c.u16()?);
++            for _ in 0..n.min(c.remaining() / 6) {
++                let at = u32::from(c.u16()?);
++                c.skip(4)?;
++                if rec.id == 0x001B && at > 0 {
++                    st.sheet.print.row_breaks.push(at);
++                } else if at > 0 && at < MAX_COLS {
++                    st.sheet.print.col_breaks.push(at);
++                }
++            }
++        }
++        0x00A1 => {
++            let (paper, scale, _first) = (c.u16()?, c.u16()?, c.u16()?);
++            let (wide, tall, flags) = (c.u16()?, c.u16()?, c.u16()?);
++            c.skip(4)?;
++            let (header, footer) = (c.f64()?, c.f64()?);
++            let print = &mut st.sheet.print;
++            if let [.., h, f] = &mut print.margins
++                && (0.0..49.0).contains(&header)
++                && (0.0..49.0).contains(&footer)
++            {
++                (*h, *f) = (header as f32, footer as f32);
++            }
++            if st.fit_to_page {
++                print.fit_to = Some((wide.min(32767), tall.min(32767)));
++            }
++            // fNoPls: the printer fields were never set.
++            if flags & 0x04 == 0 {
++                if let Some(name) = paper_name(u32::from(paper)) {
++                    print.paper = name.to_string();
++                }
++                if (10..=400).contains(&scale) {
++                    print.scale = scale;
++                }
++                // fNoOrient, fPortrait
++                if flags & 0x42 == 0 {
++                    print.orientation = Orientation::Landscape;
++                }
++            }
++        }
++        0x01B0 => st.conds.block(&mut c)?,
++        0x01B1 => {
++            if !st.conds.rule(&mut c, &st.g.look, &st.g.links, |i| st.g.num_fmt(i))? {
++                report.warn(CF_SKIPPED);
++            }
++        }
++        0x087B => {
++            if !st.conds.more(&mut c, &st.g.look, |i| st.g.num_fmt(i)).unwrap_or(true) {
++                report.warn(CF_SKIPPED);
++            }
+         }
+         0x001C => report.warn("Cell comments in .xls files are not imported yet."),
+-        0x00EC => report.warn("Pictures, charts and shapes in .xls files are not imported yet."),
+-        0x01B0 | 0x0879 => report.warn("Conditional formatting in .xls files is not imported yet."),
++        0x00EC => st.shape = draw::shape(&c.rest(), &st.sheet),
++        // Obj: the kind of the object in the drawing record before it.
++        0x005D => {
++            c.skip(4)?;
++            match c.u16()? {
++                // A chart follows as a substream; a comment has a record of its own.
++                5 | 0x19 => {}
++                8 => {
++                    let blip = st.shape.1.and_then(|n| st.g.blips.get(n.checked_sub(1)?)?.as_ref());
++                    if let (Some((mime, data)), Some(anchor)) = (blip, st.shape.0.take()) {
++                        budget.text(data.len())?;
++                        st.sheet.images.push(Image { id: 0, anchor, data: data.clone(), mime: (*mime).into(), alt: String::new() });
++                    } else {
++                        report.warn("Some pictures (linked, grouped or in a metafile format) were skipped.");
++                    }
++                }
++                _ => report.warn("Shapes and form controls in .xls files are not imported yet."),
++            }
++        }
++        0x0879 => report.warn(CF_SKIPPED),
+         0x01B2 => report.warn("Data validation in .xls files is not imported yet."),
+         0x01B8 => report.warn("Hyperlinks in .xls files are not imported yet."),
+         0x00B0 => report.warn("PivotTables in .xls files are not imported yet; their values were kept."),
+diff --git a/crates/xlsx/src/xls/records.rs b/crates/xlsx/src/xls/records.rs
+index fac7847d..ec59bc0b 100644
+--- a/crates/xlsx/src/xls/records.rs
++++ b/crates/xlsx/src/xls/records.rs
+@@ -118,6 +118,14 @@ impl<'a, 'b> Cursor<'a, 'b> {
+         here + self.parts.iter().skip(self.part + 1).map(|p| p.len()).sum::<usize>()
+     }
+ 
++    /// The next `n` bytes.
++    pub fn take(&mut self, n: usize) -> Result<Vec<u8>, IoError> {
++        if n > self.remaining() {
++            return Err(invalid("record is shorter than its contents"));
++        }
++        (0..n).map(|_| self.u8()).collect()
++    }
++
+     /// The rest of the record as one buffer.
+     pub fn rest(&mut self) -> Vec<u8> {
+         let mut out = Vec::with_capacity(self.remaining());

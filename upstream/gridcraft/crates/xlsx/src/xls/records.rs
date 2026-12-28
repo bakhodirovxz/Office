@@ -118,6 +118,14 @@ impl<'a, 'b> Cursor<'a, 'b> {
         here + self.parts.iter().skip(self.part + 1).map(|p| p.len()).sum::<usize>()
     }
 
+    /// The next `n` bytes.
+    pub fn take(&mut self, n: usize) -> Result<Vec<u8>, IoError> {
+        if n > self.remaining() {
+            return Err(invalid("record is shorter than its contents"));
+        }
+        (0..n).map(|_| self.u8()).collect()
+    }
+
     /// The rest of the record as one buffer.
     pub fn rest(&mut self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.remaining());

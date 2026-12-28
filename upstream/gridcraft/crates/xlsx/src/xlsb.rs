@@ -584,6 +584,7 @@ fn worksheet(bytes: &[u8], name: &str, strings: &[Arc<str>], budget: &mut Budget
     let mut records = Records::new(bytes);
     records.first(129, report)?;
     let mut sheet = Sheet::new(name);
+    sheet.print.paper.clear();
     let mut data = false;
     let mut data_seen = false;
     let mut row = None;

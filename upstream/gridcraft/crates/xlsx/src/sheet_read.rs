@@ -78,6 +78,8 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
     let bytes = cx.pkg.read(part)?.ok_or_else(|| IoError::Format(format!("missing part {part}")))?;
     let rels = cx.pkg.rels(part)?;
     let mut sheet = Sheet::new(name);
+    // Empty until the file names one.
+    sheet.print.paper.clear();
     let mut st = RowState::default();
     let res = xml::parse_streaming(&bytes, &["row"], &mut |row| {
         read_row(cx, &mut sheet, &mut st, &row);
@@ -169,7 +171,8 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
                 if e.attr("orientation") == Some("landscape") {
                     sheet.print.orientation = Orientation::Landscape;
                 }
-                if let Some(p) = e.attr_u32("paperSize").and_then(paper_name) {
+                // Without the attribute the paper is Letter, its default; 0 and unknown sizes say nothing.
+                if let Some(p) = paper_name(e.attr_u32("paperSize").unwrap_or(1)) {
                     sheet.print.paper = p.to_string();
                 }
                 if let Some(s) = e.attr_u32("scale") {

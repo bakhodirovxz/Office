@@ -3,26 +3,33 @@
 //! <https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/cd03cb5f-ca02-4934-a391-bb674cb8aa06>.
 //!
 //! Read: worksheets, shared strings, cell values, formulas (text and cached results, including
-//! shared and array formulas), number formats, the 1904 date system, merged cells, column
-//! widths, row heights, defined names, print areas, print titles and the calculation settings
-//! (mode, iteration, precision as displayed). Everything else (fonts, fills, borders, charts,
-//! pictures, comments, conditional formats, validation, macros) is skipped with a warning.
+//! shared and array formulas), cell formats (`look`), conditional formats, the 1904 date system,
+//! merged cells, column widths, row heights, frozen panes, zoom, page setup, defined names, print
+//! areas, print titles, the calculation settings (mode, iteration, precision as displayed), and the
+//! charts and PNG/JPEG pictures on worksheets (`draw`). Everything else (chart sheets, shapes,
+//! comments, validation, macros) is skipped with a warning.
 //! Encrypted workbooks and pre-BIFF8 versions are refused.
 
+mod draw;
 mod formula;
 mod ftab;
+mod look;
 mod records;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{CalcMode, CalcSettings, Cell, DefinedName, Formula, LineInfo, NumFmt, Sheet, Style, StyleId, Visibility, Workbook};
+use gridcraft_model::{
+    Anchor, CalcMode, CalcSettings, Cell, Chart, DefinedName, Formula, Image, LineInfo, NumFmt, Orientation, Sheet, SheetViewMode, StyleId,
+    StyleTable, Visibility, Workbook,
+};
 
 use crate::cfb::Compound;
-use crate::tables::{builtin_format, col_width_to_px, pt_to_px};
+use crate::tables::{builtin_format, col_width_to_px, paper_name, pt_to_px};
 use crate::{IoError, ReadReport};
 use formula::{Links, Mode, SupBook, Unsupported, Xti, cell_error, decode};
+use look::{CondFormats, Look};
 use records::{Cursor, Record, Records};
 
 const MAX_CELLS: usize = 4_000_000;
@@ -123,13 +130,24 @@ struct Globals {
     sheets: Vec<BoundSheet>,
     date1904: bool,
     formats: HashMap<u16, String>,
-    xf_formats: Vec<u16>,
+    look: Look,
+    blips: Vec<draw::Blip>,
     sst: Vec<Arc<str>>,
     links: Links,
     names: Vec<Lbl>,
     precision_as_displayed: bool,
-    /// The first FONT record is the Normal font; its digit width is the unit of column widths.
-    normal_font: Option<(String, f32)>,
+}
+
+impl Globals {
+    /// The digit width of the Normal font (the first FONT record), the unit of column widths.
+    fn digit_width(&self) -> f64 {
+        self.look.fonts.first().map_or(7.0, |f| gridcraft_model::max_digit_width(&f.name, f.size))
+    }
+
+    fn num_fmt(&self, ifmt: u16) -> NumFmt {
+        let code = self.formats.get(&ifmt).map(String::as_str).or_else(|| builtin_format(u32::from(ifmt))).unwrap_or("General");
+        if code.eq_ignore_ascii_case("General") { NumFmt::default() } else { NumFmt::new(code) }
+    }
 }
 
 /// Reads an Excel 97-2003 workbook. Inspect the report's warnings for what was skipped.
@@ -155,19 +173,14 @@ pub(crate) fn read_xls_with(bytes: &[u8], mut budget: Budget) -> Result<(Workboo
     let mut wb = Workbook::new();
     wb.sheets.clear();
     wb.date_system = if g.date1904 { DateSystem::D1904 } else { DateSystem::D1900 };
-    // One model style per XF: only the number format is imported.
-    let styles: Vec<StyleId> = g
-        .xf_formats
-        .iter()
-        .map(|ifmt| {
-            let code = g.formats.get(ifmt).map(String::as_str).or_else(|| builtin_format(u32::from(*ifmt))).unwrap_or("General");
-            if code.eq_ignore_ascii_case("General") {
-                StyleId::DEFAULT
-            } else {
-                wb.styles.intern(Style { num_fmt: NumFmt::new(code), ..Style::default() })
-            }
-        })
-        .collect();
+    if let Some(theme) = g.look.read_theme() {
+        wb.theme = theme;
+    }
+    let (looks, normal) = g.look.styles(|ifmt| g.num_fmt(ifmt));
+    if let Some(normal) = normal {
+        wb.styles = StyleTable::with_default(normal);
+    }
+    let styles: Vec<StyleId> = looks.into_iter().map(|s| wb.styles.intern(s)).collect();
 
     // BoundSheet8 index → model sheet index.
     let mut model_index: Vec<Option<usize>> = Vec::with_capacity(g.sheets.len());
@@ -188,6 +201,9 @@ pub(crate) fn read_xls_with(bytes: &[u8], mut budget: Budget) -> Result<(Workboo
             continue;
         };
         sheet.visibility = bs.visibility;
+        for (id, slot) in (wb.next_object_id()..).zip(sheet.charts.iter_mut().map(|c| &mut c.id).chain(sheet.images.iter_mut().map(|i| &mut i.id))) {
+            *slot = id;
+        }
         // Every worksheet repeats the workbook's calculation settings; Excel applies the first.
         if wb.sheets.is_empty() {
             wb.calc = calc;
@@ -204,7 +220,7 @@ pub(crate) fn read_xls_with(bytes: &[u8], mut budget: Budget) -> Result<(Workboo
     // The overview comes first.
     report.warnings.insert(
         0,
-        "Imported from an Excel 97-2003 (.xls) workbook: values, formulas, number formats, merged cells, column widths, row heights and defined names were read. Fonts, fills, borders, charts, pictures, comments and other features are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
+        "Imported from an Excel 97-2003 (.xls) workbook: values, formulas, cell formats, conditional formats, merged cells, column widths, row heights, page setup, charts, pictures and defined names were read. Shapes, comments and other features are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
     );
     Ok((wb, report))
 }
@@ -233,6 +249,7 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Resul
     }
     let mut g = Globals::default();
     let mut offsets = std::collections::HashSet::new();
+    let mut drawings = vec![];
     while let Some(rec) = recs.next_record()? {
         budget.record()?;
         let mut c = Cursor::new(&rec.parts);
@@ -274,15 +291,15 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Resul
                 budget.text(code.len())?;
                 g.formats.insert(ifmt, code);
             }
-            0x00E0 if g.xf_formats.len() < MAX_XFS => {
-                c.u16()?;
-                g.xf_formats.push(c.u16()?);
-            }
-            0x0031 if g.normal_font.is_none() => {
-                let size = f32::from(c.u16()?) / 20.0;
-                c.skip(12)?;
-                g.normal_font = Some((c.short_string()?, size));
-            }
+            0x00E0 if g.look.xfs.len() < MAX_XFS => g.look.xf(&mut c)?,
+            0x0031 => g.look.font(&mut c)?,
+            0x00EB => drawings.extend_from_slice(&c.rest()),
+            0x0092 => g.look.palette(&mut c)?,
+            // What later versions add beside the classic records: a file is still read without it.
+            0x087C => drop(g.look.xf_crc(&mut c)),
+            0x087D => drop(g.look.xf_ext(&mut c)),
+            0x0896 => drop(g.look.theme(&mut c)),
+            0x087F => drop(g.look.theme_more(&mut c)),
             0x00FC => g.sst = shared_strings(&mut c, budget)?,
             0x01AE => {
                 let _ctab = c.u16()?;
@@ -321,6 +338,7 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Resul
             _ => {}
         }
     }
+    g.blips = draw::blips(&drawings);
     // The same test `defined_names` applies, before any cell formula is decoded.
     let skipped = g.names.iter().map(|l| !l.rgce.is_empty() && decode(&l.rgce, &l.rgcb, CellRef::new(0, 0), Mode::Name, &g.links).is_err()).collect();
     g.links.skipped = skipped;
@@ -423,6 +441,11 @@ struct SheetState<'g> {
     dropped: usize,
     unsupported: Vec<&'static str>,
     calc: CalcSettings,
+    conds: CondFormats,
+    fit_to_page: bool,
+    frozen: bool,
+    /// Where the shape of the last MsoDrawing record is, and its picture.
+    shape: (Option<Anchor>, Option<usize>),
 }
 
 impl SheetState<'_> {
@@ -514,13 +537,27 @@ fn worksheet(
         dropped: 0,
         unsupported: vec![],
         calc: CalcSettings::default(),
+        conds: CondFormats::default(),
+        fit_to_page: false,
+        frozen: false,
+        shape: (None, None),
     };
+    // The paper and margins of a sheet that doesn't store them.
+    st.sheet.print.paper.clear();
+    st.sheet.print.margins = [0.75, 0.75, 1.0, 1.0, 0.5, 0.5];
     let mut depth = 1usize;
     while let Some(rec) = recs.next_record()? {
         budget.record()?;
         match rec.id {
             BOF => {
                 // An embedded chart's substream.
+                if depth == 1 && bof(&rec)?.1 == 0x0020 {
+                    match (draw::chart(&mut recs, budget, &g.links, &g.look)?, st.shape.0.take()) {
+                        (Some(chart), Some(anchor)) => st.sheet.charts.push(Chart { anchor, ..chart }),
+                        _ => report.warn("Some charts of a kind not supported in .xls files were skipped."),
+                    }
+                    continue;
+                }
                 depth += 1;
                 continue;
             }
@@ -567,8 +604,11 @@ fn worksheet(
     for why in &st.unsupported {
         report.warn(format!("Some formulas use {why}; their saved results were kept as values."));
     }
+    st.sheet.cond_formats = st.conds.finish();
     Ok(Some((st.sheet, st.calc)))
 }
+
+const CF_SKIPPED: &str = "Some conditional formats of newer kinds (colour scales, data bars, icon sets) were skipped.";
 
 /// The shortest WINDOW2 a file holds (the chart-sheet form); a shorter one is truncated.
 const WINDOW2_MIN_LEN: usize = 10;
@@ -704,8 +744,7 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
                 return Ok(());
             }
             let mut info = LineInfo::default();
-            let px =
-                col_width_to_px(f64::from(width) / 256.0, st.g.normal_font.as_ref().map_or(7.0, |(n, s)| gridcraft_model::max_digit_width(n, *s)));
+            let px = col_width_to_px(f64::from(width) / 256.0, st.g.digit_width());
             if flags & 0x0002 != 0 || px != st.sheet.default_col_width {
                 info.size = Some(px);
             }
@@ -761,10 +800,119 @@ fn sheet_record(rec: &Record<'_>, st: &mut SheetState<'_>, budget: &mut Budget, 
             st.sheet.show_headings = on(0x0004);
             st.sheet.show_zeros = on(0x0010);
             st.sheet.right_to_left = on(0x0040);
+            st.frozen = on(0x0008);
+            if on(0x0800) {
+                st.sheet.view = SheetViewMode::PageBreakPreview;
+            }
+            st.sheet.view_top_left = CellRef::new(u32::from(c.u16()?), u32::from(c.u16()?).min(MAX_COLS - 1));
+        }
+        // Pane, after Window2.
+        0x0041 if st.frozen => {
+            let (cols, rows) = (u32::from(c.u16()?), u32::from(c.u16()?));
+            let (top, left) = (u32::from(c.u16()?), u32::from(c.u16()?));
+            if (rows > 0 || cols > 0) && cols < MAX_COLS && left < MAX_COLS {
+                st.sheet.freeze = Some((rows, cols));
+                st.sheet.view_top_left = CellRef::new(top, left);
+            }
+        }
+        0x00A0 => {
+            let (num, den) = (u32::from(c.u16()?), u32::from(c.u16()?));
+            if let Some(zoom) = (num * 100).checked_div(den) {
+                st.sheet.zoom = zoom.clamp(10, 400) as u16;
+            }
+        }
+        WSBOOL => st.fit_to_page = c.u16()? & 0x0100 != 0,
+        0x0014 | 0x0015 if c.remaining() > 0 => {
+            let text = c.string()?;
+            budget.text(text.len())?;
+            let print = &mut st.sheet.print;
+            *(if rec.id == 0x0014 { &mut print.header } else { &mut print.footer }) = text;
+        }
+        0x0026..=0x0029 => {
+            let inches = c.f64()?;
+            if let Some(m) = st.sheet.print.margins.get_mut(usize::from(rec.id - 0x0026))
+                && (0.0..49.0).contains(&inches)
+            {
+                *m = inches as f32;
+            }
+        }
+        0x002A => st.sheet.print.headings = c.u16()? & 1 != 0,
+        0x002B => st.sheet.print.gridlines = c.u16()? & 1 != 0,
+        0x0083 => st.sheet.print.center_h = c.u16()? & 1 != 0,
+        0x0084 => st.sheet.print.center_v = c.u16()? & 1 != 0,
+        0x001A | 0x001B => {
+            let n = usize::from(c.u16()?);
+            for _ in 0..n.min(c.remaining() / 6) {
+                let at = u32::from(c.u16()?);
+                c.skip(4)?;
+                if rec.id == 0x001B && at > 0 {
+                    st.sheet.print.row_breaks.push(at);
+                } else if at > 0 && at < MAX_COLS {
+                    st.sheet.print.col_breaks.push(at);
+                }
+            }
+        }
+        0x00A1 => {
+            let (paper, scale, _first) = (c.u16()?, c.u16()?, c.u16()?);
+            let (wide, tall, flags) = (c.u16()?, c.u16()?, c.u16()?);
+            c.skip(4)?;
+            let (header, footer) = (c.f64()?, c.f64()?);
+            let print = &mut st.sheet.print;
+            if let [.., h, f] = &mut print.margins
+                && (0.0..49.0).contains(&header)
+                && (0.0..49.0).contains(&footer)
+            {
+                (*h, *f) = (header as f32, footer as f32);
+            }
+            if st.fit_to_page {
+                print.fit_to = Some((wide.min(32767), tall.min(32767)));
+            }
+            // fNoPls: the printer fields were never set.
+            if flags & 0x04 == 0 {
+                if let Some(name) = paper_name(u32::from(paper)) {
+                    print.paper = name.to_string();
+                }
+                if (10..=400).contains(&scale) {
+                    print.scale = scale;
+                }
+                // fNoOrient, fPortrait
+                if flags & 0x42 == 0 {
+                    print.orientation = Orientation::Landscape;
+                }
+            }
+        }
+        0x01B0 => st.conds.block(&mut c)?,
+        0x01B1 => {
+            if !st.conds.rule(&mut c, &st.g.look, &st.g.links, |i| st.g.num_fmt(i))? {
+                report.warn(CF_SKIPPED);
+            }
+        }
+        0x087B => {
+            if !st.conds.more(&mut c, &st.g.look, |i| st.g.num_fmt(i)).unwrap_or(true) {
+                report.warn(CF_SKIPPED);
+            }
         }
         0x001C => report.warn("Cell comments in .xls files are not imported yet."),
-        0x00EC => report.warn("Pictures, charts and shapes in .xls files are not imported yet."),
-        0x01B0 | 0x0879 => report.warn("Conditional formatting in .xls files is not imported yet."),
+        0x00EC => st.shape = draw::shape(&c.rest(), &st.sheet),
+        // Obj: the kind of the object in the drawing record before it.
+        0x005D => {
+            c.skip(4)?;
+            match c.u16()? {
+                // A chart follows as a substream; a comment has a record of its own.
+                5 | 0x19 => {}
+                8 => {
+                    let blip = st.shape.1.and_then(|n| st.g.blips.get(n.checked_sub(1)?)?.as_ref());
+                    if let (Some((mime, data)), Some(anchor)) = (blip, st.shape.0.take()) {
+                        budget.text(data.len())?;
+                        st.sheet.images.push(Image { id: 0, anchor, data: data.clone(), mime: (*mime).into(), alt: String::new() });
+                    } else {
+                        report.warn("Some pictures (linked, grouped or in a metafile format) were skipped.");
+                    }
+                }
+                _ => report.warn("Shapes and form controls in .xls files are not imported yet."),
+            }
+        }
+        0x0879 => report.warn(CF_SKIPPED),
         0x01B2 => report.warn("Data validation in .xls files is not imported yet."),
         0x01B8 => report.warn("Hyperlinks in .xls files are not imported yet."),
         0x00B0 => report.warn("PivotTables in .xls files are not imported yet; their values were kept."),
