@@ -761,6 +761,10 @@ pub struct Settings {
     /// Keep contextual paragraph spacing inside legacy table cells (`allowSpaceOfSameStyleInTable`).
     /// Word ignores the layout override in compatibility mode 15, but the flag still round-trips.
     pub allow_space_of_same_style_in_table: bool,
+    /// The rest of a paragraph after a page break goes to the new page even when it is only the
+    /// paragraph mark, as in Word 97-2003 (`splitPgBreakAndParaMark`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split_page_break_and_mark: bool,
     /// Drawing grid spacing in points, across and down (View › Gridlines); ECMA-376's default is 1/8 inch.
     pub grid_h: f32,
     pub grid_v: f32,
@@ -896,6 +900,7 @@ impl Default for Settings {
             roman_fonts: Vec::new(),
             sum_paragraph_spacing: false,
             allow_space_of_same_style_in_table: false,
+            split_page_break_and_mark: false,
             grid_h: DEFAULT_GRID,
             grid_v: DEFAULT_GRID,
             math: None,

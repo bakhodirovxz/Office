@@ -1358,7 +1358,9 @@ fn table_contextual_spacing_compatibility_flag_round_trips() {
             let mut d = Document::new();
             d.settings.compat_mode = mode;
             d.settings.allow_space_of_same_style_in_table = allow;
+            d.settings.split_page_break_and_mark = allow;
             let r = rt(&d);
+            assert_eq!(r.settings.split_page_break_and_mark, allow);
             assert_eq!(r.settings.allow_space_of_same_style_in_table, allow);
             assert_eq!(r.settings.compat_mode, mode);
             if allow {
@@ -1367,7 +1369,8 @@ fn table_contextual_spacing_compatibility_flag_round_trips() {
                 let mut xml = String::new();
                 std::io::Read::read_to_string(&mut zip.by_name("word/settings.xml").unwrap(), &mut xml).unwrap();
                 // CT_Compat requires the boolean option before compatSetting.
-                assert!(xml.find("<w:allowSpaceOfSameStyleInTable").unwrap() < xml.find("<w:compatSetting").unwrap());
+                assert!(xml.find("<w:allowSpaceOfSameStyleInTable").unwrap() < xml.find("<w:splitPgBreakAndParaMark").unwrap());
+                assert!(xml.find("<w:splitPgBreakAndParaMark").unwrap() < xml.find("<w:compatSetting").unwrap());
             }
         }
     }

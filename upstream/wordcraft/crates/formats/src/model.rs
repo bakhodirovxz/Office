@@ -1680,7 +1680,7 @@ pub const BULLETS: [(char, &str); 3] = [('\u{F0B7}', "Symbol"), ('o', "Courier N
 /// The flow as ODF and RTF can say it: a page break inside a paragraph splits it, and the space
 /// between paragraphs of one style that want none is taken out of them (the flow's list items and
 /// text would share a style there).
-pub fn prepared(blocks: Vec<FBlock>, compat: u32) -> Vec<FBlock> {
+pub fn prepared(blocks: Vec<FBlock>, split_mark: bool) -> Vec<FBlock> {
     let mut out: Vec<FBlock> = Vec::with_capacity(blocks.len());
     let mut it = blocks.into_iter().peekable();
     let mut break_next = false;
@@ -1689,18 +1689,18 @@ pub fn prepared(blocks: Vec<FBlock>, compat: u32) -> Vec<FBlock> {
             FBlock::Table(mut t) => {
                 break_next = false;
                 for c in t.rows.iter_mut().flatten() {
-                    c.blocks = prepared(std::mem::take(&mut c.blocks), compat);
+                    c.blocks = prepared(std::mem::take(&mut c.blocks), split_mark);
                 }
                 out.push(FBlock::Table(t));
             }
             FBlock::Para(mut p) => {
                 p.page_break |= std::mem::take(&mut break_next);
                 let mut pieces = split_breaks(p);
-                // From Word 2013 a break that ends a paragraph starts the next one's page; before,
-                // the paragraph's end has a line of its own there.
+                // A break that ends a paragraph starts the next one's page; in a Word 97-2003
+                // document the paragraph's end has a line of its own there.
                 let next_para = matches!(it.peek(), Some(FBlock::Para(_)));
                 if pieces.len() > 1
-                    && compat >= 15
+                    && !split_mark
                     && next_para
                     && pieces.last().is_some_and(|l| l.is_empty() && l.section.is_none() && l.mark_ins.is_none() && l.mark_del.is_none())
                 {

@@ -21,6 +21,7 @@ const C_HPS_POS: u16 = 0x4845; // raised or lowered, half-points
 const C_ISS: u16 = 0x2A48; // superscript or subscript
 const C_DXA_SPACE: u16 = 0x8840; // character spacing, twips
 const C_CHAR_SCALE: u16 = 0x4852; // horizontal scale, percent
+const C_HPS_KERN: u16 = 0x484B; // smallest size that is kerned, half-points
 const C_FTC0: u16 = 0x4A4F; // font index
 const C_HIGHLIGHT: u16 = 0x2A0C;
 const C_ISTD: u16 = 0x4A30; // character style
@@ -189,6 +190,11 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
         C_CHAR_SCALE => {
             if let Some(v) = u16_of(prl).filter(|v| (1..=600).contains(v)) {
                 p.scale = Some(f32::from(v));
+            }
+        }
+        C_HPS_KERN => {
+            if let Some(v) = u16_of(prl) {
+                p.kern = Some(f32::from(v.min(3276)) / 2.0);
             }
         }
         C_FTC0 => {

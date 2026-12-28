@@ -919,7 +919,7 @@ pub fn iso_to_dttm(s: &str) -> Option<u32> {
 /// RTF text of a document.
 pub fn export(doc: &Document) -> String {
     let mut flow = model::from_doc_tracked(doc);
-    flow.blocks = model::prepared(std::mem::take(&mut flow.blocks), doc.settings.compat_mode);
+    flow.blocks = model::prepared(std::mem::take(&mut flow.blocks), doc.settings.split_page_break_and_mark);
     let base_font = flow.looks.of(Kind::Normal).fmt.font.unwrap_or_else(|| wordcraft_doc::styles::BODY_FONT.to_string());
     let mut w = Writer {
         t: Tables { fonts: vec![base_font], colors: Vec::new() },

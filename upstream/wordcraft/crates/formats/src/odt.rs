@@ -1280,7 +1280,7 @@ fn flow_sections(blocks: &[FBlock], last: &SectionProps) -> Vec<(SectionProps, s
 /// Write an `.odt` package.
 pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
     let mut flow = model::from_doc_tracked(doc);
-    flow.blocks = model::prepared(std::mem::take(&mut flow.blocks), doc.settings.compat_mode);
+    flow.blocks = model::prepared(std::mem::take(&mut flow.blocks), doc.settings.split_page_break_and_mark);
     let mut w = Writer { looks: flow.looks.clone(), comments: std::mem::take(&mut flow.comments), ..Default::default() };
     // Headers and footers are in styles.xml, with automatic styles of their own.
     let mut hw = Writer { looks: flow.looks.clone(), header: true, ..Default::default() };

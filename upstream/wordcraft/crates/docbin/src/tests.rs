@@ -965,6 +965,7 @@ fn header_story_becomes_part() {
     let part = doc.parts.get(&id).expect("part");
     assert!(part.blocks.iter().any(|b| b.as_para().is_some_and(|p| p.text.contains("Header text"))));
     assert_eq!(doc.settings.compat_mode, 11, "laid out as Word lays out a .doc");
+    assert!(doc.settings.split_page_break_and_mark && doc.settings.allow_space_of_same_style_in_table);
     assert_eq!(part.blocks.len(), 1, "the guard mark that ends the story is not a paragraph");
 }
 
@@ -2426,9 +2427,15 @@ fn contextual_spacing_position_and_superscript() {
     }
     assert_eq!((p.contextual_spacing, p.widow_control), (Some(true), Some(false)));
     let mut c = wordcraft_doc::CharProps::default();
-    for prl in crate::sprm::iter(&grpprl(&[(0x4845, &6i16.to_le_bytes()), (0x2A48, &[1]), (0x8840, &(-20i16).to_le_bytes()), (0x4852, &[90, 0])])) {
+    for prl in crate::sprm::iter(&grpprl(&[
+        (0x4845, &6i16.to_le_bytes()),
+        (0x2A48, &[1]),
+        (0x8840, &(-20i16).to_le_bytes()),
+        (0x4852, &[90, 0]),
+        (0x484B, &[2, 0]),
+    ])) {
         crate::fmt::apply_char(&mut c, &prl, &Default::default(), &[]);
     }
-    assert_eq!((c.position, c.spacing, c.scale), (Some(3.0), Some(-1.0), Some(90.0)));
+    assert_eq!((c.position, c.spacing, c.scale, c.kern), (Some(3.0), Some(-1.0), Some(90.0), Some(1.0)));
     assert_eq!(c.vert_align, Some(wordcraft_doc::props::VertAlign::Superscript));
 }

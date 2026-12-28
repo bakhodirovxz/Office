@@ -3583,6 +3583,19 @@ fn place_para_in_flow(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
     if pl.rp.before_auto && block == 0 {
         before = 0.0;
     }
+    // Text a "top and bottom" object pushes down keeps its whole space before, under the object
+    // (measured in Word, compatibility modes 12 and 15).
+    if before > 0.0 {
+        let line = pl.lines.first().map_or(0.0, |l| l.height);
+        let (left, right) = (pb.col_x(), pb.col_x() + pb.col_w());
+        for _ in 0..50 {
+            let blocks = |(r, whole, ..): &&WrapArea| {
+                *whole && r.x < right && r.right() > left && r.y < pb.y + before + line - 0.01 && r.bottom() > pb.y + 0.01
+            };
+            let Some(bottom) = pb.excl.iter().take(excl_mark).find(blocks).map(|(r, ..)| r.bottom()) else { break };
+            pb.y = bottom;
+        }
+    }
     pb.y += before;
     let mut applied_before = before;
     // Keep lines together: if it doesn't fit but would on an empty column, move it. Keep with
@@ -3742,7 +3755,11 @@ fn place_para_in_flow(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
             l1 += 1;
             if matches!(l.end, LineEnd::PageBreak | LineEnd::ColumnBreak) && !pb.web {
                 forced_break = Some(l.end);
-                if l.end == LineEnd::PageBreak && l1 + 1 == n && pl.lines.get(l1).is_some_and(|m| only_markers(p, m.start..m.stop)) {
+                if l.end == LineEnd::PageBreak
+                    && !ctx.doc.settings.split_page_break_and_mark
+                    && l1 + 1 == n
+                    && pl.lines.get(l1).is_some_and(|m| only_markers(p, m.start..m.stop))
+                {
                     l1 += 1;
                     mark_with_break = true;
                 }

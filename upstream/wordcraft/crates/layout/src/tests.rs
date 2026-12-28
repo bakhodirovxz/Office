@@ -835,6 +835,20 @@ fn an_empty_section_mark_stays_on_a_full_page() {
     assert_eq!(pages(false), 3);
 }
 
+/// Word 97-2003 (`splitPgBreakAndParaMark`): the paragraph mark after a page break takes a line of
+/// the new page.
+#[test]
+fn a_mark_after_a_page_break_goes_over_in_old_documents() {
+    let top = |split: bool| {
+        let mut d = Document::from_text(&format!("One{}\nTwo", wordcraft_doc::para::PAGE_BREAK));
+        d.settings.split_page_break_and_mark = split;
+        let l = lay(&d);
+        assert_eq!(l.pages.len(), 2);
+        l.caret(&Pos::body(1, 0)).unwrap().top
+    };
+    assert!(top(true) > top(false) + 10.0, "{} {}", top(true), top(false));
+}
+
 #[test]
 fn a_bookmark_after_a_page_break_takes_no_line() {
     // "Before", a page break, then a bookmark start (Word writes the next heading's TOC bookmark
@@ -4119,6 +4133,28 @@ fn top_and_bottom_float_pushes_its_own_first_line_down() {
     // The caret agrees with what is drawn.
     let c = l.caret(&Pos::body(0, 4)).unwrap();
     assert!((c.top - top).abs() < 2.0, "{c:?} vs {top}");
+}
+
+/// Measured in Word: the paragraph after a "top and bottom" object starts its space before under
+/// the object, less what the previous paragraph's space after covers.
+#[test]
+fn space_before_goes_under_a_top_and_bottom_object() {
+    use wordcraft_doc::para::{Anchor, Float, Wrap};
+    let gap = |before: f32, after: f32| {
+        let mut d = Document::from_text("Anchor\nNext");
+        d.format_paragraphs(&Pos::body(0, 0), &Pos::body(1, 0), &|p| (p.space_before, p.space_after) = (Some(0.0), Some(0.0))).unwrap();
+        d.format_paragraphs(&Pos::body(0, 0), &Pos::body(0, 0), &|p| p.space_after = Some(after)).unwrap();
+        d.format_paragraphs(&Pos::body(1, 0), &Pos::body(1, 0), &|p| p.space_before = Some(before)).unwrap();
+        let f = Float { wrap: Wrap::TopAndBottom, h_rel: Anchor::Column, v_rel: Anchor::Paragraph, y: 30.0, ..Default::default() };
+        d.insert_object(&Pos::body(0, 0), rect_shape(144.0, 60.0, f), &Default::default()).unwrap();
+        let l = lay(&d);
+        let r = shapes(&l.pages[0].items)[0];
+        l.caret(&Pos::body(1, 0)).unwrap().top - r.bottom()
+    };
+    let none = gap(0.0, 0.0);
+    for (before, after, want) in [(12.0, 0.0, 12.0), (100.0, 0.0, 100.0), (12.0, 10.0, 2.0), (10.0, 10.0, 0.0)] {
+        assert!((gap(before, after) - none - want).abs() < 0.1, "{before} after {after}: {}", gap(before, after) - none);
+    }
 }
 
 #[test]

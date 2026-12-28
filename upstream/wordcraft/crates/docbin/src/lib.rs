@@ -153,6 +153,9 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<Docume
 
     let mut doc = Document::new();
     doc.settings.compat_mode = COMPAT_MODE_DOC;
+    // How Word 97-2003 lays out; Word says so too when it saves a `.doc` as `.docx`.
+    doc.settings.allow_space_of_same_style_in_table = true;
+    doc.settings.split_page_break_and_mark = true;
     if let Some(core) = metadata::read(&mut comp) {
         doc.core = core;
     }
