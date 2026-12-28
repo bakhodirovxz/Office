@@ -1,11 +1,12 @@
 //! BIFF8 parsed formulas ([MS-XLS] 2.2.2, 2.5.198): reverse-Polish `Ptg` tokens back to an
 //! expression tree. Anything outside the common token set is reported as unsupported, and the
-//! caller keeps the cell's cached value instead.
+//! caller keeps the cell's cached value instead. `Links::wide` reads the BIFF12 form of the same
+//! tokens (`.xlsb`, [MS-XLSB] 2.5.97), whose rows, columns and strings are wider.
 
 use std::sync::Arc;
 
 use gridcraft_core::{CellError, CellRef};
-use gridcraft_formula::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, UnOp};
+use gridcraft_formula::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp};
 
 use super::ftab::FTAB;
 
@@ -16,12 +17,12 @@ const MAX_ARRAY: usize = 65_536;
 
 /// Why a formula could not be turned back into text.
 #[derive(Debug, PartialEq)]
-pub(super) struct Unsupported(pub &'static str);
+pub(crate) struct Unsupported(pub &'static str);
 
 /// Where the formula lives: refs in cell formulas store coordinates; shared formulas store
 /// row/column offsets for relative parts; names store offsets for 3-D refs too.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     Cell,
     Shared,
     Name,
@@ -30,7 +31,7 @@ pub(super) enum Mode {
 /// A supporting link ([MS-XLS] 2.4.271): only links to this workbook (and add-in function
 /// names) are resolved; external workbooks are never followed.
 #[derive(Default)]
-pub(super) struct SupBook {
+pub(crate) struct SupBook {
     pub internal: bool,
     pub addin: bool,
     pub names: Vec<String>,
@@ -38,15 +39,15 @@ pub(super) struct SupBook {
 
 /// XTI ([MS-XLS] 2.5.344): a supporting link and a range of its sheets.
 #[derive(Clone, Copy)]
-pub(super) struct Xti {
-    pub book: u16,
-    pub first: i16,
-    pub last: i16,
+pub(crate) struct Xti {
+    pub book: u32,
+    pub first: i32,
+    pub last: i32,
 }
 
 /// Workbook-level tables formulas refer to.
 #[derive(Default)]
-pub(super) struct Links {
+pub(crate) struct Links {
     /// Every sheet's name in BoundSheet8 order (including skipped chart/macro sheets).
     pub sheets: Vec<String>,
     /// Defined names (Lbl records), in order; `None` for names that can't be referenced.
@@ -55,9 +56,13 @@ pub(super) struct Links {
     pub skipped: Vec<bool>,
     pub books: Vec<SupBook>,
     pub xti: Vec<Xti>,
+    /// Tokens are in the BIFF12 form.
+    pub wide: bool,
+    /// Table id → table name and column names, for structured references (BIFF12 only).
+    pub tables: std::collections::HashMap<u32, (String, Vec<String>)>,
 }
 
-pub(super) fn function(iftab: u16) -> Option<(&'static str, i8)> {
+pub(crate) fn function(iftab: u16) -> Option<(&'static str, i8)> {
     FTAB.binary_search_by_key(&iftab, |(i, _, _)| *i).ok().and_then(|i| FTAB.get(i)).map(|(_, n, a)| (*n, *a))
 }
 
@@ -75,7 +80,7 @@ fn error_code(code: u8) -> Option<CellError> {
     })
 }
 
-pub(super) fn cell_error(code: u8) -> CellError {
+pub(crate) fn cell_error(code: u8) -> CellError {
     error_code(code).unwrap_or(CellError::NA)
 }
 
@@ -102,6 +107,10 @@ impl Bytes<'_> {
     fn u32(&mut self) -> Result<u32, Unsupported> {
         Ok(u32::from(self.u16()?) | (u32::from(self.u16()?) << 16))
     }
+    /// A row number: 32 bits in the wide form.
+    fn row(&mut self, wide: bool) -> Result<u32, Unsupported> {
+        if wide { self.u32() } else { self.u16().map(u32::from) }
+    }
     fn f64(&mut self) -> Result<f64, Unsupported> {
         let a: [u8; 8] = self.take(8)?.try_into().map_err(|_| TRUNC)?;
         Ok(f64::from_le_bytes(a))
@@ -121,42 +130,49 @@ fn col_field(v: u16) -> (u16, bool, bool) {
     (v & 0x3FFF, v & 0x4000 != 0, v & 0x8000 != 0)
 }
 
-/// One end of a reference. In `relative` (RgceLocRel) form the relative parts are offsets
-/// from `base`, wrapped into the BIFF8 grid (65,536 × 256).
-fn anchor(row: u16, col: u16, base: CellRef, relative: bool) -> Anchor {
-    let (c, col_rel, row_rel) = col_field(col);
-    let (r, c) = if relative {
-        let r = if row_rel { (u32::from(row).wrapping_add(base.row)) & 0xFFFF } else { u32::from(row) };
-        // A 14-bit signed offset; adding modulo 256 gives the same column either way.
-        let c = if col_rel { (u32::from(c).wrapping_add(base.col)) & 0xFF } else { u32::from(c) & 0xFF };
-        (r, c)
-    } else {
-        (u32::from(row), u32::from(c) & 0xFF)
-    };
-    Anchor { row: r, col: c, row_abs: !row_rel, col_abs: !col_rel }
+/// The last row and column of the grid references are stored for (also the wrap-around masks).
+fn grid(wide: bool) -> (u32, u32) {
+    if wide { (0xF_FFFF, 0x3FFF) } else { (0xFFFF, 0xFF) }
 }
 
-/// An area; a range spanning every BIFF8 row (or column) becomes a whole-column (row) ref.
-fn area(r0: u16, r1: u16, c0: u16, c1: u16, base: CellRef, relative: bool) -> RefKind {
-    let a = anchor(r0, c0, base, relative);
-    let b = anchor(r1, c1, base, relative);
-    if a.row == 0 && b.row == 0xFFFF {
-        return RefKind::Cols(a.col, a.col_abs, b.col, b.col_abs);
+/// One end of a reference. In `relative` (RgceLocRel) form the relative parts are offsets
+/// from `base`, wrapped into the grid (65,536 × 256 in BIFF8).
+fn anchor(row: u32, col: u16, base: CellRef, relative: bool, wide: bool) -> Anchor {
+    let (max_row, max_col) = grid(wide);
+    let (c, col_rel, row_rel) = col_field(col);
+    let offset = |v: u32, from: u32, on: bool| if relative && on { v.wrapping_add(from) } else { v };
+    // A 14-bit signed column offset; adding modulo the grid gives the same column either way.
+    Anchor {
+        row: offset(row, base.row, row_rel) & max_row,
+        col: offset(u32::from(c), base.col, col_rel) & max_col,
+        row_abs: !row_rel,
+        col_abs: !col_rel,
     }
-    if a.col == 0 && b.col == 0xFF {
-        return RefKind::Rows(a.row, a.row_abs, b.row, b.row_abs);
+}
+
+/// An area's coordinates; a range spanning every row (or column) becomes a whole-column (row) ref.
+fn area(t: &mut Bytes<'_>, base: CellRef, relative: bool, wide: bool) -> Result<RefKind, Unsupported> {
+    let (r0, r1, c0, c1) = (t.row(wide)?, t.row(wide)?, t.u16()?, t.u16()?);
+    let (max_row, max_col) = grid(wide);
+    let a = anchor(r0, c0, base, relative, wide);
+    let b = anchor(r1, c1, base, relative, wide);
+    if a.row == 0 && b.row == max_row {
+        return Ok(RefKind::Cols(a.col, a.col_abs, b.col, b.col_abs));
     }
-    RefKind::Range(a, b)
+    if a.col == 0 && b.col == max_col {
+        return Ok(RefKind::Rows(a.row, a.row_abs, b.row, b.row_abs));
+    }
+    Ok(RefKind::Range(a, b))
 }
 
 impl Links {
     fn sheet_sel(&self, ixti: u16) -> Result<Option<SheetSel>, Unsupported> {
         let x = self.xti.get(usize::from(ixti)).ok_or(Unsupported("reference to a missing sheet link"))?;
-        let book = self.books.get(usize::from(x.book)).ok_or(Unsupported("reference to a missing workbook link"))?;
+        let book = usize::try_from(x.book).ok().and_then(|i| self.books.get(i)).ok_or(Unsupported("reference to a missing workbook link"))?;
         if !book.internal {
             return Err(Unsupported("references to other workbooks (external links)"));
         }
-        let name = |i: i16| usize::try_from(i).ok().and_then(|i| self.sheets.get(i)).cloned();
+        let name = |i: i32| usize::try_from(i).ok().and_then(|i| self.sheets.get(i)).cloned();
         Ok(match (name(x.first), name(x.last)) {
             (Some(a), Some(_)) if x.first == x.last => Some(SheetSel::Named(a)),
             (Some(a), Some(b)) => Some(SheetSel::Span(a, b)),
@@ -165,9 +181,37 @@ impl Links {
         })
     }
 
+    /// PtgList ([MS-XLSB] 2.5.97.52): a structured reference to one of this workbook's tables.
+    fn table_ref(&self, t: &mut Bytes<'_>) -> Result<Expr, Unsupported> {
+        t.u16()?; // The sheet link: table ids are unique in the workbook.
+        let flags = t.u16()?;
+        let id = t.u32()?;
+        let (first, last) = (t.u16()?, t.u16()?);
+        let missing = Unsupported("references to tables that are missing");
+        let Some((table, columns)) = self.tables.get(&id) else { return Err(missing) };
+        let column = |i: u16| columns.get(usize::from(i)).cloned().ok_or(Unsupported("references to table columns that are missing"));
+        let (col_start, col_end) = match flags & 3 {
+            0 => (None, None),
+            1 => (Some(column(first)?), None),
+            _ => (Some(column(first)?), Some(column(last)?)),
+        };
+        let specifiers = match (flags >> 2) & 0x1F {
+            0x00 => vec![],
+            0x01 => vec![StructItem::All],
+            0x02 => vec![StructItem::Headers],
+            0x04 => vec![StructItem::Data],
+            0x06 => vec![StructItem::Headers, StructItem::Data],
+            0x08 => vec![StructItem::Totals],
+            0x0C => vec![StructItem::Data, StructItem::Totals],
+            0x10 => vec![StructItem::ThisRow],
+            _ => return Err(Unsupported("unknown parts of a table")),
+        };
+        Ok(Expr::Struct(StructRef { table: table.clone(), specifiers, col_start, col_end }))
+    }
+
     fn extern_name(&self, ixti: u16, index: u32) -> Result<String, Unsupported> {
         let x = self.xti.get(usize::from(ixti)).ok_or(Unsupported("reference to a missing name link"))?;
-        let book = self.books.get(usize::from(x.book)).ok_or(Unsupported("reference to a missing workbook link"))?;
+        let book = usize::try_from(x.book).ok().and_then(|i| self.books.get(i)).ok_or(Unsupported("reference to a missing workbook link"))?;
         if !book.internal && !book.addin {
             return Err(Unsupported("names in other workbooks (external links)"));
         }
@@ -215,13 +259,14 @@ fn push(stack: &mut Stack, kids: usize, e: Expr) -> Result<(), Unsupported> {
 
 /// Decodes `rgce` (tokens) with `rgcb` (the extra data for array constants) evaluated at
 /// `base`. Returns the expression or why it can't be represented.
-pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links: &Links) -> Result<Expr, Unsupported> {
+pub(crate) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links: &Links) -> Result<Expr, Unsupported> {
     if rgce.len() > MAX_RGCE {
         return Err(Unsupported("formula too long"));
     }
     let mut t = Bytes { b: rgce, pos: 0 };
     let mut extra = Bytes { b: rgcb, pos: 0 };
     let mut stack: Stack = Vec::new();
+    let wide = links.wide;
     while t.pos < rgce.len() {
         let ptg = t.u8()?;
         let mut kids = 0usize;
@@ -265,8 +310,7 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
             }
             0x16 => push(&mut stack, kids, Expr::Missing)?,
             0x17 => {
-                let cch = usize::from(t.u8()?);
-                let high = t.u8()? & 1 != 0;
+                let (cch, high) = if wide { (usize::from(t.u16()?), true) } else { (usize::from(t.u8()?), t.u8()? & 1 != 0) };
                 push(&mut stack, kids, Expr::Text(Arc::from(t.chars(cch, high)?)))?;
             }
             0x19 => {
@@ -299,8 +343,8 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
                 push(&mut stack, kids, Expr::Number(n))?;
             }
             0x20 => {
-                t.take(7)?;
-                push(&mut stack, kids, array_constant(&mut extra)?)?;
+                t.take(if wide { 14 } else { 7 })?;
+                push(&mut stack, kids, array_constant(&mut extra, wide)?)?;
             }
             0x21 => {
                 let iftab = t.u16()?;
@@ -342,20 +386,19 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
                 push(&mut stack, kids, Expr::Name(name.clone()))?;
             }
             0x24 | 0x2C => {
-                let (r, c) = (t.u16()?, t.u16()?);
-                let a = anchor(r, c, base, id == 0x2C);
+                let (r, c) = (t.row(wide)?, t.u16()?);
+                let a = anchor(r, c, base, id == 0x2C, wide);
                 push(&mut stack, kids, Expr::Ref(Reference { sheet: SheetSel::Current, kind: RefKind::Cell(a) }))?;
             }
             0x25 | 0x2D => {
-                let (r0, r1, c0, c1) = (t.u16()?, t.u16()?, t.u16()?, t.u16()?);
-                let kind = area(r0, r1, c0, c1, base, id == 0x2D);
+                let kind = area(&mut t, base, id == 0x2D, wide)?;
                 push(&mut stack, kids, Expr::Ref(Reference { sheet: SheetSel::Current, kind }))?;
             }
             0x26 => {
                 // PtgMemArea: a cache of the sub-expression that follows; skip its extra data.
                 t.take(6)?;
-                let n = usize::from(extra.u16()?);
-                extra.take(n.checked_mul(8).ok_or(TRUNC)?)?;
+                let (n, size) = if wide { (extra.u32()? as usize, 16) } else { (usize::from(extra.u16()?), 8) };
+                extra.take(n.checked_mul(size).ok_or(TRUNC)?)?;
             }
             0x27 | 0x28 => {
                 t.take(6)?;
@@ -364,11 +407,11 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
                 t.take(2)?;
             }
             0x2A => {
-                t.take(4)?;
+                t.take(if wide { 6 } else { 4 })?;
                 push(&mut stack, kids, Expr::Error(CellError::Ref))?;
             }
             0x2B => {
-                t.take(8)?;
+                t.take(if wide { 12 } else { 8 })?;
                 push(&mut stack, kids, Expr::Error(CellError::Ref))?;
             }
             0x39 => {
@@ -378,8 +421,8 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
             }
             0x3A => {
                 let ixti = t.u16()?;
-                let (r, c) = (t.u16()?, t.u16()?);
-                let a = anchor(r, c, base, mode == Mode::Name);
+                let (r, c) = (t.row(wide)?, t.u16()?);
+                let a = anchor(r, c, base, mode == Mode::Name, wide);
                 push(
                     &mut stack,
                     kids,
@@ -391,8 +434,7 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
             }
             0x3B => {
                 let ixti = t.u16()?;
-                let (r0, r1, c0, c1) = (t.u16()?, t.u16()?, t.u16()?, t.u16()?);
-                let kind = area(r0, r1, c0, c1, base, mode == Mode::Name);
+                let kind = area(&mut t, base, mode == Mode::Name, wide)?;
                 push(
                     &mut stack,
                     kids,
@@ -403,15 +445,22 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
                 )?;
             }
             0x3C => {
-                t.take(6)?;
+                t.take(if wide { 8 } else { 6 })?;
                 push(&mut stack, kids, Expr::Error(CellError::Ref))?;
             }
             0x3D => {
-                t.take(10)?;
+                t.take(if wide { 14 } else { 10 })?;
                 push(&mut stack, kids, Expr::Error(CellError::Ref))?;
             }
             0x01 => return Err(Unsupported("nested shared or array formula reference")),
             0x02 => return Err(Unsupported("what-if data tables")),
+            0x18 if wide => {
+                if t.u8()? != 0x19 {
+                    return Err(Unsupported("natural-language formulas"));
+                }
+                let e = links.table_ref(&mut t)?;
+                push(&mut stack, kids, e)?;
+            }
             0x18 => return Err(Unsupported("natural-language formulas")),
             _ => return Err(Unsupported("unknown formula token")),
         }
@@ -426,11 +475,21 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
     Ok(e)
 }
 
+fn number(b: &mut Bytes<'_>) -> Result<Expr, Unsupported> {
+    let n = b.f64()?;
+    if n.is_finite() { Ok(Expr::Number(n)) } else { Err(Unsupported("invalid number constant")) }
+}
+
 /// PtgExtraArray ([MS-XLS] 2.5.198.59): an array constant's values in row-major order.
-fn array_constant(b: &mut Bytes<'_>) -> Result<Expr, Unsupported> {
-    let cols = usize::from(b.u8()?) + 1;
-    let rows = usize::from(b.u16()?) + 1;
-    if cols.saturating_mul(rows) > MAX_ARRAY {
+/// The wide form counts rows first, in 32 bits, and numbers its value kinds differently.
+fn array_constant(b: &mut Bytes<'_>, wide: bool) -> Result<Expr, Unsupported> {
+    let (rows, cols) = if wide {
+        (b.u32()? as usize, b.u32()? as usize)
+    } else {
+        let cols = usize::from(b.u8()?) + 1;
+        (usize::from(b.u16()?) + 1, cols)
+    };
+    if rows == 0 || cols == 0 || cols.saturating_mul(rows) > MAX_ARRAY {
         return Err(Unsupported("array constant too large"));
     }
     let mut out = Vec::with_capacity(rows);
@@ -438,18 +497,29 @@ fn array_constant(b: &mut Bytes<'_>) -> Result<Expr, Unsupported> {
         let mut row = Vec::with_capacity(cols);
         for _ in 0..cols {
             let kind = b.u8()?;
+            if wide {
+                row.push(match kind {
+                    0x00 => number(b)?,
+                    0x01 => {
+                        let cch = usize::from(b.u16()?);
+                        Expr::Text(Arc::from(b.chars(cch, true)?))
+                    }
+                    0x02 => Expr::Bool(b.u8()? != 0),
+                    0x04 => {
+                        let e = b.u8()?;
+                        b.take(3)?;
+                        Expr::Error(error_code(e).ok_or(Unsupported("unknown error constant"))?)
+                    }
+                    _ => return Err(Unsupported("unknown array constant value")),
+                });
+                continue;
+            }
             row.push(match kind {
                 0x00 => {
                     b.take(8)?;
                     Expr::Missing
                 }
-                0x01 => {
-                    let n = b.f64()?;
-                    if !n.is_finite() {
-                        return Err(Unsupported("invalid number constant"));
-                    }
-                    Expr::Number(n)
-                }
+                0x01 => number(b)?,
                 0x02 => {
                     let cch = usize::from(b.u16()?);
                     let high = b.u8()? & 1 != 0;
@@ -493,6 +563,7 @@ mod tests {
                 Xti { book: 2, first: 0, last: 0 },
                 Xti { book: 0, first: -1, last: -1 },
             ],
+            ..Links::default()
         }
     }
 

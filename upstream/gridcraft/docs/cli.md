@@ -8,12 +8,12 @@ column widths, row heights and defined names; fonts, fills, borders, charts and 
 not imported yet. Import warnings go to stderr. Convert to `.xlsx` to save; `.xls` output is not
 supported.
 
-`.xlsb` files support [worksheet data import](xlsb-import.md). Formula cells use their last saved
-values; source formatting and other workbook features are omitted. Import warnings go to stderr.
+`.xlsb` files are [imported](xlsb-import.md) with their formulas, formats and charts, without macros
+and PivotTables. Import warnings go to stderr.
 Convert to `.xlsx` to save the imported workbook; XLSB output is not supported.
 
-`.ods` files support [worksheet data import](ods-import.md). Formula cells use their last saved
-values; source formatting and other workbook features are omitted. Import warnings go to stderr.
+`.ods` files are [imported](ods-import.md) with their formulas, formats and charts. Import warnings
+go to stderr.
 Convert to `.xlsx` to save the imported workbook; ODS output is not supported.
 
 ```sh

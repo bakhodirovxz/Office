@@ -11,7 +11,7 @@
 //! Encrypted workbooks and pre-BIFF8 versions are refused.
 
 mod draw;
-mod formula;
+pub(crate) mod formula;
 mod ftab;
 mod look;
 mod records;
@@ -321,9 +321,9 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Resul
             0x0017 => {
                 let n = usize::from(c.u16()?);
                 for _ in 0..n.min(c.remaining() / 6) {
-                    let book = c.u16()?;
-                    let first = c.u16()? as i16;
-                    let last = c.u16()? as i16;
+                    let book = u32::from(c.u16()?);
+                    let first = i32::from(c.u16()? as i16);
+                    let last = i32::from(c.u16()? as i16);
                     g.links.xti.push(Xti { book, first, last });
                 }
             }

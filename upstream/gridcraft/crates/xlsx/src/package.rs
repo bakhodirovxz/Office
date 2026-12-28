@@ -23,6 +23,8 @@ pub struct Package<'a> {
     /// Lower-case normalized part name → zip index.
     names: HashMap<String, usize>,
     total: u64,
+    /// Parts given in place of the zip's own (see [`Package::replace`]).
+    replaced: HashMap<String, Vec<u8>>,
 }
 
 /// A relationship.
@@ -59,11 +61,17 @@ impl<'a> Package<'a> {
                 names.entry(normalize(&n)).or_insert(i);
             }
         }
-        Ok(Package { zip, names, total: 0 })
+        Ok(Package { zip, names, total: 0, replaced: HashMap::new() })
     }
 
     pub fn has(&self, part: &str) -> bool {
-        self.names.contains_key(&normalize(part))
+        let part = normalize(part);
+        self.replaced.contains_key(&part) || self.names.contains_key(&part)
+    }
+
+    /// Reads of `part` give `data` from now on: a binary part put in the form the readers know.
+    pub fn replace(&mut self, part: &str, data: Vec<u8>) {
+        self.replaced.insert(normalize(part), data);
     }
 
     /// Reads a part's bytes; `Ok(None)` when it doesn't exist.
@@ -73,6 +81,9 @@ impl<'a> Package<'a> {
 
     /// Reads a small metadata part without allowing it to expand to the general part limit.
     pub fn read_limited(&mut self, part: &str, maximum: u64) -> Result<Option<Vec<u8>>, IoError> {
+        if let Some(data) = self.replaced.get(&normalize(part)) {
+            return Ok(Some(data.clone()));
+        }
         let maximum = maximum.min(MAX_PART);
         let Some(&idx) = self.names.get(&normalize(part)) else {
             return Ok(None);

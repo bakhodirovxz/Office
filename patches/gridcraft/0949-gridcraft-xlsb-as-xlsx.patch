@@ -1,0 +1,2977 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] xlsx: an .xlsb opens with everything an .xlsx does
+
+The binary workbook, sheet, style, string, comment and table parts are checked and rewritten in
+memory as the XML of an .xlsx package, which the .xlsx reader then reads with the parts that are XML
+in both. The .xls formula decoder also reads the wider BIFF12 tokens. Written from [MS-XLSB].
+---
+
+diff --git a/README.md b/README.md
+index ef9b906f..fc31eaa3 100644
+--- a/README.md
++++ b/README.md
+@@ -88,7 +88,7 @@
+   tables, conditional formats, validation, comments, hyperlinks, charts, pictures, sparklines,
+   pivot tables and print settings round-trip. CSV and TSV too.
+   Legacy 97-2003 `.xls` workbooks open with their values, formulas and number formats (formatting and objects not yet).
+-  [XLSB worksheet data can be imported](docs/xlsb-import.md), using saved values instead of formulas.
++  [XLSB workbooks can be imported](docs/xlsb-import.md) with their formulas, formats and charts.
+   [ODS worksheet data can be imported](docs/ods-import.md), using saved values instead of formulas.
+   [Static pictures can live inside cells](docs/cell-pictures.md), fitting their size and moving with the data.
+ - **Capable.** A dependency-graph calculation engine with dynamic arrays and spilling,
+@@ -187,7 +187,7 @@ egui frontend is a separate crate, so the UI can be swapped without touching the
+ |---|---|
+ | L0 | `core` (addresses, values, errors, dates, input parsing) · `numfmt` (number format codes) |
+ | L1 | `formula` (lexer, parser, printer, reference adjustment) · `functions` (worksheet function library) |
+-| L2 | `model` (workbook, sheets, copy-on-write cells, styles, tables, charts…) · `calc` (dependency graph, evaluator, dynamic arrays) · `xlsx` (XLSX, CSV, plus XLSB and ODS data import) |
++| L2 | `model` (workbook, sheets, copy-on-write cells, styles, tables, charts…) · `calc` (dependency graph, evaluator, dynamic arrays) · `xlsx` (XLSX, CSV, plus XLSB and ODS import) |
+ | L3 | `chart` (toolkit-free chart layout and rendering) |
+ | L5 | `engine` (session, commands, history, clipboard, fill, sort, filter, file I/O) |
+ | L6 | `ui-egui` (spreadsheet UI, control channel) · `mcp` (MCP server) |
+diff --git a/crates/engine/src/cmd/file.rs b/crates/engine/src/cmd/file.rs
+index b37161ce..479030f2 100644
+--- a/crates/engine/src/cmd/file.rs
++++ b/crates/engine/src/cmd/file.rs
+@@ -8,7 +8,7 @@ use crate::DocState;
+ pub fn specs() -> Vec<CommandSpec> {
+     vec![
+         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
+-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64} (| {name, staged: true}: host-internal, the bytes an app put in `Session::staged_file`), plus {password} for a password-protected workbook and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
++        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64} (| {name, staged: true}: host-internal, the bytes an app put in `Session::staged_file`), plus {password} for a password-protected workbook and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls, xlsb and ods import, csv, tsv, txt, json)", always, open),
+         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension)", has_doc, save),
+         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet)", has_doc, save_as),
+         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64}", has_doc, save_bytes),
+diff --git a/crates/engine/src/io.rs b/crates/engine/src/io.rs
+index 14b5f191..cf8a23fe 100644
+--- a/crates/engine/src/io.rs
++++ b/crates/engine/src/io.rs
+@@ -174,7 +174,7 @@ fn open_plain(name: &str, bytes: &[u8], csv_as_text: bool, loc: NumLocale) -> Re
+     if let Some(import) = import {
+         let read = if import == FileKind::Ods { gridcraft_xlsx::read_ods } else { gridcraft_xlsx::read_xlsb };
+         let (wb, report) = read(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
+-        return Ok((wb, report.warnings, false));
++        return Ok((wb, report.warnings, report.calculated));
+     }
+     // Text named `.xlsx` is read as text.
+     if sniffed == gridcraft_xlsx::Format::Xlsx || (kind == Some(FileKind::Xlsx) && sniffed != gridcraft_xlsx::Format::Csv) {
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index d60882b4..96e4a8e6 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -2515,7 +2515,7 @@ fn ink_strokes_and_ink_to_shape() {
+ }
+ 
+ #[test]
+-fn xlsb_import_keeps_cached_values_and_reports_limits() {
++fn xlsb_import_calculates_and_reports_limits() {
+     let bytes = xlsb_fixture();
+     assert_eq!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Xlsb);
+     for name in ["source.xlsb", "source.xlsx"] {
+@@ -2527,9 +2527,9 @@ fn xlsb_import_keeps_cached_values_and_reports_limits() {
+         assert!(s.doc().unwrap().display_title().ends_with(".xlsx"));
+         assert_eq!(v(&s, "A1"), Value::Number(42.0));
+         assert_eq!(v(&s, "B1"), Value::from("Original data"));
+-        assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A1").unwrap()).unwrap().formula.is_none());
++        assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A1").unwrap()).unwrap().formula.is_some());
+         s.execute("cell.set", json!({"cell": "B1", "input": "Changed"})).unwrap();
+-        assert_eq!(v(&s, "A1"), Value::Number(42.0)); // Imported formula caches are constants.
++        assert_eq!(v(&s, "A1"), Value::Number(42.0));
+         let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+         s.execute("file.open", json!({"name": "imported.xlsx", "base64": saved["base64"]})).unwrap();
+         assert_eq!(v(&s, "A1"), Value::Number(42.0));
+diff --git a/crates/mcp/src/tools.rs b/crates/mcp/src/tools.rs
+index e6322f01..cf818d87 100644
+--- a/crates/mcp/src/tools.rs
++++ b/crates/mcp/src/tools.rs
+@@ -329,7 +329,7 @@ pub fn tool_definitions() -> Vec<Value> {
+         tool(
+             "open_workbook",
+             "Open workbook",
+-            "Open a workbook file (.xlsx, .xlsm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json) and make it active. Excel 97-2003 .xls imports values, formulas and number formats; XLSB and ODS import worksheet data and cached formula values only; check the returned warnings.",
++            "Open a workbook file (.xlsx, .xlsm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json) and make it active. Excel 97-2003 .xls imports values, formulas and number formats; XLSB and ODS open with their formulas, formats and charts, without macros; check the returned warnings.",
+             obj(json!({"path": string("File path")}), &["path"]),
+             false,
+         ),
+diff --git a/crates/model/src/lib.rs b/crates/model/src/lib.rs
+index f1cb0c63..7c09b676 100644
+--- a/crates/model/src/lib.rs
++++ b/crates/model/src/lib.rs
+@@ -4,7 +4,7 @@
+ #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+ #![forbid(unsafe_code)]
+ 
+-mod b64;
++pub mod b64;
+ pub mod cell;
+ mod cellmap;
+ pub mod features;
+diff --git a/crates/xlsx/src/lib.rs b/crates/xlsx/src/lib.rs
+index e6263536..7de4a362 100644
+--- a/crates/xlsx/src/lib.rs
++++ b/crates/xlsx/src/lib.rs
+@@ -1,4 +1,4 @@
+-//! GridCraft file formats: XLSX (transitional and strict) and CSV import/export, plus XLSB and ODS data import
++//! GridCraft file formats: XLSX (transitional and strict) and CSV import/export, plus XLS, XLSB and ODS import
+ //! and legacy Excel 97-2003 `.xls` (BIFF8) import, and password-encrypted workbooks (Agile and Standard encryption).
+ //!
+ //! Clean-room implementation from ECMA-376 / ISO/IEC 29500 and observed behaviour. All entry
+diff --git a/crates/xlsx/src/package.rs b/crates/xlsx/src/package.rs
+index b02eddfe..c7b709e1 100644
+--- a/crates/xlsx/src/package.rs
++++ b/crates/xlsx/src/package.rs
+@@ -23,6 +23,8 @@ pub struct Package<'a> {
+     /// Lower-case normalized part name → zip index.
+     names: HashMap<String, usize>,
+     total: u64,
++    /// Parts given in place of the zip's own (see [`Package::replace`]).
++    replaced: HashMap<String, Vec<u8>>,
+ }
+ 
+ /// A relationship.
+@@ -59,11 +61,17 @@ impl<'a> Package<'a> {
+                 names.entry(normalize(&n)).or_insert(i);
+             }
+         }
+-        Ok(Package { zip, names, total: 0 })
++        Ok(Package { zip, names, total: 0, replaced: HashMap::new() })
+     }
+ 
+     pub fn has(&self, part: &str) -> bool {
+-        self.names.contains_key(&normalize(part))
++        let part = normalize(part);
++        self.replaced.contains_key(&part) || self.names.contains_key(&part)
++    }
++
++    /// Reads of `part` give `data` from now on: a binary part put in the form the readers know.
++    pub fn replace(&mut self, part: &str, data: Vec<u8>) {
++        self.replaced.insert(normalize(part), data);
+     }
+ 
+     /// Reads a part's bytes; `Ok(None)` when it doesn't exist.
+@@ -73,6 +81,9 @@ impl<'a> Package<'a> {
+ 
+     /// Reads a small metadata part without allowing it to expand to the general part limit.
+     pub fn read_limited(&mut self, part: &str, maximum: u64) -> Result<Option<Vec<u8>>, IoError> {
++        if let Some(data) = self.replaced.get(&normalize(part)) {
++            return Ok(Some(data.clone()));
++        }
+         let maximum = maximum.min(MAX_PART);
+         let Some(&idx) = self.names.get(&normalize(part)) else {
+             return Ok(None);
+diff --git a/crates/xlsx/src/passthrough.rs b/crates/xlsx/src/passthrough.rs
+index dd881c1e..80f1b948 100644
+--- a/crates/xlsx/src/passthrough.rs
++++ b/crates/xlsx/src/passthrough.rs
+@@ -173,7 +173,7 @@ fn rewritten(r: &PreservedRel) -> bool {
+     !r.external && REWRITTEN.contains(&kind(&r.rel_type).to_ascii_lowercase().as_str())
+ }
+ 
+-fn rels_part_name(part: &str) -> String {
++pub(crate) fn rels_part_name(part: &str) -> String {
+     let (dir, file) = package::split_dir(part);
+     if dir.is_empty() { format!("_rels/{file}.rels") } else { format!("{dir}/_rels/{file}.rels") }
+ }
+diff --git a/crates/xlsx/src/tests/xlsb_tests.rs b/crates/xlsx/src/tests/xlsb_tests.rs
+index 969a3807..951d9066 100644
+--- a/crates/xlsx/src/tests/xlsb_tests.rs
++++ b/crates/xlsx/src/tests/xlsb_tests.rs
+@@ -60,7 +60,7 @@ fn cell(id: u16, col: u32, value: &[u8]) -> Vec<u8> {
+     if (8..=11).contains(&id) {
+         data.extend([0; 2]); // Formula flags.
+         data.extend(3u32.to_le_bytes());
+-        data.extend([0x1e, 1, 0]); // Original PtgInt(1); ignored because we import the cache.
++        data.extend([0x1e, 1, 0]); // PtgInt(1); its result is not the saved one, so the two can be told apart.
+         data.extend(0u32.to_le_bytes());
+     }
+     record(id, &data)
+@@ -172,11 +172,14 @@ fn xlsb_scalar_caches_rk_unicode_visibility_and_epochs_survive_xlsx_save() {
+         assert_eq!(wb.sheets[1].visibility, Visibility::Hidden);
+         assert_eq!(wb.sheets[0].cells.len(), 14);
+         assert_eq!(wb.sheets[0].merges, vec![RangeRef::new(CellRef::new(5, 0), CellRef::new(6, 1))]);
+-        assert!(report.warnings.iter().any(|w| w.contains("will not recalculate") && w.contains("may display as numbers")));
++        assert!(report.warnings.iter().any(|w| w.contains("XLSB saving is not supported")));
+         for (col, expected) in expected.iter().enumerate() {
+             assert_eq!(&wb.sheets[0].value(CellRef::new(2, col as u32)), expected);
+         }
+-        assert!(wb.sheets[0].cells.iter().all(|(_, c)| c.formula.is_none()));
++        for (pos, c) in wb.sheets[0].cells.iter() {
++            let formula = c.formula.as_ref().map(|f| f.text().into_owned());
++            assert_eq!(formula.as_deref(), (10..=13).contains(&pos.col).then_some("1"), "{pos:?}");
++        }
+         let (roundtrip, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+         assert_eq!(roundtrip.date_system, wb.date_system);
+         for (col, expected) in expected.iter().enumerate() {
+@@ -324,3 +327,341 @@ fn xlsb_phonetic_runs_use_documented_size_and_tolerate_padding() {
+     }
+     assert!(read_xlsb(&file(&worksheet(&[row(0), cell(62, 0, &phonetic(2, 12))].concat(), &[]))).is_err());
+ }
++
++/// Bytes written as hex, spaces ignored. The records below have the layout Excel 2019 writes.
++fn hx(s: &str) -> Vec<u8> {
++    let digits: Vec<u32> = s.chars().filter_map(|c| c.to_digit(16)).collect();
++    digits.chunks(2).map(|d| (d[0] * 16 + d[1]) as u8).collect()
++}
++/// A formula cell with a number for its saved result: value, flags, tokens, extra data.
++fn formula(col: u32, result: f64, rgce: &str, rgcb: &str) -> Vec<u8> {
++    record(9, &[&col.to_le_bytes()[..], &[0; 4], &result.to_le_bytes(), &[0; 2], &parsed(rgce, rgcb)].concat())
++}
++fn parsed(rgce: &str, rgcb: &str) -> Vec<u8> {
++    let (rgce, rgcb) = (hx(rgce), hx(rgcb));
++    [&(rgce.len() as u32).to_le_bytes()[..], &rgce, &(rgcb.len() as u32).to_le_bytes(), &rgcb].concat()
++}
++fn range(r0: u32, r1: u32, c0: u32, c1: u32) -> Vec<u8> {
++    [r0, r1, c0, c1].iter().flat_map(|n| n.to_le_bytes()).collect()
++}
++
++/// A package with styles, a comments part and a table beside the usual parts.
++fn full_package(book: &[u8], sheet: &[u8], styles: &[u8], comments: &[u8], table: &[u8]) -> Vec<u8> {
++    let office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
++    let rels = RELS
++        .replace("</Relationships>", &format!("<Relationship Id=\"st\" Type=\"{office}/styles\" Target=\"../data/styles.bin\"/></Relationships>"));
++    let sheet_rels = format!(
++        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"c\" Type=\"{office}/comments\" Target=\"comments.bin\"/><Relationship Id=\"t\" Type=\"{office}/table\" Target=\"table.bin\"/><Relationship Id=\"l\" Type=\"{office}/hyperlink\" Target=\"https://example.com/\" TargetMode=\"External\"/><Relationship Id=\"p\" Type=\"{office}/printerSettings\" Target=\"printer.bin\"/></Relationships>"
++    );
++    make_zip(&[
++        ("[Content_Types].xml", TYPES.as_bytes()),
++        ("_rels/.rels", ROOT.as_bytes()),
++        ("records/book.bin", book),
++        ("records/_rels/book.bin.rels", rels.as_bytes()),
++        ("data/one.bin", sheet),
++        ("data/_rels/one.bin.rels", sheet_rels.as_bytes()),
++        ("data/two.bin", &worksheet(&[], &[])),
++        ("data/styles.bin", styles),
++        ("data/comments.bin", comments),
++        ("data/table.bin", table),
++        ("data/printer.bin", b"not a part we keep"),
++        ("text/strings.bin", &sst()),
++    ])
++}
++
++fn excel_like() -> Vec<u8> {
++    let color = "05 ff 0000 ff0000 ff"; // Red.
++    // The name of a newer function, a name of the second sheet and one of the workbook.
++    let name = |flags: u32, scope: u32, name: &str, f: &[u8]| {
++        record(39, &[&flags.to_le_bytes()[..], &[0], &scope.to_le_bytes(), &wide(name), f, &[0xff; 4]].concat())
++    };
++    let tail = [
++        record(357, &[]),
++        record(362, &hx("02000000 00000000 00000000 00000000 00000000 01000000 01000000")),
++        name(0x0002_000b, u32::MAX, "_xlfn.IFS", &parsed("1c1d", "")),
++        name(0, 1, "Local", &parsed("3a 0100 01000000 0000", "")),
++        name(0, u32::MAX, "Rate", &parsed("1e0700 1e6400 06", "")),
++        name(0x20, 0, "Print_Area", &parsed("3b 0000 00000000 13000000 0000 0700", "")),
++        record(157, &hx("35ea0200 00000000 32000000 7b14ae47e17a843f 0c000000 6e00")),
++    ];
++    let mut book = book(false);
++    book.truncate(book.len() - record(132, &[]).len());
++    book.extend(tail.concat());
++    book.extend(record(132, &[]));
++
++    let styles = [
++        record(278, &[]),
++        record(615, &hx("01000000")),
++        record(44, &[&hx("a600")[..], &wide("0.0\" m\"")].concat()),
++        record(616, &[]),
++        record(611, &hx("02000000")),
++        record(43, &[&hx("dc00 0000 9001 0000 00 02 00 00 0701000000000000 02")[..], &wide("Calibri")].concat()),
++        record(43, &[&hx(&format!("1801 0a00 bc02 0000 02 02 00 00 {color} 00"))[..], &wide("Arial")].concat()),
++        record(612, &[]),
++        record(603, &hx("02000000")),
++        record(45, &hx(&format!("00000000 {0} {0} {1}", "0100000000000000", "00".repeat(48)))),
++        record(45, &hx(&format!("01000000 {color} 0100000000000000 {}", "00".repeat(48)))),
++        record(604, &[]),
++        record(613, &hx("02000000")),
++        record(46, &hx(&"00".repeat(51))),
++        record(46, &hx(&format!("00 0200 {color} {}", "00".repeat(40)))),
++        record(614, &[]),
++        record(617, &hx("02000000")),
++        record(47, &hx("0000 0000 0000 0000 0000 00 00 1010 0000")),
++        // Centred, wrapped, unlocked, turned by 45 degrees.
++        record(47, &hx("0000 a600 0100 0100 0100 2d 00 4a00 0000")),
++        record(618, &[]),
++        record(505, &hx("01000000")),
++        // Yellow fill, bold, a number format of its own.
++        record(507, &hx("0080 0000 0300 0200 0c00 05ff0000ffff00ff 1900 0600 bc02 2600 0800 0100 3000")),
++        record(506, &[]),
++        record(279, &[]),
++    ]
++    .concat();
++
++    let shared = "01 00000000";
++    let mut cells = row(0);
++    cells.extend(formula(0, 7.0, shared, "00000000")); // A1:A2 share =$C1*2.
++    cells.extend(record(427, &[range(0, 1, 0, 0), parsed("4c 00000000 0280 1e0200 05", "")].concat()));
++    cells.extend(formula(1, 2.0, shared, "01000000")); // {=SUM({1,2})} in B1.
++    let extra = "01000000 02000000 00 000000000000f03f 00 0000000000000040";
++    cells.extend(record(426, &[range(0, 0, 1, 1), vec![0], parsed(&format!("60 {} 22 01 0400", "00".repeat(14)), extra)].concat()));
++    cells.extend(formula(2, 0.0, "23 01000000 1d01 1e0500 42 03 ff00", "")); // =IFS(TRUE,5), called by name.
++    cells.extend(formula(3, 0.0, "1819 0000 4106 01000000 0100 0100", "")); // =Tab[[#This Row],[Q]]
++    cells.extend(formula(4, 0.0, "23 03000000 1e0000 41 e001", "")); // =IFERROR(Rate,0)
++    cells.extend(formula(5, 0.0, "3a 0000 ffff0f00 ffff 25 00000000 ffff0f00 0000 0100 22 02 0400", "")); // The last cell and whole columns.
++    cells.extend(formula(6, 4.0, "39 0900 01000000", "")); // A link that isn't there.
++    // Row 2: 30 pt high by hand, level 1; a styled empty cell.
++    cells.extend(record(0, &hx("01000000 00000000 5802 00 21 00 00000000")));
++    cells.extend(formula(0, 8.0, shared, "00000000"));
++    cells.extend(record(1, &hx("01000000 01000000")));
++
++    let base = range(2, 11, 0, 0);
++    let tail = [
++        record(161, &range(0, 8, 0, 0)),
++        record(163, &hx("00000000 0000")),
++        record(172, &hx("01000000")),
++        record(174, &hx("04 04 0000000000000840")),
++        record(174, &[&hx("06 02 0000000000000000")[..], &wide("v*")].concat()),
++        record(173, &[]),
++        record(164, &[]),
++        record(162, &[]),
++        record(678, &[&hx("a0860100")[..], &[0; 64], &hx("02000000 0102 02000000 0304"), &wide("SHA-512")].concat()),
++        record(535, &hx(&format!("0000 01000000 00000000 00000000 01000000 {} 01000000", "00000000".repeat(11)))),
++        record(461, &[&hx("02000000 00000000 01000000")[..], &base].concat()),
++        record(
++            463,
++            &[
++                &hx("02000000 01000000 00000000 01000000 00000000 00000000 00000000 0200 01000000 00000000 00000000 ffffffff")[..],
++                &parsed("4c 00000000 00c0 1e0100 0d", ""),
++            ]
++            .concat(),
++        ),
++        record(464, &[]),
++        record(463, &hx("06000000 04000000 ffffffff 02000000 00000000 00000000 00000000 0000 00000000 00000000 00000000 ffffffff")),
++        record(465, &hx("09000000 7c00")),
++        record(471, &hx("04000000 0000000000003940 01000000 01000000 00000000")),
++        record(466, &[]),
++        record(464, &[]),
++        record(462, &[]),
++        record(
++            64,
++            &[
++                &hx("83010c00 01000000")[..],
++                &range(2, 4, 6, 6),
++                &wide("No"),
++                &hx("ffffffff ffffffff ffffffff"),
++                &parsed("17 0500 61002c0062002c006300", ""),
++                &parsed("", ""),
++            ]
++            .concat(),
++        ),
++        record(494, &[range(13, 13, 0, 0), wide("l"), wide(""), wide("Tip"), wide("")].concat()),
++        record(477, &hx("1900")),
++        record(476, &[0.5f64, 0.7, 0.75, 0.75, 0.3, 0.3].iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>()),
++        record(478, &hx("09000000 46000000 58020000 58020000 01000000 05000000 01000000 02000000 8300 ffffffff")),
++        record(479, &[&hx("0e00")[..], &wide("&Codd"), &hx("ffffffff ffffffff ffffffff"), &wide("&Cfirst"), &hx("ffffffff")].concat()),
++        record(392, &hx("01000000 01000000")),
++        record(396, &hx("05000000 00000000 ff3f0000 01000000 00000000")),
++        record(393, &[]),
++        record(660, &hx("01000000")),
++        record(661, &wide("t")),
++        record(662, &[]),
++    ]
++    .concat();
++    let head = [
++        record(147, &hx(&format!("c90502 {color} ffffffff ffffffff 00000000"))),
++        record(133, &[]),
++        record(137, &hx("d803 00000000 00000000 00000000 40000000 5500 0000 0000 0000 00000000")),
++        record(151, &hx("000000000000f03f 0000000000000040 02000000 01000000 00000000 01")),
++        record(152, &hx("00000000 04000000 01000000 00000000 01000000 04000000 04000000 01000000 01000000")),
++        record(138, &[]),
++        record(134, &[]),
++        record(485, &hx("ffffffff 0800 2c01 0000 0000")),
++        record(60, &hx("01000000 02000000 000a0000 01000000 0301")),
++    ]
++    .concat();
++    let mut sheet = worksheet(&cells, &tail);
++    let at = record(129, &[]).len();
++    sheet.splice(at..at, head);
++
++    let comments = [
++        record(628, &[]),
++        record(632, &wide("Ann")),
++        record(635, &[&0u32.to_le_bytes()[..], &range(13, 13, 1, 1), &[0; 16]].concat()),
++        record(637, &rich("Ann:\nA note", false)),
++        record(636, &[]),
++        record(629, &[]),
++    ]
++    .concat();
++    let column = |id: u32, name: &str| {
++        record(347, &[&id.to_le_bytes()[..], &6u32.to_le_bytes(), &[0xff; 12], &[0; 4], &[0xff; 4], &wide(name), &[0xff; 16]].concat())
++    };
++    let table = [
++        record(
++            343,
++            &[
++                &range(0, 4, 0, 1)[..],
++                &hx("00000000 01000000 01000000 01000000 00000000"),
++                &[0xff; 24],
++                &[0; 4],
++                &wide("Tab"),
++                &wide("Tab"),
++                &[0xff; 16],
++            ]
++            .concat(),
++        ),
++        column(1, "Name"),
++        record(348, &[]),
++        column(2, "Q"),
++        record(348, &[]),
++        record(513, &[&hx("0400")[..], &wide("TableStyleMedium4")].concat()),
++        record(344, &[]),
++    ]
++    .concat();
++    full_package(&book, &sheet, &styles, &comments, &table)
++}
++
++#[test]
++fn xlsb_formulas_names_and_tables_stay_live() {
++    let (wb, report) = read_xlsb(&excel_like()).unwrap();
++    let sheet = &wb.sheets[0];
++    let f = |a1: &str| sheet.cell(CellRef::parse(a1).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text().into_owned());
++    let expected = [
++        ("A1", "$C1*2"),
++        ("A2", "$C2*2"),
++        ("B1", "SUM({1,2})"),
++        ("C1", "IFS(TRUE,5)"),
++        ("D1", "Tab[[#This Row],[Q]]"),
++        ("E1", "IFERROR(Rate,0)"),
++        ("F1", "SUM(Data!XFD1048576,$A:$B)"),
++    ];
++    for (cell, text) in expected {
++        let text = gridcraft_formula::print(&gridcraft_formula::parse(text).unwrap());
++        assert_eq!(f(cell), Some(text), "{cell}");
++    }
++    assert!(sheet.cell(CellRef::parse("B1").unwrap()).unwrap().formula.as_ref().unwrap().array().is_some());
++    // A formula that can't be read keeps its saved result, and the report says so.
++    assert_eq!((f("G1"), sheet.value(CellRef::new(0, 6))), (None, Value::Number(4.0)));
++    assert!(report.warnings.iter().any(|w| w.contains("saved results were kept")));
++    let names: Vec<_> = wb.names.iter().map(|n| (n.name.as_str(), n.scope, n.formula.as_str())).collect();
++    assert_eq!(names, [("Local", Some(1), "Hidden!$A$2"), ("Rate", None, "7/100")]);
++    assert_eq!(sheet.print.print_area.map(|r| r.a1()).as_deref(), Some("A1:H20"));
++    assert_eq!((sheet.tables[0].name.as_str(), sheet.tables[0].columns.len(), sheet.tables[0].totals_row), ("Tab", 2, true));
++    assert!(wb.calc.mode == gridcraft_model::CalcMode::Manual && wb.calc.iterative);
++    // Everything is written out as .xlsx, the printer settings of the binary file aside.
++    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
++    assert_eq!(back.sheets[0].cell(CellRef::new(1, 0)).unwrap().formula.as_ref().unwrap().text(), "$C2*2");
++}
++
++#[test]
++fn xlsb_look_and_settings_are_read() {
++    use gridcraft_model::{BorderStyle, CfRule, Color, FilterCriterion, HAlign, Orientation, PasswordHash, Underline, ValidationKind};
++    let (wb, _) = read_xlsb(&excel_like()).unwrap();
++    let sheet = &wb.sheets[0];
++    let red = Color::Rgb(0xFF0000);
++    let s = wb.styles.get(sheet.cell(CellRef::new(1, 1)).unwrap().style);
++    assert_eq!((s.font.name.as_str(), s.font.size, s.font.bold, s.font.italic, s.font.strike), ("Arial", 14.0, true, true, true));
++    assert_eq!((s.font.underline, s.font.color, s.fill.fg), (Underline::Double, red, red));
++    assert_eq!((s.borders.top.style, s.borders.top.color, s.borders.left.style), (BorderStyle::Medium, red, BorderStyle::None));
++    assert_eq!((s.align.h, s.align.wrap, s.align.rotation, s.protection.locked), (HAlign::Center, true, 45, false));
++    assert_eq!(s.num_fmt.as_str(), "0.0\" m\"");
++    assert_eq!((sheet.tab_color, sheet.zoom, sheet.show_gridlines, sheet.freeze), (Some(red), 85, false, Some((2, 1))));
++    assert_eq!(sheet.view_active, CellRef::new(4, 1));
++    let row = sheet.rows.get(&1).unwrap();
++    assert_eq!((row.size, row.custom, row.outline), (Some(40.0), true, 1));
++    let col = sheet.cols.get(&1).unwrap();
++    assert!(col.hidden && col.style.is_some() && col.outline == 1);
++    assert!(
++        matches!(&sheet.cond_formats[0].rule, CfRule::Expression { formula, style } if formula == "A3>1" && style.font.bold && style.fill.fg == Color::Rgb(0xFFFF00) && style.num_fmt.as_str() == "0")
++    );
++    assert!(
++        matches!(&sheet.cond_formats[1].rule, CfRule::IconSet { set, reverse: true, show_value: true, thresholds } if set == "4ArrowsGray" && thresholds.len() == 1)
++    );
++    let v = &sheet.validations[0];
++    assert_eq!((v.kind, v.f1.as_str(), v.ranges[0].a1().as_str()), (ValidationKind::List, "\"a,b,c\"", "G3:G5"));
++    let filter = sheet.autofilter.as_ref().unwrap();
++    assert!(
++        matches!(&filter.criteria[..], [(0, FilterCriterion::Custom { a, b: Some(b), and: true })] if a == &(">".into(), "3".into()) && b == &("=".into(), "v*".into()))
++    );
++    let p = sheet.protection.as_ref().unwrap();
++    assert!(p.format_cells && !p.format_rows && p.select_unlocked && !p.select_locked);
++    assert!(
++        matches!(&p.password, Some(PasswordHash::Iterated { algorithm, hash, salt, spin_count: 100_000 }) if algorithm == "SHA-512" && hash == "AQI=" && salt == "AwQ=")
++    );
++    let pr = &sheet.print;
++    assert_eq!((pr.orientation, pr.scale, pr.paper.as_str(), pr.gridlines, pr.center_h), (Orientation::Landscape, 70, "A4", true, true));
++    assert_eq!((pr.margins[0], pr.different_first, pr.first_header.as_str(), &pr.row_breaks[..]), (0.5, true, "&Cfirst", &[5][..]));
++    let note = sheet.comments.get(&CellRef::new(13, 1)).unwrap();
++    assert_eq!((note.author.as_str(), note.text.as_str()), ("Ann", "A note"));
++    assert_eq!(sheet.hyperlinks.len(), 1);
++}
++
++#[test]
++fn xlsb_damaged_look_records_never_stop_the_import() {
++    // Every settings record cut short: the cells are still read.
++    let ids =
++        [147u16, 137, 151, 152, 485, 60, 461, 463, 471, 467, 465, 564, 64, 494, 477, 476, 478, 479, 396, 678, 535, 550, 661, 161, 163, 174, 170];
++    for id in ids {
++        for payload in [&[][..], &[0xff; 3], &[0xff; 40]] {
++            let tail = [record(461, &hx("01000000 00000000 01000000 00000000 00000000 00000000 00000000")), record(id, payload)].concat();
++            let data = [row(0), cell(5, 0, &1.0f64.to_le_bytes())].concat();
++            let (wb, _) = read_xlsb(&file(&worksheet(&data, &tail))).unwrap_or_else(|e| panic!("{id}: {e}"));
++            assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), Value::Number(1.0), "{id}");
++        }
++    }
++}
++
++#[test]
++fn xlsb_with_random_damage_never_panics() {
++    use std::io::Read as _;
++    let bytes = excel_like();
++    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
++    let mut parts: Vec<(String, Vec<u8>)> = vec![];
++    for i in 0..zip.len() {
++        let mut f = zip.by_index(i).unwrap();
++        let mut data = vec![];
++        f.read_to_end(&mut data).unwrap();
++        parts.push((f.name().unwrap().to_string(), data));
++    }
++    let bins: Vec<usize> = parts.iter().enumerate().filter(|(_, (n, _))| n.ends_with(".bin") && !n.contains("printer")).map(|(i, _)| i).collect();
++    let mut seed = 0x2545_f491_4f6c_dd1du64;
++    let mut next = |n: usize| {
++        seed ^= seed << 13;
++        seed ^= seed >> 7;
++        seed ^= seed << 17;
++        (seed % n as u64) as usize
++    };
++    let mut read = 0;
++    for _ in 0..1500 {
++        let mut damaged = parts.clone();
++        for _ in 0..=next(3) {
++            let part = &mut damaged[bins[next(bins.len())]].1;
++            let at = next(part.len());
++            part[at] = [0, 0xff, 0x80, next(256) as u8][next(4)];
++        }
++        let list: Vec<(&str, &[u8])> = damaged.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
++        read += usize::from(read_xlsb(&make_zip(&list)).is_ok());
++    }
++    assert!(read > 300, "only {read} damaged files were still read");
++}
+diff --git a/crates/xlsx/src/xls/formula.rs b/crates/xlsx/src/xls/formula.rs
+index 3de86070..1ad05df3 100644
+--- a/crates/xlsx/src/xls/formula.rs
++++ b/crates/xlsx/src/xls/formula.rs
+@@ -1,11 +1,12 @@
+ //! BIFF8 parsed formulas ([MS-XLS] 2.2.2, 2.5.198): reverse-Polish `Ptg` tokens back to an
+ //! expression tree. Anything outside the common token set is reported as unsupported, and the
+-//! caller keeps the cell's cached value instead.
++//! caller keeps the cell's cached value instead. `Links::wide` reads the BIFF12 form of the same
++//! tokens (`.xlsb`, [MS-XLSB] 2.5.97), whose rows, columns and strings are wider.
+ 
+ use std::sync::Arc;
+ 
+ use gridcraft_core::{CellError, CellRef};
+-use gridcraft_formula::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, UnOp};
++use gridcraft_formula::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp};
+ 
+ use super::ftab::FTAB;
+ 
+@@ -16,12 +17,12 @@ const MAX_ARRAY: usize = 65_536;
+ 
+ /// Why a formula could not be turned back into text.
+ #[derive(Debug, PartialEq)]
+-pub(super) struct Unsupported(pub &'static str);
++pub(crate) struct Unsupported(pub &'static str);
+ 
+ /// Where the formula lives: refs in cell formulas store coordinates; shared formulas store
+ /// row/column offsets for relative parts; names store offsets for 3-D refs too.
+ #[derive(Clone, Copy, PartialEq)]
+-pub(super) enum Mode {
++pub(crate) enum Mode {
+     Cell,
+     Shared,
+     Name,
+@@ -30,7 +31,7 @@ pub(super) enum Mode {
+ /// A supporting link ([MS-XLS] 2.4.271): only links to this workbook (and add-in function
+ /// names) are resolved; external workbooks are never followed.
+ #[derive(Default)]
+-pub(super) struct SupBook {
++pub(crate) struct SupBook {
+     pub internal: bool,
+     pub addin: bool,
+     pub names: Vec<String>,
+@@ -38,15 +39,15 @@ pub(super) struct SupBook {
+ 
+ /// XTI ([MS-XLS] 2.5.344): a supporting link and a range of its sheets.
+ #[derive(Clone, Copy)]
+-pub(super) struct Xti {
+-    pub book: u16,
+-    pub first: i16,
+-    pub last: i16,
++pub(crate) struct Xti {
++    pub book: u32,
++    pub first: i32,
++    pub last: i32,
+ }
+ 
+ /// Workbook-level tables formulas refer to.
+ #[derive(Default)]
+-pub(super) struct Links {
++pub(crate) struct Links {
+     /// Every sheet's name in BoundSheet8 order (including skipped chart/macro sheets).
+     pub sheets: Vec<String>,
+     /// Defined names (Lbl records), in order; `None` for names that can't be referenced.
+@@ -55,9 +56,13 @@ pub(super) struct Links {
+     pub skipped: Vec<bool>,
+     pub books: Vec<SupBook>,
+     pub xti: Vec<Xti>,
++    /// Tokens are in the BIFF12 form.
++    pub wide: bool,
++    /// Table id → table name and column names, for structured references (BIFF12 only).
++    pub tables: std::collections::HashMap<u32, (String, Vec<String>)>,
+ }
+ 
+-pub(super) fn function(iftab: u16) -> Option<(&'static str, i8)> {
++pub(crate) fn function(iftab: u16) -> Option<(&'static str, i8)> {
+     FTAB.binary_search_by_key(&iftab, |(i, _, _)| *i).ok().and_then(|i| FTAB.get(i)).map(|(_, n, a)| (*n, *a))
+ }
+ 
+@@ -75,7 +80,7 @@ fn error_code(code: u8) -> Option<CellError> {
+     })
+ }
+ 
+-pub(super) fn cell_error(code: u8) -> CellError {
++pub(crate) fn cell_error(code: u8) -> CellError {
+     error_code(code).unwrap_or(CellError::NA)
+ }
+ 
+@@ -102,6 +107,10 @@ impl Bytes<'_> {
+     fn u32(&mut self) -> Result<u32, Unsupported> {
+         Ok(u32::from(self.u16()?) | (u32::from(self.u16()?) << 16))
+     }
++    /// A row number: 32 bits in the wide form.
++    fn row(&mut self, wide: bool) -> Result<u32, Unsupported> {
++        if wide { self.u32() } else { self.u16().map(u32::from) }
++    }
+     fn f64(&mut self) -> Result<f64, Unsupported> {
+         let a: [u8; 8] = self.take(8)?.try_into().map_err(|_| TRUNC)?;
+         Ok(f64::from_le_bytes(a))
+@@ -121,42 +130,49 @@ fn col_field(v: u16) -> (u16, bool, bool) {
+     (v & 0x3FFF, v & 0x4000 != 0, v & 0x8000 != 0)
+ }
+ 
++/// The last row and column of the grid references are stored for (also the wrap-around masks).
++fn grid(wide: bool) -> (u32, u32) {
++    if wide { (0xF_FFFF, 0x3FFF) } else { (0xFFFF, 0xFF) }
++}
++
+ /// One end of a reference. In `relative` (RgceLocRel) form the relative parts are offsets
+-/// from `base`, wrapped into the BIFF8 grid (65,536 × 256).
+-fn anchor(row: u16, col: u16, base: CellRef, relative: bool) -> Anchor {
++/// from `base`, wrapped into the grid (65,536 × 256 in BIFF8).
++fn anchor(row: u32, col: u16, base: CellRef, relative: bool, wide: bool) -> Anchor {
++    let (max_row, max_col) = grid(wide);
+     let (c, col_rel, row_rel) = col_field(col);
+-    let (r, c) = if relative {
+-        let r = if row_rel { (u32::from(row).wrapping_add(base.row)) & 0xFFFF } else { u32::from(row) };
+-        // A 14-bit signed offset; adding modulo 256 gives the same column either way.
+-        let c = if col_rel { (u32::from(c).wrapping_add(base.col)) & 0xFF } else { u32::from(c) & 0xFF };
+-        (r, c)
+-    } else {
+-        (u32::from(row), u32::from(c) & 0xFF)
+-    };
+-    Anchor { row: r, col: c, row_abs: !row_rel, col_abs: !col_rel }
++    let offset = |v: u32, from: u32, on: bool| if relative && on { v.wrapping_add(from) } else { v };
++    // A 14-bit signed column offset; adding modulo the grid gives the same column either way.
++    Anchor {
++        row: offset(row, base.row, row_rel) & max_row,
++        col: offset(u32::from(c), base.col, col_rel) & max_col,
++        row_abs: !row_rel,
++        col_abs: !col_rel,
++    }
+ }
+ 
+-/// An area; a range spanning every BIFF8 row (or column) becomes a whole-column (row) ref.
+-fn area(r0: u16, r1: u16, c0: u16, c1: u16, base: CellRef, relative: bool) -> RefKind {
+-    let a = anchor(r0, c0, base, relative);
+-    let b = anchor(r1, c1, base, relative);
+-    if a.row == 0 && b.row == 0xFFFF {
+-        return RefKind::Cols(a.col, a.col_abs, b.col, b.col_abs);
++/// An area's coordinates; a range spanning every row (or column) becomes a whole-column (row) ref.
++fn area(t: &mut Bytes<'_>, base: CellRef, relative: bool, wide: bool) -> Result<RefKind, Unsupported> {
++    let (r0, r1, c0, c1) = (t.row(wide)?, t.row(wide)?, t.u16()?, t.u16()?);
++    let (max_row, max_col) = grid(wide);
++    let a = anchor(r0, c0, base, relative, wide);
++    let b = anchor(r1, c1, base, relative, wide);
++    if a.row == 0 && b.row == max_row {
++        return Ok(RefKind::Cols(a.col, a.col_abs, b.col, b.col_abs));
+     }
+-    if a.col == 0 && b.col == 0xFF {
+-        return RefKind::Rows(a.row, a.row_abs, b.row, b.row_abs);
++    if a.col == 0 && b.col == max_col {
++        return Ok(RefKind::Rows(a.row, a.row_abs, b.row, b.row_abs));
+     }
+-    RefKind::Range(a, b)
++    Ok(RefKind::Range(a, b))
+ }
+ 
+ impl Links {
+     fn sheet_sel(&self, ixti: u16) -> Result<Option<SheetSel>, Unsupported> {
+         let x = self.xti.get(usize::from(ixti)).ok_or(Unsupported("reference to a missing sheet link"))?;
+-        let book = self.books.get(usize::from(x.book)).ok_or(Unsupported("reference to a missing workbook link"))?;
++        let book = usize::try_from(x.book).ok().and_then(|i| self.books.get(i)).ok_or(Unsupported("reference to a missing workbook link"))?;
+         if !book.internal {
+             return Err(Unsupported("references to other workbooks (external links)"));
+         }
+-        let name = |i: i16| usize::try_from(i).ok().and_then(|i| self.sheets.get(i)).cloned();
++        let name = |i: i32| usize::try_from(i).ok().and_then(|i| self.sheets.get(i)).cloned();
+         Ok(match (name(x.first), name(x.last)) {
+             (Some(a), Some(_)) if x.first == x.last => Some(SheetSel::Named(a)),
+             (Some(a), Some(b)) => Some(SheetSel::Span(a, b)),
+@@ -165,9 +181,37 @@ impl Links {
+         })
+     }
+ 
++    /// PtgList ([MS-XLSB] 2.5.97.52): a structured reference to one of this workbook's tables.
++    fn table_ref(&self, t: &mut Bytes<'_>) -> Result<Expr, Unsupported> {
++        t.u16()?; // The sheet link: table ids are unique in the workbook.
++        let flags = t.u16()?;
++        let id = t.u32()?;
++        let (first, last) = (t.u16()?, t.u16()?);
++        let missing = Unsupported("references to tables that are missing");
++        let Some((table, columns)) = self.tables.get(&id) else { return Err(missing) };
++        let column = |i: u16| columns.get(usize::from(i)).cloned().ok_or(Unsupported("references to table columns that are missing"));
++        let (col_start, col_end) = match flags & 3 {
++            0 => (None, None),
++            1 => (Some(column(first)?), None),
++            _ => (Some(column(first)?), Some(column(last)?)),
++        };
++        let specifiers = match (flags >> 2) & 0x1F {
++            0x00 => vec![],
++            0x01 => vec![StructItem::All],
++            0x02 => vec![StructItem::Headers],
++            0x04 => vec![StructItem::Data],
++            0x06 => vec![StructItem::Headers, StructItem::Data],
++            0x08 => vec![StructItem::Totals],
++            0x0C => vec![StructItem::Data, StructItem::Totals],
++            0x10 => vec![StructItem::ThisRow],
++            _ => return Err(Unsupported("unknown parts of a table")),
++        };
++        Ok(Expr::Struct(StructRef { table: table.clone(), specifiers, col_start, col_end }))
++    }
++
+     fn extern_name(&self, ixti: u16, index: u32) -> Result<String, Unsupported> {
+         let x = self.xti.get(usize::from(ixti)).ok_or(Unsupported("reference to a missing name link"))?;
+-        let book = self.books.get(usize::from(x.book)).ok_or(Unsupported("reference to a missing workbook link"))?;
++        let book = usize::try_from(x.book).ok().and_then(|i| self.books.get(i)).ok_or(Unsupported("reference to a missing workbook link"))?;
+         if !book.internal && !book.addin {
+             return Err(Unsupported("names in other workbooks (external links)"));
+         }
+@@ -215,13 +259,14 @@ fn push(stack: &mut Stack, kids: usize, e: Expr) -> Result<(), Unsupported> {
+ 
+ /// Decodes `rgce` (tokens) with `rgcb` (the extra data for array constants) evaluated at
+ /// `base`. Returns the expression or why it can't be represented.
+-pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links: &Links) -> Result<Expr, Unsupported> {
++pub(crate) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links: &Links) -> Result<Expr, Unsupported> {
+     if rgce.len() > MAX_RGCE {
+         return Err(Unsupported("formula too long"));
+     }
+     let mut t = Bytes { b: rgce, pos: 0 };
+     let mut extra = Bytes { b: rgcb, pos: 0 };
+     let mut stack: Stack = Vec::new();
++    let wide = links.wide;
+     while t.pos < rgce.len() {
+         let ptg = t.u8()?;
+         let mut kids = 0usize;
+@@ -265,8 +310,7 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
+             }
+             0x16 => push(&mut stack, kids, Expr::Missing)?,
+             0x17 => {
+-                let cch = usize::from(t.u8()?);
+-                let high = t.u8()? & 1 != 0;
++                let (cch, high) = if wide { (usize::from(t.u16()?), true) } else { (usize::from(t.u8()?), t.u8()? & 1 != 0) };
+                 push(&mut stack, kids, Expr::Text(Arc::from(t.chars(cch, high)?)))?;
+             }
+             0x19 => {
+@@ -299,8 +343,8 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
+                 push(&mut stack, kids, Expr::Number(n))?;
+             }
+             0x20 => {
+-                t.take(7)?;
+-                push(&mut stack, kids, array_constant(&mut extra)?)?;
++                t.take(if wide { 14 } else { 7 })?;
++                push(&mut stack, kids, array_constant(&mut extra, wide)?)?;
+             }
+             0x21 => {
+                 let iftab = t.u16()?;
+@@ -342,20 +386,19 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
+                 push(&mut stack, kids, Expr::Name(name.clone()))?;
+             }
+             0x24 | 0x2C => {
+-                let (r, c) = (t.u16()?, t.u16()?);
+-                let a = anchor(r, c, base, id == 0x2C);
++                let (r, c) = (t.row(wide)?, t.u16()?);
++                let a = anchor(r, c, base, id == 0x2C, wide);
+                 push(&mut stack, kids, Expr::Ref(Reference { sheet: SheetSel::Current, kind: RefKind::Cell(a) }))?;
+             }
+             0x25 | 0x2D => {
+-                let (r0, r1, c0, c1) = (t.u16()?, t.u16()?, t.u16()?, t.u16()?);
+-                let kind = area(r0, r1, c0, c1, base, id == 0x2D);
++                let kind = area(&mut t, base, id == 0x2D, wide)?;
+                 push(&mut stack, kids, Expr::Ref(Reference { sheet: SheetSel::Current, kind }))?;
+             }
+             0x26 => {
+                 // PtgMemArea: a cache of the sub-expression that follows; skip its extra data.
+                 t.take(6)?;
+-                let n = usize::from(extra.u16()?);
+-                extra.take(n.checked_mul(8).ok_or(TRUNC)?)?;
++                let (n, size) = if wide { (extra.u32()? as usize, 16) } else { (usize::from(extra.u16()?), 8) };
++                extra.take(n.checked_mul(size).ok_or(TRUNC)?)?;
+             }
+             0x27 | 0x28 => {
+                 t.take(6)?;
+@@ -364,11 +407,11 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
+                 t.take(2)?;
+             }
+             0x2A => {
+-                t.take(4)?;
++                t.take(if wide { 6 } else { 4 })?;
+                 push(&mut stack, kids, Expr::Error(CellError::Ref))?;
+             }
+             0x2B => {
+-                t.take(8)?;
++                t.take(if wide { 12 } else { 8 })?;
+                 push(&mut stack, kids, Expr::Error(CellError::Ref))?;
+             }
+             0x39 => {
+@@ -378,8 +421,8 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
+             }
+             0x3A => {
+                 let ixti = t.u16()?;
+-                let (r, c) = (t.u16()?, t.u16()?);
+-                let a = anchor(r, c, base, mode == Mode::Name);
++                let (r, c) = (t.row(wide)?, t.u16()?);
++                let a = anchor(r, c, base, mode == Mode::Name, wide);
+                 push(
+                     &mut stack,
+                     kids,
+@@ -391,8 +434,7 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
+             }
+             0x3B => {
+                 let ixti = t.u16()?;
+-                let (r0, r1, c0, c1) = (t.u16()?, t.u16()?, t.u16()?, t.u16()?);
+-                let kind = area(r0, r1, c0, c1, base, mode == Mode::Name);
++                let kind = area(&mut t, base, mode == Mode::Name, wide)?;
+                 push(
+                     &mut stack,
+                     kids,
+@@ -403,15 +445,22 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
+                 )?;
+             }
+             0x3C => {
+-                t.take(6)?;
++                t.take(if wide { 8 } else { 6 })?;
+                 push(&mut stack, kids, Expr::Error(CellError::Ref))?;
+             }
+             0x3D => {
+-                t.take(10)?;
++                t.take(if wide { 14 } else { 10 })?;
+                 push(&mut stack, kids, Expr::Error(CellError::Ref))?;
+             }
+             0x01 => return Err(Unsupported("nested shared or array formula reference")),
+             0x02 => return Err(Unsupported("what-if data tables")),
++            0x18 if wide => {
++                if t.u8()? != 0x19 {
++                    return Err(Unsupported("natural-language formulas"));
++                }
++                let e = links.table_ref(&mut t)?;
++                push(&mut stack, kids, e)?;
++            }
+             0x18 => return Err(Unsupported("natural-language formulas")),
+             _ => return Err(Unsupported("unknown formula token")),
+         }
+@@ -426,11 +475,21 @@ pub(super) fn decode(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links:
+     Ok(e)
+ }
+ 
++fn number(b: &mut Bytes<'_>) -> Result<Expr, Unsupported> {
++    let n = b.f64()?;
++    if n.is_finite() { Ok(Expr::Number(n)) } else { Err(Unsupported("invalid number constant")) }
++}
++
+ /// PtgExtraArray ([MS-XLS] 2.5.198.59): an array constant's values in row-major order.
+-fn array_constant(b: &mut Bytes<'_>) -> Result<Expr, Unsupported> {
+-    let cols = usize::from(b.u8()?) + 1;
+-    let rows = usize::from(b.u16()?) + 1;
+-    if cols.saturating_mul(rows) > MAX_ARRAY {
++/// The wide form counts rows first, in 32 bits, and numbers its value kinds differently.
++fn array_constant(b: &mut Bytes<'_>, wide: bool) -> Result<Expr, Unsupported> {
++    let (rows, cols) = if wide {
++        (b.u32()? as usize, b.u32()? as usize)
++    } else {
++        let cols = usize::from(b.u8()?) + 1;
++        (usize::from(b.u16()?) + 1, cols)
++    };
++    if rows == 0 || cols == 0 || cols.saturating_mul(rows) > MAX_ARRAY {
+         return Err(Unsupported("array constant too large"));
+     }
+     let mut out = Vec::with_capacity(rows);
+@@ -438,18 +497,29 @@ fn array_constant(b: &mut Bytes<'_>) -> Result<Expr, Unsupported> {
+         let mut row = Vec::with_capacity(cols);
+         for _ in 0..cols {
+             let kind = b.u8()?;
++            if wide {
++                row.push(match kind {
++                    0x00 => number(b)?,
++                    0x01 => {
++                        let cch = usize::from(b.u16()?);
++                        Expr::Text(Arc::from(b.chars(cch, true)?))
++                    }
++                    0x02 => Expr::Bool(b.u8()? != 0),
++                    0x04 => {
++                        let e = b.u8()?;
++                        b.take(3)?;
++                        Expr::Error(error_code(e).ok_or(Unsupported("unknown error constant"))?)
++                    }
++                    _ => return Err(Unsupported("unknown array constant value")),
++                });
++                continue;
++            }
+             row.push(match kind {
+                 0x00 => {
+                     b.take(8)?;
+                     Expr::Missing
+                 }
+-                0x01 => {
+-                    let n = b.f64()?;
+-                    if !n.is_finite() {
+-                        return Err(Unsupported("invalid number constant"));
+-                    }
+-                    Expr::Number(n)
+-                }
++                0x01 => number(b)?,
+                 0x02 => {
+                     let cch = usize::from(b.u16()?);
+                     let high = b.u8()? & 1 != 0;
+@@ -493,6 +563,7 @@ mod tests {
+                 Xti { book: 2, first: 0, last: 0 },
+                 Xti { book: 0, first: -1, last: -1 },
+             ],
++            ..Links::default()
+         }
+     }
+ 
+diff --git a/crates/xlsx/src/xls/ftab.rs b/crates/xlsx/src/xls/ftab.rs
+index d796419f..04ebdb8f 100644
+--- a/crates/xlsx/src/xls/ftab.rs
++++ b/crates/xlsx/src/xls/ftab.rs
+@@ -373,4 +373,110 @@ pub(super) const FTAB: &[(u16, &str, i8)] = &[
+     (377, "ROUNDBAHTUP", 1),
+     (378, "THAIYEAR", 1),
+     (379, "RTD", -1),
++    // Excel 2007 and later: only in BIFF12 (`.xlsb`), which numbers them after the BIFF8 ones.
++    (380, "CUBEVALUE", -1),
++    (381, "CUBEMEMBER", -1),
++    (382, "CUBEMEMBERPROPERTY", 3),
++    (383, "CUBERANKEDMEMBER", -1),
++    (384, "HEX2BIN", -1),
++    (385, "HEX2DEC", 1),
++    (386, "HEX2OCT", -1),
++    (387, "DEC2BIN", -1),
++    (388, "DEC2HEX", -1),
++    (389, "DEC2OCT", -1),
++    (390, "OCT2BIN", -1),
++    (391, "OCT2HEX", -1),
++    (392, "OCT2DEC", 1),
++    (393, "BIN2DEC", 1),
++    (394, "BIN2OCT", -1),
++    (395, "BIN2HEX", -1),
++    (396, "IMSUB", 2),
++    (397, "IMDIV", 2),
++    (398, "IMPOWER", 2),
++    (399, "IMABS", 1),
++    (400, "IMSQRT", 1),
++    (401, "IMLN", 1),
++    (402, "IMLOG2", 1),
++    (403, "IMLOG10", 1),
++    (404, "IMSIN", 1),
++    (405, "IMCOS", 1),
++    (406, "IMEXP", 1),
++    (407, "IMARGUMENT", 1),
++    (408, "IMCONJUGATE", 1),
++    (409, "IMAGINARY", 1),
++    (410, "IMREAL", 1),
++    (411, "COMPLEX", -1),
++    (412, "IMSUM", -1),
++    (413, "IMPRODUCT", -1),
++    (414, "SERIESSUM", 4),
++    (415, "FACTDOUBLE", 1),
++    (416, "SQRTPI", 1),
++    (417, "QUOTIENT", 2),
++    (418, "DELTA", -1),
++    (419, "GESTEP", -1),
++    (420, "ISEVEN", 1),
++    (421, "ISODD", 1),
++    (422, "MROUND", 2),
++    (423, "ERF", -1),
++    (424, "ERFC", 1),
++    (425, "BESSELJ", 2),
++    (426, "BESSELK", 2),
++    (427, "BESSELY", 2),
++    (428, "BESSELI", 2),
++    (429, "XIRR", -1),
++    (430, "XNPV", 3),
++    (431, "PRICEMAT", -1),
++    (432, "YIELDMAT", -1),
++    (433, "INTRATE", -1),
++    (434, "RECEIVED", -1),
++    (435, "DISC", -1),
++    (436, "PRICEDISC", -1),
++    (437, "YIELDDISC", -1),
++    (438, "TBILLEQ", 3),
++    (439, "TBILLPRICE", 3),
++    (440, "TBILLYIELD", 3),
++    (441, "PRICE", -1),
++    (442, "YIELD", -1),
++    (443, "DOLLARDE", 2),
++    (444, "DOLLARFR", 2),
++    (445, "NOMINAL", 2),
++    (446, "EFFECT", 2),
++    (447, "CUMPRINC", 6),
++    (448, "CUMIPMT", 6),
++    (449, "EDATE", 2),
++    (450, "EOMONTH", 2),
++    (451, "YEARFRAC", -1),
++    (452, "COUPDAYBS", -1),
++    (453, "COUPDAYS", -1),
++    (454, "COUPDAYSNC", -1),
++    (455, "COUPNCD", -1),
++    (456, "COUPNUM", -1),
++    (457, "COUPPCD", -1),
++    (458, "DURATION", -1),
++    (459, "MDURATION", -1),
++    (460, "ODDLPRICE", -1),
++    (461, "ODDLYIELD", -1),
++    (462, "ODDFPRICE", -1),
++    (463, "ODDFYIELD", -1),
++    (464, "RANDBETWEEN", 2),
++    (465, "WEEKNUM", -1),
++    (466, "AMORDEGRC", -1),
++    (467, "AMORLINC", -1),
++    (468, "CONVERT", 3),
++    (469, "ACCRINT", -1),
++    (470, "ACCRINTM", -1),
++    (471, "WORKDAY", -1),
++    (472, "NETWORKDAYS", -1),
++    (473, "GCD", -1),
++    (474, "MULTINOMIAL", -1),
++    (475, "LCM", -1),
++    (476, "FVSCHEDULE", 2),
++    (477, "CUBEKPIMEMBER", -1),
++    (478, "CUBESET", -1),
++    (479, "CUBESETCOUNT", 1),
++    (480, "IFERROR", 2),
++    (481, "COUNTIFS", -1),
++    (482, "SUMIFS", -1),
++    (483, "AVERAGEIF", -1),
++    (484, "AVERAGEIFS", -1),
+ ];
+diff --git a/crates/xlsx/src/xls/mod.rs b/crates/xlsx/src/xls/mod.rs
+index 656f6e9e..4d434c65 100644
+--- a/crates/xlsx/src/xls/mod.rs
++++ b/crates/xlsx/src/xls/mod.rs
+@@ -11,7 +11,7 @@
+ //! Encrypted workbooks and pre-BIFF8 versions are refused.
+ 
+ mod draw;
+-mod formula;
++pub(crate) mod formula;
+ mod ftab;
+ mod look;
+ mod records;
+@@ -321,9 +321,9 @@ fn globals(stream: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Resul
+             0x0017 => {
+                 let n = usize::from(c.u16()?);
+                 for _ in 0..n.min(c.remaining() / 6) {
+-                    let book = c.u16()?;
+-                    let first = c.u16()? as i16;
+-                    let last = c.u16()? as i16;
++                    let book = u32::from(c.u16()?);
++                    let first = i32::from(c.u16()? as i16);
++                    let last = i32::from(c.u16()? as i16);
+                     g.links.xti.push(Xti { book, first, last });
+                 }
+             }
+diff --git a/crates/xlsx/src/xlsb.rs b/crates/xlsx/src/xlsb.rs
+index c038b0a2..2b035075 100644
+--- a/crates/xlsx/src/xlsb.rs
++++ b/crates/xlsx/src/xlsb.rs
+@@ -1,17 +1,28 @@
+-//! Data-only XLSB import, implemented from Microsoft's public MS-XLSB specification:
++//! XLSB import, implemented from Microsoft's public MS-XLSB specification:
+ //! <https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xlsb/acc8aa92-1f02-4167-99f5-84f9f676b95a>.
+-//! Formula caches become constants. Styles, macros and other workbook features are not run or imported.
++//!
++//! An `.xlsb` package is an `.xlsx` package whose workbook, sheet, style, string, comment and table
++//! parts are binary records. They are checked here, rewritten in memory as the XML the `.xlsx`
++//! reader takes, and read by it, together with the parts that are XML in both (drawings, charts,
++//! theme). Macros and features without a counterpart are not imported.
+ 
++mod look;
++
++use std::collections::HashMap;
++use std::fmt::Write as _;
+ use std::sync::Arc;
+ 
+-use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
+-use gridcraft_model::{Cell, Sheet, Visibility, Workbook};
++use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef};
++use gridcraft_model::{Sheet, Workbook};
+ use quick_xml::NsReader;
+ use quick_xml::XmlVersion;
+ use quick_xml::events::Event;
+ use quick_xml::name::ResolveResult;
+ 
+ use crate::package::{Package, Rel, normalize, resolve, split_dir};
++use crate::passthrough::rels_part_name;
++use crate::xls::formula::{Links, Mode, SupBook, Xti, decode};
++use crate::xml::{encode_xstring, esc, esc_attr, num, t_el};
+ use crate::{IoError, ReadReport};
+ 
+ const MAIN: &str = "application/vnd.ms-excel.main";
+@@ -25,6 +36,7 @@ const STRICT_REL_TYPE: &str = "http://purl.oclc.org/ooxml/officeDocument/relatio
+ const MS_REL_TYPE: &str = "http://schemas.microsoft.com/office/2006/relationships/";
+ const MAX_META: u64 = 1024 * 1024;
+ const MAX_TEXT: usize = 64 * 1024 * 1024;
++const MAX_FORMULAS: usize = 512 * 1024 * 1024;
+ const MAX_CELLS: usize = 1_000_000;
+ const MAX_STRINGS: usize = 1_000_000;
+ const MAX_SHEETS: usize = 1024;
+@@ -38,6 +50,7 @@ fn invalid(msg: impl Into<String>) -> IoError {
+ struct Budget {
+     cells: usize,
+     text: usize,
++    formulas: usize,
+ }
+ impl Budget {
+     fn text(&mut self, len: usize) -> Result<(), IoError> {
+@@ -47,6 +60,14 @@ impl Budget {
+         }
+         Ok(())
+     }
++    /// Formula text can be far longer than its tokens (names, table columns).
++    fn formula(&mut self, len: usize) -> Result<(), IoError> {
++        self.formulas = self.formulas.saturating_add(len);
++        if self.formulas > MAX_FORMULAS {
++            return Err(IoError::TooLarge("XLSB decoded formulas exceed 512 MiB".into()));
++        }
++        Ok(())
++    }
+     fn cell(&mut self) -> Result<(), IoError> {
+         self.cells += 1;
+         if self.cells > MAX_CELLS {
+@@ -56,8 +77,9 @@ impl Budget {
+     }
+ }
+ 
+-/// Imports worksheet scalar values and saved formula results. Number formats are omitted;
+-/// dates remain serial numbers with the workbook's original date system. Inspect warnings.
++const LOST_CELLS: &str = "Some XLSB formulas could not be read";
++
++/// Reads an `.xlsb` package. What could not be imported is in the report.
+ pub fn read_xlsb(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
+     let mut package = Package::open(bytes)?;
+     let types = content_types(&mut package)?;
+@@ -71,36 +93,41 @@ pub fn read_xlsb(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
+         return Err(invalid("external workbook relationship"));
+     }
+     check_type(&types, &root.target, MAIN)?;
+-    let book = required(&mut package, &root.target)?;
+-    let mut wb = Workbook::new();
+-    wb.sheets.clear();
+     let mut report = ReadReport::default();
+-    report.warn("XLSB data-only import: formulas become their saved results and will not recalculate. Formatting, charts, images, macros and other features are not imported; dates, currency and percentages may display as numbers. Save a new .xlsx file; XLSB saving is not supported.");
+-    let sheets = workbook(&book, &mut wb, &mut report)?;
++    report.warn("Opened from an XLSB workbook: save it as a new .xlsx file, XLSB saving is not supported.");
++    let records = required(&mut package, &root.target)?;
++    // Only the revision identity sits in the workbook's extension blocks.
++    let mut book = workbook(&records, &mut ReadReport::default())?;
+     let rels = relationships(&mut package, &root.target)?;
+     let mut budget = Budget::default();
+     let sst_rels: Vec<_> = rels.iter().filter(|r| r.kind == "sharedStrings").collect();
+     if sst_rels.len() > 1 {
+         return Err(invalid("multiple shared-string relationships"));
+     }
+-    let strings = if let Some(rel) = sst_rels.first() {
++    let mut strings = 0;
++    if let Some(rel) = sst_rels.first() {
+         if rel.external {
+             return Err(invalid("external shared-string relationship"));
+         }
+         check_type(&types, &rel.target, STRINGS)?;
+-        shared_strings(&required(&mut package, &rel.target)?, &mut budget, &mut report)?
+-    } else {
+-        vec![]
+-    };
+-    for info in sheets {
+-        let Some(id) = info.rel else {
+-            if info.visibility != Visibility::VeryHidden {
++        let (count, xml) = shared_strings(&required(&mut package, &rel.target)?, &mut budget, &mut report)?;
++        strings = count;
++        package.replace(&rel.target, xml.into_bytes());
++    }
++    // The worksheets, by their place in the workbook's list; names refer to sheets by that place.
++    let mut names = Workbook::new();
++    names.sheets.clear();
++    let mut parts: Vec<Option<(String, Vec<Rel>)>> = vec![];
++    for info in &book.sheets {
++        let Some(id) = &info.rel else {
++            if info.state != "veryHidden" {
+                 return Err(invalid("worksheet relationship is null"));
+             }
+             report.warn("XLSB module sheets were skipped.");
++            parts.push(None);
+             continue;
+         };
+-        let rel = rels.iter().find(|r| r.id == id).ok_or_else(|| invalid("worksheet relationship is missing"))?;
++        let rel = rels.iter().find(|r| r.id == *id).ok_or_else(|| invalid("worksheet relationship is missing"))?;
+         if rel.external {
+             return Err(invalid("external sheet relationship"));
+         }
+@@ -109,21 +136,90 @@ pub fn read_xlsb(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
+                 return Err(invalid("unknown sheet relationship type"));
+             }
+             report.warn("XLSB non-worksheet sheets were skipped.");
++            parts.push(None);
+             continue;
+         }
+         check_type(&types, &rel.target, WORKSHEET)?;
+-        wb.check_sheet_name(&info.name, None).map_err(invalid)?;
+-        let mut sheet = worksheet(&required(&mut package, &rel.target)?, &info.name, &strings, &mut budget, &mut report)?;
+-        sheet.visibility = info.visibility;
+-        wb.sheets.push(Arc::new(sheet));
++        names.check_sheet_name(&info.name, None).map_err(invalid)?;
++        names.sheets.push(Arc::new(Sheet::new(&info.name)));
++        let sheet_rels = if package.has(&rels_part_name(&rel.target)) { relationships(&mut package, &rel.target)? } else { vec![] };
++        parts.push(Some((rel.target.clone(), sheet_rels)));
+     }
+-    if wb.sheets.is_empty() {
++    if names.sheets.is_empty() {
+         return Err(invalid("no supported worksheets"));
+     }
+-    wb.active_sheet = wb.sheets.iter().position(|s| s.visibility == Visibility::Visible).unwrap_or(0);
++    // Tables come first: formulas on any sheet can refer to them.
++    let mut tables = vec![];
++    for rel in parts.iter().flatten().flat_map(|(_, rels)| rels).filter(|r| r.kind == "table" && !r.external) {
++        match look::table(&required(&mut package, &rel.target)?, &mut report) {
++            Ok(t) => {
++                book.links.tables.insert(t.id, (t.name.clone(), t.columns.iter().map(|c| c.name.clone()).collect()));
++                tables.push((rel.target.clone(), t));
++            }
++            Err(_) => report.warn("Some XLSB tables could not be read and became plain cells."),
++        }
++    }
++    book.links.skipped = book.names.iter().map(|n| !n.stub && name_formula(n, &book.links).is_none()).collect();
++    for (target, t) in &tables {
++        package.replace(target, t.xml(&book.links).into_bytes());
++    }
++    for rel in rels.iter().filter(|r| !r.external) {
++        match rel.kind.as_str() {
++            "styles" => {
++                let xml = look::styles(&required(&mut package, &rel.target)?, &mut report)?;
++                package.replace(&rel.target, xml.into_bytes());
++            }
++            "vbaProject" => report.warn("The workbook's macros were not imported."),
++            "externalLink" => report.warn("Links to other workbooks were not imported; cells using them keep their saved results."),
++            "pivotCacheDefinition" => report.warn("PivotTables were imported as plain cells."),
++            _ => {}
++        }
++    }
++    for (target, sheet_rels) in parts.iter().flatten() {
++        let bytes = required(&mut package, target)?;
++        let xml = worksheet(&bytes, strings, &book.links, &mut budget, &mut report)?;
++        package.replace(target, xml.into_bytes());
++        for rel in sheet_rels.iter().filter(|r| r.kind == "comments" && !r.external) {
++            let xml = look::comments(&required(&mut package, &rel.target)?, &mut budget, &mut report)?;
++            package.replace(&rel.target, xml.into_bytes());
++        }
++        package.replace(&rels_part_name(target), rels_xml(sheet_rels, SHEET_RELS).into_bytes());
++    }
++    let xml = book.xml(&parts, &mut report);
++    package.replace(&root.target, xml.into_bytes());
++    package.replace(&rels_part_name(&root.target), rels_xml(&rels, BOOK_RELS).into_bytes());
++    let (wb, read) = crate::read::read_xlsx(package)?;
++    for w in read.warnings {
++        report.warn(w);
++    }
++    report.calculated = read.calculated;
+     Ok((wb, report))
+ }
+ 
++/// The relationships whose parts are rewritten here or are XML in both formats.
++const BOOK_RELS: &[&str] = &["worksheet", "sharedStrings", "styles", "theme", "person"];
++const SHEET_RELS: &[&str] = &["drawing", "vmlDrawing", "hyperlink", "comments", "threadedComment", "image", "table"];
++
++fn rels_xml(rels: &[Rel], kinds: &[&str]) -> String {
++    let mut s = String::from("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
++    for r in rels.iter().filter(|r| kinds.contains(&r.kind.as_str())) {
++        // Targets are already resolved: an internal one is written from the package root.
++        let (root, mode) = if r.external { ("", " TargetMode=\"External\"") } else { ("/", "") };
++        let _ = write!(s, "<Relationship Id=\"{}\" Type=\"{REL_TYPE}{}\" Target=\"{root}{}\"{mode}/>", esc_attr(&r.id), r.kind, esc_attr(&r.target));
++    }
++    s.push_str("</Relationships>");
++    s
++}
++
++/// The text of a parsed formula, or why it has none.
++fn formula_text(rgce: &[u8], rgcb: &[u8], base: CellRef, mode: Mode, links: &Links) -> Result<String, &'static str> {
++    decode(rgce, rgcb, base, mode, links).map(|e| gridcraft_formula::print(&e)).map_err(|e| e.0)
++}
++
++fn name_formula(n: &Name<'_>, links: &Links) -> Option<String> {
++    formula_text(n.formula.0, n.formula.1, CellRef::new(0, 0), Mode::Name, links).ok()
++}
++
+ pub(crate) fn is_xlsb(bytes: &[u8]) -> bool {
+     let inspect = || -> Result<bool, IoError> {
+         let mut package = Package::open(bytes)?;
+@@ -222,9 +318,8 @@ fn check_type(types: &[Entry], path: &str, expected: &str) -> Result<(), IoError
+ }
+ 
+ fn relationships(package: &mut Package<'_>, path: &str) -> Result<Vec<Rel>, IoError> {
+-    let (dir, file) = split_dir(path);
+-    let relpath = if dir.is_empty() { format!("_rels/{file}.rels") } else { format!("{dir}/_rels/{file}.rels") };
+-    let data = package.read_limited(&relpath, MAX_META)?.ok_or_else(|| invalid(format!("missing relationships for {path}")))?;
++    let (dir, _) = split_dir(path);
++    let data = package.read_limited(&rels_part_name(path), MAX_META)?.ok_or_else(|| invalid(format!("missing relationships for {path}")))?;
+     let mut out: Vec<Rel> = vec![];
+     for e in metadata(&data, REL_NS, b"Relationships")? {
+         if e.name != "Relationship" {
+@@ -295,6 +390,21 @@ impl<'a> Bytes<'a> {
+     fn text(&mut self, max: u32) -> Result<String, IoError> {
+         self.string(max, false)?.ok_or_else(|| invalid("null string"))
+     }
++    /// A parsed formula: its tokens and the extra data that follows them.
++    fn formula(&mut self) -> Result<(&'a [u8], &'a [u8]), IoError> {
++        let n = self.u32()?;
++        let rgce = self.take(n as usize)?;
++        let n = self.u32()?;
++        Ok((rgce, self.take(n as usize)?))
++    }
++    /// A range, first and last row before first and last column.
++    fn range(&mut self) -> Result<RangeRef, IoError> {
++        let (r0, r1, c0, c1) = (self.u32()?, self.u32()?, self.u32()?, self.u32()?);
++        if r0 > r1 || c0 > c1 || r1 >= MAX_ROWS || c1 >= MAX_COLS {
++            return Err(invalid("range outside the grid"));
++        }
++        Ok(RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1)))
++    }
+     fn finish(self) -> Result<(), IoError> {
+         if !self.rest.is_empty() {
+             return Err(invalid("unexpected bytes after record payload"));
+@@ -355,7 +465,10 @@ impl<'a> Records<'a> {
+                         return Err(invalid("extension blocks nested too deeply"));
+                     }
+                     self.blocks.push(id + 1);
+-                    report.warn("Unsupported XLSB future-record and alternate-content blocks were skipped.");
++                    // Alternate content only repeats or numbers what the other records say.
++                    if id == 35 {
++                        report.warn("Some features newer than Excel 2007 are in XLSB extension blocks; the blocks were skipped.");
++                    }
+                 }
+                 36 | 38 => {
+                     if self.blocks.pop() != Some(id) || !payload.is_empty() {
+@@ -388,12 +501,73 @@ impl<'a> Records<'a> {
+ struct SheetInfo {
+     name: String,
+     rel: Option<String>,
+-    visibility: Visibility,
++    state: &'static str,
++}
++
++struct Name<'a> {
++    name: String,
++    /// The sheet it belongs to, by place in the workbook's list; `None` for the whole workbook.
++    scope: Option<u32>,
++    hidden: bool,
++    /// A stand-in for a newer function (`_xlfn.IFS`) or a macro, or empty: formulas only call it.
++    stub: bool,
++    formula: (&'a [u8], &'a [u8]),
+ }
+-fn workbook(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport) -> Result<Vec<SheetInfo>, IoError> {
++
++#[derive(Default)]
++struct Book<'a> {
++    sheets: Vec<SheetInfo>,
++    names: Vec<Name<'a>>,
++    links: Links,
++    active: u32,
++    /// Elements written before and after the sheet list.
++    head: String,
++    tail: String,
++}
++
++impl Book<'_> {
++    fn xml(&self, parts: &[Option<(String, Vec<Rel>)>], report: &mut ReadReport) -> String {
++        // Skipped sheets leave the list, so places in it move.
++        let place = |i: u32| {
++            let i = i as usize;
++            parts.get(i).filter(|p| p.is_some()).map(|_| parts.iter().take(i).flatten().count())
++        };
++        let shown = |i: usize| self.sheets.get(i).is_some_and(|s| s.state == "visible");
++        let active = Some(self.active).filter(|&i| shown(i as usize)).and_then(place);
++        let active = active.or_else(|| (0..parts.len()).filter(|&i| shown(i)).find_map(|i| place(i as u32))).unwrap_or(0);
++        let mut s = format!("<workbook>{}<bookViews><workbookView activeTab=\"{active}\"/></bookViews><sheets>", self.head);
++        for (info, _) in self.sheets.iter().zip(parts).filter(|(_, p)| p.is_some()) {
++            let _ = write!(
++                s,
++                "<sheet name=\"{}\" state=\"{}\" id=\"{}\"/>",
++                esc_attr(&info.name),
++                info.state,
++                esc_attr(info.rel.as_deref().unwrap_or(""))
++            );
++        }
++        s.push_str("</sheets><definedNames>");
++        for n in self.names.iter().filter(|n| !n.stub) {
++            let scope = match n.scope.map(place) {
++                Some(None) => continue,
++                Some(Some(i)) => format!(" localSheetId=\"{i}\""),
++                None => String::new(),
++            };
++            let Some(f) = name_formula(n, &self.links) else {
++                report.warn("Some XLSB defined names use features with no counterpart and were skipped.");
++                continue;
++            };
++            let _ = write!(s, "<definedName name=\"{}\"{scope} hidden=\"{}\">{}</definedName>", esc_attr(&n.name), u8::from(n.hidden), esc(&f));
++        }
++        let _ = write!(s, "</definedNames>{}</workbook>", self.tail);
++        s
++    }
++}
++
++fn workbook<'a>(bytes: &'a [u8], report: &mut ReadReport) -> Result<Book<'a>, IoError> {
+     let mut records = Records::new(bytes);
+     records.first(131, report)?;
+-    let mut sheets = vec![];
++    let mut book = Book::default();
++    book.links.wide = true;
+     let mut bundle = false;
+     let mut bundle_seen = false;
+     while let Some((id, payload)) = records.next(report)? {
+@@ -404,7 +578,13 @@ fn workbook(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport) -> Result<
+                     return Err(invalid("incomplete worksheet list"));
+                 }
+                 records.end(payload, report)?;
+-                return Ok(sheets);
++                book.links.sheets = book.sheets.iter().map(|s| s.name.clone()).collect();
++                book.links.names = book.names.iter().map(|n| n.name.clone()).collect();
++                // A name reached through a sheet link is one of this workbook's own.
++                for b in book.links.books.iter_mut().filter(|b| b.internal) {
++                    b.names = book.links.names.clone();
++                }
++                return Ok(book);
+             }
+             143 => {
+                 if bundle_seen {
+@@ -422,22 +602,23 @@ fn workbook(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport) -> Result<
+                 b.finish()?;
+             }
+             153 => {
+-                wb.date_system = if b.u32()? & 1 != 0 { DateSystem::D1904 } else { DateSystem::D1900 };
++                let date1904 = b.u32()? & 1;
+                 b.u32()?;
+                 b.text(31)?;
+                 b.finish()?;
++                let _ = write!(book.head, "<workbookPr date1904=\"{date1904}\"/>");
+             }
+             156 => {
+                 if !bundle {
+                     return Err(invalid("worksheet outside the worksheet list"));
+                 }
+-                if sheets.len() >= MAX_SHEETS {
++                if book.sheets.len() >= MAX_SHEETS {
+                     return Err(IoError::TooLarge("XLSB exceeds 1024 sheets".into()));
+                 }
+-                let visibility = match b.u32()? {
+-                    0 => Visibility::Visible,
+-                    1 => Visibility::Hidden,
+-                    2 => Visibility::VeryHidden,
++                let state = match b.u32()? {
++                    0 => "visible",
++                    1 => "hidden",
++                    2 => "veryHidden",
+                     _ => return Err(invalid("invalid sheet visibility")),
+                 };
+                 let sheet_id = b.u32()?;
+@@ -447,7 +628,66 @@ fn workbook(bytes: &[u8], wb: &mut Workbook, report: &mut ReadReport) -> Result<
+                 let rel = b.string(255, true)?;
+                 let name = b.text(31)?;
+                 b.finish()?;
+-                sheets.push(SheetInfo { name, rel, visibility });
++                book.sheets.push(SheetInfo { name, rel, state });
++            }
++            // The window: its position and size, then the first and the active sheet.
++            158 => {
++                b.take(24)?;
++                book.active = b.u32()?;
++            }
++            // Supporting links: this workbook or sheet, add-in functions, other workbooks.
++            357 | 358 => book.links.books.push(SupBook { internal: true, ..SupBook::default() }),
++            355 | 667 => book.links.books.push(SupBook { addin: id == 667, ..SupBook::default() }),
++            362 => {
++                for _ in 0..b.u32()?.min(65_536) {
++                    book.links.xti.push(Xti { book: b.u32()?, first: b.u32()? as i32, last: b.u32()? as i32 });
++                }
++            }
++            39 => {
++                if book.names.len() >= 65_536 {
++                    return Err(IoError::TooLarge("XLSB exceeds 65536 defined names".into()));
++                }
++                let flags = b.u32()?;
++                b.u8()?;
++                let scope = Some(b.u32()?).filter(|&i| i != u32::MAX);
++                let mut name = b.text(255)?;
++                if flags & 0x20 != 0 {
++                    name.insert_str(0, "_xlnm.");
++                }
++                let formula = b.formula()?;
++                book.names.push(Name { name, scope, hidden: flags & 1 != 0, stub: flags & 8 != 0 || formula.0.is_empty(), formula });
++            }
++            157 => {
++                b.u32()?;
++                let mode = match b.u32()? {
++                    0 => "manual",
++                    2 => "autoNoTable",
++                    _ => "auto",
++                };
++                let (count, delta) = (b.u32()?, b.f64()?);
++                b.u32()?;
++                let flags = b.u16()?;
++                let _ = write!(
++                    book.tail,
++                    "<calcPr calcMode=\"{mode}\" iterateCount=\"{count}\" iterateDelta=\"{}\" fullCalcOnLoad=\"{}\" iterate=\"{}\" fullPrecision=\"{}\"/>",
++                    num(delta),
++                    flags & 1,
++                    flags >> 2 & 1,
++                    flags >> 3 & 1
++                );
++            }
++            // Workbook protection, with an iterated or a legacy password hash.
++            677 => {
++                let spin = b.u32()?;
++                b.u32()?;
++                let structure = b.u16()? & 1;
++                let _ = write!(book.head, "<workbookProtection lockStructure=\"{structure}\"{}/>", look::password(&mut b, spin, "workbook")?);
++            }
++            534 if !book.head.contains("<workbookProtection") => {
++                let hash = b.u16()?;
++                b.u16()?;
++                let structure = b.u16()? & 1;
++                let _ = write!(book.head, "<workbookProtection lockStructure=\"{structure}\"{}/>", look::legacy_password(hash, "workbookPassword"));
+             }
+             _ => {}
+         }
+@@ -482,7 +722,8 @@ fn rich_string(b: &mut Bytes<'_>) -> Result<String, IoError> {
+     Ok(text)
+ }
+ 
+-fn shared_strings(bytes: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Result<Vec<Arc<str>>, IoError> {
++/// The number of shared strings and their `.xlsx` part.
++fn shared_strings(bytes: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Result<(usize, String), IoError> {
+     let mut records = Records::new(bytes);
+     let Some((159, payload)) = records.next(report)? else {
+         return Err(invalid("missing shared-string begin record"));
+@@ -494,25 +735,28 @@ fn shared_strings(bytes: &[u8], budget: &mut Budget, report: &mut ReadReport) ->
+     if unique > total || unique as usize > MAX_STRINGS {
+         return Err(IoError::TooLarge("invalid or oversized shared-string count".into()));
+     }
+-    let mut strings = vec![];
++    let mut count = 0;
++    let mut xml = String::from("<sst>");
+     while let Some((id, payload)) = records.next(report)? {
+         match id {
+             160 => {
+                 records.end(payload, report)?;
+-                if strings.len() != unique as usize {
++                if count != unique as usize {
+                     return Err(invalid("shared-string count does not match records"));
+                 }
+-                return Ok(strings);
++                xml.push_str("</sst>");
++                return Ok((count, xml));
+             }
+             19 => {
+-                if strings.len() >= unique as usize {
++                if count >= unique as usize {
+                     return Err(invalid("too many shared-string items"));
+                 }
+                 let mut b = Bytes::new(payload);
+                 let text = rich_string(&mut b)?;
+                 b.finish()?;
+                 budget.text(text.len())?;
+-                strings.push(Arc::from(text));
++                let _ = write!(xml, "<si>{}</si>", t_el(&text));
++                count += 1;
+             }
+             _ => return Err(invalid("unexpected shared-string record")),
+         }
+@@ -540,20 +784,10 @@ fn boolean(b: &mut Bytes<'_>) -> Result<bool, IoError> {
+         _ => Err(invalid("invalid boolean value")),
+     }
+ }
+-fn cached_formula(b: &mut Bytes<'_>) -> Result<(), IoError> {
+-    b.take(2)?;
+-    let cce = b.u32()?;
+-    if !(1..=16384).contains(&cce) {
+-        return Err(invalid("invalid formula token length"));
+-    }
+-    b.take(cce as usize)?;
+-    let extra = b.u32()?;
+-    b.take(extra as usize)?;
+-    Ok(())
+-}
+-fn value(id: u16, b: &mut Bytes<'_>, strings: &[Arc<str>], budget: &mut Budget) -> Result<Value, IoError> {
+-    let value = match id {
+-        1 => Value::Empty,
++/// A cell's `t` attribute and value text.
++fn value(id: u16, b: &mut Bytes<'_>, strings: usize, budget: &mut Budget) -> Result<(&'static str, String), IoError> {
++    Ok(match id {
++        1 => ("", String::new()),
+         2 => {
+             let rk = b.u32()?;
+             let n = if rk & 2 != 0 { ((rk as i32) >> 2) as f64 } else { f64::from_bits(u64::from(rk & !3) << 32) };
+@@ -561,34 +795,109 @@ fn value(id: u16, b: &mut Bytes<'_>, strings: &[Arc<str>], budget: &mut Budget)
+             if !n.is_finite() {
+                 return Err(invalid("nonfinite RK number"));
+             }
+-            Value::Number(n)
++            ("n", num(n))
+         }
+-        3 | 11 => Value::Error(error(b.u8()?)?),
+-        4 | 10 => Value::Bool(boolean(b)?),
+-        5 | 9 => Value::Number(b.f64()?),
++        3 | 11 => ("e", error(b.u8()?)?.as_str().to_string()),
++        4 | 10 => ("b", u8::from(boolean(b)?).to_string()),
++        5 | 9 => ("n", num(b.f64()?)),
+         6 | 8 | 62 => {
+             let s = if id == 62 { rich_string(b)? } else { b.text(32767)? };
+             budget.text(s.len())?;
+-            Value::Text(Arc::from(s))
++            ("str", esc(&encode_xstring(&s)))
++        }
++        7 => {
++            let i = b.u32()?;
++            if i as usize >= strings {
++                return Err(invalid("shared-string index is out of bounds"));
++            }
++            ("s", i.to_string())
+         }
+-        7 => Value::Text(strings.get(b.u32()? as usize).cloned().ok_or_else(|| invalid("shared-string index is out of bounds"))?),
+         _ => return Err(invalid("unsupported cell record")),
+-    };
+-    if (8..=11).contains(&id) {
+-        cached_formula(b)?;
++    })
++}
++
++/// The formulas of a worksheet that several cells share, by the cell that carries them.
++#[derive(Default)]
++struct Shared {
++    /// The number of a shared formula; `None` for an array formula or one that could not be read.
++    groups: HashMap<(u32, u32), Option<usize>>,
++    /// A cell waiting for the shared or array formula that follows it: where its `<f>` goes.
++    pending: Option<(usize, CellRef)>,
++    count: usize,
++}
++
++/// Where cells are written, with what their formulas need.
++struct Cells<'a> {
++    out: String,
++    shared: Shared,
++    links: &'a Links,
++}
++
++impl Cells<'_> {
++    /// The `<f>` element of a cell, empty when its formula follows, belongs to another cell or
++    /// could not be read.
++    fn formula(&mut self, (rgce, rgcb): (&[u8], &[u8]), pos: CellRef, budget: &mut Budget, report: &mut ReadReport) -> Result<String, IoError> {
++        if rgce.first() != Some(&0x01) {
++            return Ok(match formula_text(rgce, rgcb, pos, Mode::Cell, self.links) {
++                Ok(t) => {
++                    budget.formula(t.len())?;
++                    format!("<f>{}</f>", esc(&t))
++                }
++                Err(why) => {
++                    report.warn(format!("{LOST_CELLS} ({why}); their saved results were kept as values."));
++                    String::new()
++                }
++            });
++        }
++        // PtgExp: the cell that carries the formula.
++        let key = (Bytes::new(rgce.get(1..).unwrap_or(&[])).u32()?, Bytes::new(rgcb).u32()?);
++        if key == (pos.row, pos.col) {
++            self.shared.pending = Some((self.out.len(), pos));
++            return Ok(String::new());
++        }
++        Ok(match self.shared.groups.get(&key) {
++            Some(Some(si)) => format!("<f t=\"shared\" si=\"{si}\"/>"),
++            _ => String::new(),
++        })
++    }
++
++    /// The shared (427) or array (426) formula of the cell before it.
++    fn carried(&mut self, id: u16, b: &mut Bytes<'_>, report: &mut ReadReport) -> Result<(), IoError> {
++        let Some((at, pos)) = self.shared.pending.take() else { return Ok(()) };
++        let range = b.range()?;
++        if id == 426 {
++            b.u8()?;
++        }
++        let (rgce, rgcb) = b.formula()?;
++        let mode = if id == 426 { Mode::Cell } else { Mode::Shared };
++        let mut group = None;
++        match formula_text(rgce, rgcb, pos, mode, self.links) {
++            Ok(t) if id == 426 => self.out.insert_str(at, &format!("<f t=\"array\" ref=\"{}\">{}</f>", range.a1(), esc(&t))),
++            Ok(t) => {
++                group = Some(self.shared.count);
++                self.out.insert_str(at, &format!("<f t=\"shared\" ref=\"{}\" si=\"{}\">{}</f>", range.a1(), self.shared.count, esc(&t)));
++                self.shared.count += 1;
++            }
++            Err(why) => report.warn(format!("{LOST_CELLS} ({why}); their saved results were kept as values.")),
++        }
++        self.shared.groups.insert((pos.row, pos.col), group);
++        Ok(())
+     }
+-    Ok(value)
+ }
+ 
+-fn worksheet(bytes: &[u8], name: &str, strings: &[Arc<str>], budget: &mut Budget, report: &mut ReadReport) -> Result<Sheet, IoError> {
++/// The `.xlsx` part of a worksheet.
++fn worksheet(bytes: &[u8], strings: usize, links: &Links, budget: &mut Budget, report: &mut ReadReport) -> Result<String, IoError> {
+     let mut records = Records::new(bytes);
+     records.first(129, report)?;
+-    let mut sheet = Sheet::new(name);
+-    sheet.print.paper.clear();
++    let mut cells = Cells { out: String::from("<sheetData>"), shared: Shared::default(), links };
++    let mut look = look::SheetLook::new(links);
+     let mut data = false;
+     let mut data_seen = false;
+     let mut row = None;
+     let mut col = None;
++    let mut merges = 0;
++    // The next cell has cell metadata: its array formula spills.
++    let mut dynamic = false;
+     while let Some((id, payload)) = records.next(report)? {
+         let mut b = Bytes::new(payload);
+         match id {
+@@ -597,7 +906,11 @@ fn worksheet(bytes: &[u8], name: &str, strings: &[Arc<str>], budget: &mut Budget
+                     return Err(invalid("incomplete worksheet data"));
+                 }
+                 records.end(payload, report)?;
+-                return Ok(sheet);
++                if let Some(lost) = look.lost() {
++                    report.warn(lost);
++                }
++                let tail = look.finish();
++                return Ok(format!("<worksheet>{}{}</sheetData>{tail}</worksheet>", look.head, cells.out));
+             }
+             145 => {
+                 if data_seen {
+@@ -612,6 +925,9 @@ fn worksheet(bytes: &[u8], name: &str, strings: &[Arc<str>], budget: &mut Budget
+                     return Err(invalid("unexpected worksheet data end"));
+                 }
+                 data = false;
++                if row.is_some() {
++                    cells.out.push_str("</row>");
++                }
+                 b.finish()?;
+             }
+             0 => {
+@@ -622,16 +938,33 @@ fn worksheet(bytes: &[u8], name: &str, strings: &[Arc<str>], budget: &mut Budget
+                 if r >= MAX_ROWS || row.is_some_and(|previous| r <= previous) {
+                     return Err(invalid("row is out of bounds or unordered"));
+                 }
+-                b.take(9)?;
++                let (style, height) = (b.u32()?, b.u16()?);
++                b.u8()?;
++                let flags = b.u8()?;
++                b.u8()?;
+                 let spans = b.u32()?;
+                 if spans > 16 {
+                     return Err(invalid("too many row spans"));
+                 }
+                 b.take(spans as usize * 8)?;
+                 b.finish()?;
++                if row.is_some() {
++                    cells.out.push_str("</row>");
++                }
++                let _ = write!(cells.out, "<row r=\"{}\" outlineLevel=\"{}\"", r + 1, flags & 7);
++                if height > 0 {
++                    let _ = write!(cells.out, " ht=\"{}\"", num(f64::from(height) / 20.0));
++                }
++                for (bit, attr) in [(0x08, "collapsed"), (0x10, "hidden"), (0x20, "customHeight"), (0x40, "customFormat")] {
++                    if flags & bit != 0 {
++                        let _ = write!(cells.out, " {attr}=\"1\"");
++                    }
++                }
++                let _ = write!(cells.out, " s=\"{}\">", style & 0xFF_FFFF);
+                 row = Some(r);
+                 col = None;
+             }
++            49 if data => dynamic = true,
+             1..=11 | 62 => {
+                 if !data {
+                     return Err(invalid("cell outside worksheet data"));
+@@ -641,34 +974,61 @@ fn worksheet(bytes: &[u8], name: &str, strings: &[Arc<str>], budget: &mut Budget
+                 if c >= MAX_COLS || col.is_some_and(|previous| c <= previous) {
+                     return Err(invalid("column is out of bounds or unordered"));
+                 }
+-                b.u32()?; // Style index and phonetic flag; formatting is not imported.
+-                let value = value(id, &mut b, strings, budget)?;
+-                b.finish()?;
+-                if !value.is_empty() {
++                // The high byte holds the phonetic flag.
++                let style = b.u32()? & 0xFF_FFFF;
++                let (kind, text) = value(id, &mut b, strings, budget)?;
++                let pos = CellRef::new(r, c);
++                if id != 1 {
+                     budget.cell()?;
+-                    sheet.cells.set(CellRef::new(r, c), Cell::value(value));
+                 }
++                if id != 1 || style != 0 {
++                    let _ = write!(cells.out, "<c r=\"{}\" s=\"{style}\"", pos.a1());
++                    if !kind.is_empty() {
++                        let _ = write!(cells.out, " t=\"{kind}\"");
++                    }
++                    if dynamic {
++                        cells.out.push_str(" cm=\"1\"");
++                    }
++                    cells.out.push('>');
++                    if (8..=11).contains(&id) {
++                        b.u16()?;
++                        let formula = b.formula()?;
++                        if !(1..=16384).contains(&formula.0.len()) {
++                            return Err(invalid("invalid formula token length"));
++                        }
++                        let f = cells.formula(formula, pos, budget, report)?;
++                        cells.out.push_str(&f);
++                    }
++                    if id != 1 {
++                        let _ = write!(cells.out, "<v>{text}</v>");
++                    }
++                    cells.out.push_str("</c>");
++                }
++                b.finish()?;
++                dynamic = false;
+                 col = Some(c);
+             }
++            426 | 427 if data => cells.carried(id, &mut b, report)?,
+             176 => {
+                 if data {
+                     return Err(invalid("merge inside worksheet data"));
+                 }
+-                let r0 = b.u32()?;
+-                let r1 = b.u32()?;
+-                let c0 = b.u32()?;
+-                let c1 = b.u32()?;
+-                b.finish()?;
+-                if r0 > r1 || c0 > c1 || r1 >= MAX_ROWS || c1 >= MAX_COLS {
++                let Ok(range) = b.range() else {
+                     report.warn("Invalid XLSB merged ranges were skipped.");
+                     continue;
+-                }
+-                if sheet.merges.len() >= 100_000 {
++                };
++                b.finish()?;
++                if merges >= 100_000 {
+                     return Err(IoError::TooLarge("XLSB exceeds 100000 merges".into()));
+                 }
+-                sheet.merges.push(RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1)));
++                merges += 1;
++                let _ = write!(look.tail, "<mergeCells><mergeCell ref=\"{}\"/></mergeCells>", range.a1());
++            }
++            _ => {
++                if look.record(id, b).is_err() {
++                    report.warn("Some XLSB sheet settings are damaged and were not read.");
++                }
+             }
+-            _ => {}
+         }
+     }
+     Err(invalid("missing worksheet end record"))
+diff --git a/crates/xlsx/src/xlsb/look.rs b/crates/xlsx/src/xlsb/look.rs
+new file mode 100644
+index 00000000..0c842a4b
+--- /dev/null
++++ b/crates/xlsx/src/xlsb/look.rs
+@@ -0,0 +1,990 @@
++//! Styles, sheet settings, conditional formats, data validation, filters, comments and tables of
++//! an `.xlsb` package as `.xlsx` XML.
++
++use std::fmt::Write as _;
++
++use gridcraft_core::CellRef;
++
++use super::{Budget, Bytes, Links, Mode, Records, formula_text, invalid, rich_string};
++use crate::xml::{encode_xstring, esc, esc_attr, num, t_el};
++use crate::{IoError, ReadReport};
++
++type Out = Result<String, IoError>;
++
++/// A BrtColor's attributes; `None` when the record gives no colour.
++fn color(b: &mut Bytes<'_>) -> Result<Option<String>, IoError> {
++    let (kind, index, tint) = (b.u8()? >> 1, b.u8()?, b.u16()? as i16);
++    let rgba = b.take(4)?;
++    Ok(match (kind, rgba) {
++        (1, _) => Some(format!("indexed=\"{index}\"")),
++        (2, [r, g, b, _]) => Some(format!("rgb=\"FF{r:02X}{g:02X}{b:02X}\"")),
++        (3, _) => Some(format!("theme=\"{index}\" tint=\"{}\"", num(f64::from(tint) / 32767.0))),
++        _ => None,
++    })
++}
++
++fn color_el(tag: &str, b: &mut Bytes<'_>) -> Out {
++    Ok(color(b)?.map(|c| format!("<{tag} {c}/>")).unwrap_or_default())
++}
++
++fn border_el(side: &str, style: u16, color: &str) -> String {
++    const STYLES: [&str; 14] = [
++        "none",
++        "thin",
++        "medium",
++        "dashed",
++        "dotted",
++        "thick",
++        "double",
++        "hair",
++        "mediumDashed",
++        "dashDot",
++        "mediumDashDot",
++        "dashDotDot",
++        "mediumDashDotDot",
++        "slantDashDot",
++    ];
++    format!("<{side} style=\"{}\">{color}</{side}>", STYLES.get(usize::from(style)).unwrap_or(&"none"))
++}
++
++fn pattern(i: u32) -> &'static str {
++    const PATTERNS: [&str; 19] = [
++        "none",
++        "solid",
++        "mediumGray",
++        "darkGray",
++        "lightGray",
++        "darkHorizontal",
++        "darkVertical",
++        "darkDown",
++        "darkUp",
++        "darkGrid",
++        "darkTrellis",
++        "lightHorizontal",
++        "lightVertical",
++        "lightDown",
++        "lightUp",
++        "lightGrid",
++        "lightTrellis",
++        "gray125",
++        "gray0625",
++    ];
++    PATTERNS.get(i as usize).copied().unwrap_or("none")
++}
++
++fn underline(v: u16) -> &'static str {
++    match v {
++        1 => "<u/>",
++        2 => "<u val=\"double\"/>",
++        0x21 => "<u val=\"singleAccounting\"/>",
++        0x22 => "<u val=\"doubleAccounting\"/>",
++        _ => "",
++    }
++}
++
++fn script(v: u16) -> &'static str {
++    match v {
++        1 => "<vertAlign val=\"superscript\"/>",
++        2 => "<vertAlign val=\"subscript\"/>",
++        _ => "",
++    }
++}
++
++/// The `.xlsx` part of the styles. A damaged record becomes an empty entry, so the numbers of the
++/// entries after it stay right.
++pub(super) fn styles(bytes: &[u8], report: &mut ReadReport) -> Out {
++    let mut records = Records::new(bytes);
++    let mut out = String::from("<styleSheet>");
++    // The open collection, its element names and the entry a damaged record is replaced with.
++    let mut open: Option<(&str, &str)> = None;
++    let mut damaged = false;
++    while let Some((id, payload)) = records.next(report)? {
++        let begin = match id {
++            615 => Some(("numFmts", "")),
++            611 => Some(("fonts", "<font/>")),
++            603 => Some(("fills", "<fill/>")),
++            613 => Some(("borders", "<border/>")),
++            626 => Some(("cellStyleXfs", "<xf/>")),
++            617 => Some(("cellXfs", "<xf/>")),
++            619 => Some(("cellStyles", "")),
++            505 => Some(("dxfs", "<dxf/>")),
++            565 => Some(("indexedColors", "<rgbColor/>")),
++            _ => None,
++        };
++        if begin.is_some() {
++            open = begin;
++            let (tag, _) = begin.unwrap_or_default();
++            let _ = write!(out, "{}<{tag}>", if id == 565 { "<colors>" } else { "" });
++            continue;
++        }
++        let mut b = Bytes::new(payload);
++        let entry = match (id, open) {
++            (616 | 612 | 604 | 614 | 627 | 618 | 620 | 506 | 566, Some((tag, _))) => {
++                let _ = write!(out, "</{tag}>{}", if id == 566 { "</colors>" } else { "" });
++                open = None;
++                continue;
++            }
++            (44, Some(_)) => num_fmt(&mut b),
++            (43, Some(_)) => font(&mut b),
++            (45, Some(_)) => fill(&mut b),
++            (46, Some(_)) => border(&mut b),
++            (47, Some(_)) => xf(&mut b),
++            (48, Some(_)) => cell_style(&mut b),
++            (507, Some(_)) => dxf(&mut b),
++            (475, Some(_)) => b.take(4).map(|c| match c {
++                [r, g, b, _] => format!("<rgbColor rgb=\"FF{r:02X}{g:02X}{b:02X}\"/>"),
++                _ => String::new(),
++            }),
++            _ => continue,
++        };
++        match entry {
++            Ok(xml) => out.push_str(&xml),
++            Err(_) => {
++                damaged = true;
++                out.push_str(open.map(|(_, empty)| empty).unwrap_or(""));
++            }
++        }
++    }
++    if damaged {
++        report.warn("Some XLSB styles are damaged and were not read.");
++    }
++    out.push_str("</styleSheet>");
++    Ok(out)
++}
++
++fn num_fmt(b: &mut Bytes<'_>) -> Out {
++    Ok(format!("<numFmt numFmtId=\"{}\" formatCode=\"{}\"/>", b.u16()?, esc_attr(&b.text(255)?)))
++}
++
++fn font(b: &mut Bytes<'_>) -> Out {
++    let (size, flags, weight, sup, u) = (b.u16()?, b.u16()?, b.u16()?, b.u16()?, b.u8()?);
++    b.take(3)?;
++    let color = color_el("color", b)?;
++    b.u8()?;
++    let name = b.text(255)?;
++    Ok(format!(
++        "<font>{}{}{}{}{}<sz val=\"{}\"/>{color}<name val=\"{}\"/></font>",
++        if weight >= 600 { "<b/>" } else { "" },
++        if flags & 2 != 0 { "<i/>" } else { "" },
++        if flags & 8 != 0 { "<strike/>" } else { "" },
++        underline(u16::from(u)),
++        script(sup),
++        num(f64::from(size) / 20.0),
++        esc_attr(&name)
++    ))
++}
++
++fn fill(b: &mut Bytes<'_>) -> Out {
++    let kind = b.u32()?;
++    let (fg, bg) = (color_el("fgColor", b)?, color_el("bgColor", b)?);
++    if kind == 0x28 {
++        // A gradient: its kind, angle and box, then its stops. The first stop stands for it.
++        b.take(4 + 8 + 32)?;
++        if b.u32()? > 0 {
++            return Ok(format!("<fill><gradientFill><stop position=\"0\">{}</stop></gradientFill></fill>", color_el("color", b)?));
++        }
++    }
++    Ok(format!("<fill><patternFill patternType=\"{}\">{fg}{bg}</patternFill></fill>", pattern(kind)))
++}
++
++fn border(b: &mut Bytes<'_>) -> Out {
++    let flags = b.u8()?;
++    let mut s = format!("<border diagonalDown=\"{}\" diagonalUp=\"{}\">", flags & 1, flags >> 1 & 1);
++    for side in ["top", "bottom", "left", "right", "diagonal"] {
++        let style = b.u16()? & 0xFF;
++        s.push_str(&border_el(side, style, &color_el("color", b)?));
++    }
++    s.push_str("</border>");
++    Ok(s)
++}
++
++fn xf(b: &mut Bytes<'_>) -> Out {
++    b.u16()?;
++    let (fmt, font, fill, border, rotation, indent, flags) = (b.u16()?, b.u16()?, b.u16()?, b.u16()?, b.u8()?, b.u8()?, b.u16()?);
++    const H: [&str; 8] = ["general", "left", "center", "right", "fill", "justify", "centerContinuous", "distributed"];
++    const V: [&str; 5] = ["top", "center", "bottom", "justify", "distributed"];
++    let bit = |n: u16| flags >> n & 1;
++    Ok(format!(
++        "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\"><alignment horizontal=\"{}\" vertical=\"{}\" wrapText=\"{}\" shrinkToFit=\"{}\" indent=\"{indent}\" textRotation=\"{rotation}\"/><protection locked=\"{}\" hidden=\"{}\"/></xf>",
++        H.get(usize::from(flags & 7)).unwrap_or(&"general"),
++        V.get(usize::from(flags >> 3 & 7)).unwrap_or(&"bottom"),
++        bit(6),
++        bit(8),
++        bit(12),
++        bit(13)
++    ))
++}
++
++fn cell_style(b: &mut Bytes<'_>) -> Out {
++    let xf = b.u32()?;
++    b.take(4)?;
++    Ok(format!("<cellStyle name=\"{}\" xfId=\"{xf}\"/>", esc_attr(&b.text(255)?)))
++}
++
++/// A differential format ([MS-XLSB] 2.4.355): numbered properties, each with its size.
++fn dxf(b: &mut Bytes<'_>) -> Out {
++    b.take(4)?;
++    let (mut font, mut fill, mut borders, mut fmt) = (String::new(), String::new(), String::new(), String::new());
++    let mut pattern_type = String::new();
++    for _ in 0..b.u16()? {
++        let (kind, size) = (b.u16()?, b.u16()?);
++        let mut p = Bytes::new(b.take(usize::from(size).checked_sub(4).ok_or_else(|| invalid("property too short"))?)?);
++        let on = |v: u8| if v != 0 { "" } else { " val=\"0\"" };
++        match kind {
++            0 => pattern_type = format!(" patternType=\"{}\"", pattern(u32::from(p.u8()?))),
++            1 => fill.push_str(&color_el("fgColor", &mut p)?),
++            2 => fill.push_str(&color_el("bgColor", &mut p)?),
++            5 => font.push_str(&color_el("color", &mut p)?),
++            6..=9 => {
++                let color = color_el("color", &mut p)?;
++                let side = match kind {
++                    6 => "top",
++                    7 => "bottom",
++                    8 => "left",
++                    _ => "right",
++                };
++                borders.push_str(&border_el(side, p.u16()?, &color));
++            }
++            0x19 => font.push_str(if p.u16()? >= 600 { "<b/>" } else { "<b val=\"0\"/>" }),
++            0x1A => font.push_str(underline(p.u16()?)),
++            0x1B => font.push_str(script(p.u16()?)),
++            0x1C => {
++                let _ = write!(font, "<i{}/>", on(p.u8()?));
++            }
++            0x1D => {
++                let _ = write!(font, "<strike{}/>", on(p.u8()?));
++            }
++            0x26 => {
++                let n = usize::from(p.u16()?);
++                let units: Vec<u16> = p.take(n * 2)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
++                fmt = format!("<numFmt formatCode=\"{}\"/>", esc_attr(&String::from_utf16_lossy(&units)));
++            }
++            0x29 if fmt.is_empty() => fmt = format!("<numFmt numFmtId=\"{}\"/>", p.u16()?),
++            _ => {}
++        }
++    }
++    let mut s = String::from("<dxf>");
++    if !font.is_empty() {
++        let _ = write!(s, "<font>{font}</font>");
++    }
++    s.push_str(&fmt);
++    if !fill.is_empty() || !pattern_type.is_empty() {
++        let _ = write!(s, "<fill><patternFill{pattern_type}>{fill}</patternFill></fill>");
++    }
++    if !borders.is_empty() {
++        let _ = write!(s, "<border>{borders}</border>");
++    }
++    s.push_str("</dxf>");
++    Ok(s)
++}
++
++/// The attributes of a legacy 16-bit password verifier, if there is one.
++pub(super) fn legacy_password(hash: u16, attr: &str) -> String {
++    if hash == 0 { String::new() } else { format!(" {attr}=\"{hash:04X}\"") }
++}
++
++/// The attributes of an iterated password hash: hash, salt and algorithm name.
++pub(super) fn password(b: &mut Bytes<'_>, spin: u32, prefix: &str) -> Out {
++    let mut blob = || -> Out {
++        let n = b.u32()?;
++        Ok(gridcraft_model::b64::encode(b.take(n as usize)?))
++    };
++    let (hash, salt) = (blob()?, blob()?);
++    let algorithm = b.string(255, true)?.unwrap_or_default();
++    if hash.is_empty() {
++        return Ok(String::new());
++    }
++    let name = |base: &str| crate::sheet_read::password_attr(prefix, base);
++    Ok(format!(
++        " {}=\"{}\" {}=\"{hash}\" {}=\"{salt}\" {}=\"{spin}\"",
++        name("algorithmName"),
++        esc_attr(&algorithm),
++        name("hashValue"),
++        name("saltValue"),
++        name("spinCount")
++    ))
++}
++
++const OPERATORS: [&str; 8] = ["between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual"];
++
++const ICON_SETS: [&str; 17] = [
++    "3Arrows",
++    "3ArrowsGray",
++    "3Flags",
++    "3TrafficLights1",
++    "3TrafficLights2",
++    "3Signs",
++    "3Symbols",
++    "3Symbols2",
++    "4Arrows",
++    "4ArrowsGray",
++    "4RedToBlack",
++    "4Rating",
++    "4TrafficLights",
++    "5Arrows",
++    "5ArrowsGray",
++    "5Rating",
++    "5Quarters",
++];
++
++fn icon_set(b: &mut Bytes<'_>) -> Result<&'static str, IoError> {
++    ICON_SETS.get(b.u32()? as usize).copied().ok_or_else(|| invalid("unknown icon set"))
++}
++
++/// An open conditional-format block.
++struct Rules {
++    sqref: String,
++    base: CellRef,
++    rules: String,
++    /// The open rule: its attributes, formulas and inner element.
++    rule: Option<(String, String)>,
++}
++
++/// An AutoFilter being read, on a sheet or in a table.
++#[derive(Default)]
++struct Filter {
++    out: String,
++}
++
++impl Filter {
++    /// Handles a filter record; `false` when it is of another kind.
++    fn record(&mut self, id: u16, b: &mut Bytes<'_>) -> Result<bool, IoError> {
++        let s = &mut self.out;
++        let flag = |v: u32| u8::from(v != 0);
++        let _ = match id {
++            161 => write!(s, "<autoFilter ref=\"{}\">", b.range()?.a1()),
++            162 => write!(s, "</autoFilter>"),
++            163 => write!(s, "<filterColumn colId=\"{}\">", b.u32()?),
++            164 => write!(s, "</filterColumn>"),
++            165 => write!(s, "<filters blank=\"{}\">", flag(b.u32()?)),
++            166 => write!(s, "</filters>"),
++            167 => write!(s, "<filter val=\"{}\"/>", esc_attr(&b.text(32767)?)),
++            168 => write!(s, "<colorFilter dxfId=\"{}\" cellColor=\"{}\"/>", b.u32()?, flag(b.u32()?)),
++            169 => {
++                let set = icon_set(b)?;
++                match b.u32()? {
++                    u32::MAX => write!(s, "<iconFilter iconSet=\"{set}\"/>"),
++                    icon => write!(s, "<iconFilter iconSet=\"{set}\" iconId=\"{icon}\"/>"),
++                }
++            }
++            170 => {
++                let flags = b.u8()?;
++                write!(s, "<top10 top=\"{}\" percent=\"{}\" val=\"{}\"/>", flags & 1, flags >> 1 & 1, num(b.f64()?))
++            }
++            171 => {
++                let kind = match b.u32()? {
++                    1 => "aboveAverage",
++                    2 => "belowAverage",
++                    _ => "date",
++                };
++                write!(s, "<dynamicFilter type=\"{kind}\"/>")
++            }
++            172 => write!(s, "<customFilters and=\"{}\">", flag(b.u32()?)),
++            173 => write!(s, "</customFilters>"),
++            174 => {
++                let (kind, op) = (b.u8()?, b.u8()?);
++                let op = match op {
++                    1 => "lessThan",
++                    3 => "lessThanOrEqual",
++                    4 => "greaterThan",
++                    5 => "notEqual",
++                    6 => "greaterThanOrEqual",
++                    _ => "equal",
++                };
++                let val = match kind {
++                    4 => num(b.f64()?),
++                    6 => {
++                        b.take(8)?;
++                        b.text(32767)?
++                    }
++                    8 => if b.u8()? != 0 { "TRUE" } else { "FALSE" }.to_string(),
++                    _ => String::new(),
++                };
++                write!(s, "<customFilter operator=\"{op}\" val=\"{}\"/>", esc_attr(&val))
++            }
++            _ => return Ok(false),
++        };
++        Ok(true)
++    }
++
++    /// The whole element; empty when it was cut short.
++    fn finish(self) -> String {
++        if self.out.ends_with("</autoFilter>") { self.out } else { String::new() }
++    }
++}
++
++/// The settings of a worksheet around its cells.
++pub(super) struct SheetLook<'a> {
++    links: &'a Links,
++    /// Elements before and after `<sheetData>`.
++    pub head: String,
++    pub tail: String,
++    view: String,
++    filter: Filter,
++    rules: Option<Rules>,
++    breaks: (String, String),
++    row_breaks: bool,
++    protection: String,
++    lost: Option<&'static str>,
++}
++
++impl<'a> SheetLook<'a> {
++    pub fn new(links: &'a Links) -> Self {
++        SheetLook {
++            links,
++            head: String::new(),
++            tail: String::new(),
++            view: String::new(),
++            filter: Filter::default(),
++            rules: None,
++            breaks: Default::default(),
++            row_breaks: false,
++            protection: String::new(),
++            lost: None,
++        }
++    }
++
++    /// What of this sheet could not be kept.
++    pub fn lost(&self) -> Option<&'static str> {
++        self.lost
++    }
++
++    pub fn finish(&mut self) -> String {
++        let mut s = std::mem::take(&mut self.tail);
++        s.push_str(&std::mem::take(&mut self.filter).finish());
++        for (tag, breaks) in [("rowBreaks", &self.breaks.0), ("colBreaks", &self.breaks.1)] {
++            if !breaks.is_empty() {
++                let _ = write!(s, "<{tag}>{breaks}</{tag}>");
++            }
++        }
++        s
++    }
++
++    fn text(&mut self, f: (&[u8], &[u8]), base: CellRef) -> Option<String> {
++        let text = formula_text(f.0, f.1, base, Mode::Shared, self.links);
++        if text.is_err() {
++            self.lost = Some("Some XLSB conditional formats or validation rules use formulas with no counterpart and were skipped.");
++        }
++        text.ok()
++    }
++
++    /// Handles a record other than cells and merges. An error leaves nothing of it behind.
++    pub fn record(&mut self, id: u16, mut b: Bytes<'_>) -> Result<(), IoError> {
++        let b = &mut b;
++        if self.filter.record(id, b)? {
++            return Ok(());
++        }
++        let xml = match id {
++            147 => {
++                let flags = b.take(3)?.get(1).copied().unwrap_or(0);
++                let tab = color_el("tabColor", b)?;
++                let xml = format!("<sheetPr>{tab}<pageSetUpPr fitToPage=\"{}\"/></sheetPr>", flags & 1);
++                self.head.push_str(&xml);
++                return Ok(());
++            }
++            137 => {
++                let flags = b.u16()?;
++                let view = match b.u32()? {
++                    1 => "pageBreakPreview",
++                    2 => "pageLayout",
++                    _ => "normal",
++                };
++                let top = CellRef::new(b.u32()?, b.u32()?);
++                b.take(4)?;
++                let zoom = b.u16()?;
++                let bit = |n: u16| flags >> n & 1;
++                self.view = format!(
++                    "<sheetView view=\"{view}\" showFormulas=\"{}\" showGridLines=\"{}\" showRowColHeaders=\"{}\" showZeros=\"{}\" rightToLeft=\"{}\" topLeftCell=\"{}\" zoomScale=\"{}\">",
++                    bit(1),
++                    bit(2),
++                    bit(3),
++                    bit(4),
++                    bit(5),
++                    top.a1(),
++                    if zoom == 0 { 100 } else { zoom }
++                );
++                return Ok(());
++            }
++            151 => {
++                let (x, y) = (b.f64()?, b.f64()?);
++                let top = CellRef::new(b.u32()?, b.u32()?);
++                let active = pane(b.u32()?);
++                let state = if b.u8()? & 1 != 0 { "frozen" } else { "split" };
++                let _ = write!(
++                    self.view,
++                    "<pane xSplit=\"{}\" ySplit=\"{}\" topLeftCell=\"{}\" activePane=\"{active}\" state=\"{state}\"/>",
++                    num(x),
++                    num(y),
++                    top.a1()
++                );
++                return Ok(());
++            }
++            152 => {
++                let (pane, cell) = (pane(b.u32()?), CellRef::new(b.u32()?, b.u32()?));
++                // An unsplit view has one selection, in the pane a file without panes doesn't name.
++                let at = if self.view.contains("<pane ") { format!(" pane=\"{pane}\"") } else { String::new() };
++                let _ = write!(self.view, "<selection{at} activeCell=\"{}\"/>", cell.a1());
++                return Ok(());
++            }
++            138 => {
++                // Only the first window's view is read.
++                if !self.view.is_empty() && !self.head.contains("<sheetViews>") {
++                    let _ = write!(self.head, "<sheetViews>{}</sheetView></sheetViews>", self.view);
++                }
++                return Ok(());
++            }
++            485 => {
++                let (width, chars, height) = (b.u32()?, b.u16()?, b.u16()?);
++                let width = if width == u32::MAX { String::new() } else { format!(" defaultColWidth=\"{}\"", num(f64::from(width) / 256.0)) };
++                let _ = write!(self.head, "<sheetFormatPr baseColWidth=\"{chars}\"{width} defaultRowHeight=\"{}\"/>", num(f64::from(height) / 20.0));
++                return Ok(());
++            }
++            60 => {
++                let (first, last, width, style, flags) = (b.u32()?, b.u32()?, b.u32()?, b.u32()?, b.u16()?);
++                let _ = write!(
++                    self.head,
++                    "<cols><col min=\"{}\" max=\"{}\" width=\"{}\" style=\"{style}\" hidden=\"{}\" customWidth=\"{}\" outlineLevel=\"{}\" collapsed=\"{}\"/></cols>",
++                    first.saturating_add(1),
++                    last.saturating_add(1),
++                    num(f64::from(width) / 256.0),
++                    flags & 1,
++                    flags >> 1 & 1,
++                    flags >> 8 & 7,
++                    flags >> 12 & 1
++                );
++                return Ok(());
++            }
++            // Conditional formats.
++            461 => {
++                b.take(8)?;
++                let (sqref, base) = sqref(b)?;
++                self.rules = Some(Rules { sqref, base, rules: String::new(), rule: None });
++                return Ok(());
++            }
++            463 => {
++                let Some(base) = self.rules.as_ref().map(|r| r.base) else { return Ok(()) };
++                let rule = self.rule(b, base)?;
++                if let Some(r) = self.rules.as_mut() {
++                    r.rule = rule;
++                }
++                return Ok(());
++            }
++            469 | 470 | 467 | 468 | 465 | 466 | 471 | 564 | 464 | 462 => return self.rule_part(id, b),
++            64 => {
++                let flags = b.u32()?;
++                let (sqref, base) = sqref(b)?;
++                let mut texts = [const { None }; 4];
++                for t in &mut texts {
++                    *t = b.string(255, true)?;
++                }
++                let (f1, f2) = (b.formula()?, b.formula()?);
++                const KINDS: [&str; 8] = ["none", "whole", "decimal", "list", "date", "time", "textLength", "custom"];
++                const STYLES: [&str; 3] = ["stop", "warning", "information"];
++                let mut s = format!(
++                    "<dataValidations><dataValidation type=\"{}\" errorStyle=\"{}\" operator=\"{}\" allowBlank=\"{}\" showDropDown=\"{}\" showInputMessage=\"{}\" showErrorMessage=\"{}\" sqref=\"{sqref}\"",
++                    KINDS.get((flags & 15) as usize).unwrap_or(&"none"),
++                    STYLES.get((flags >> 4 & 7) as usize).unwrap_or(&"stop"),
++                    OPERATORS.get((flags >> 20 & 15) as usize).unwrap_or(&"between"),
++                    flags >> 8 & 1,
++                    flags >> 9 & 1,
++                    flags >> 18 & 1,
++                    flags >> 19 & 1
++                );
++                for (name, t) in ["errorTitle", "error", "promptTitle", "prompt"].iter().zip(&texts) {
++                    if let Some(t) = t {
++                        let _ = write!(s, " {name}=\"{}\"", esc_attr(&encode_xstring(t)));
++                    }
++                }
++                s.push('>');
++                for (i, f) in [f1, f2].into_iter().enumerate().filter(|(_, f)| !f.0.is_empty()) {
++                    let Some(t) = self.text(f, base) else { return Ok(()) };
++                    let _ = write!(s, "<formula{0}>{1}</formula{0}>", i + 1, esc(&t));
++                }
++                s + "</dataValidation></dataValidations>"
++            }
++            494 => {
++                let mut s = format!("<hyperlinks><hyperlink ref=\"{}\"", b.range()?.a1());
++                for name in ["id", "location", "tooltip", "display"] {
++                    let v = b.text(32767)?;
++                    if !v.is_empty() {
++                        let _ = write!(s, " {name}=\"{}\"", esc_attr(&encode_xstring(&v)));
++                    }
++                }
++                s + "/></hyperlinks>"
++            }
++            // Printing.
++            477 => {
++                let f = b.u16()?;
++                format!(
++                    "<printOptions horizontalCentered=\"{}\" verticalCentered=\"{}\" headings=\"{}\" gridLines=\"{}\"/>",
++                    f & 1,
++                    f >> 1 & 1,
++                    f >> 2 & 1,
++                    f >> 3 & 1
++                )
++            }
++            476 => {
++                let mut s = String::from("<pageMargins");
++                for side in ["left", "right", "top", "bottom", "header", "footer"] {
++                    let _ = write!(s, " {side}=\"{}\"", num(b.f64()?));
++                }
++                s + "/>"
++            }
++            478 => {
++                let (paper, scale) = (b.u32()?, b.u32()?);
++                b.take(12)?;
++                let (first, fit_w, fit_h, f) = (b.u32()?, b.u32()?, b.u32()?, b.u16()?);
++                const ERRORS: [&str; 4] = ["displayed", "blank", "dash", "NA"];
++                format!(
++                    "<pageSetup paperSize=\"{paper}\" scale=\"{}\" firstPageNumber=\"{first}\" fitToWidth=\"{fit_w}\" fitToHeight=\"{fit_h}\" pageOrder=\"{}\" orientation=\"{}\" blackAndWhite=\"{}\" draft=\"{}\" cellComments=\"{}\" useFirstPageNumber=\"{}\" errors=\"{}\"/>",
++                    if scale == 0 { 100 } else { scale },
++                    if f & 1 != 0 { "overThenDown" } else { "downThenOver" },
++                    if f & 2 != 0 { "landscape" } else { "portrait" },
++                    f >> 3 & 1,
++                    f >> 4 & 1,
++                    match (f & 0x20, f & 0x100) {
++                        (0, _) => "none",
++                        (_, 0) => "asDisplayed",
++                        _ => "atEnd",
++                    },
++                    f >> 7 & 1,
++                    ERRORS.get(usize::from(f >> 9 & 3)).unwrap_or(&"displayed")
++                )
++            }
++            479 => {
++                let f = b.u16()?;
++                let mut s = format!(
++                    "<headerFooter differentOddEven=\"{}\" differentFirst=\"{}\" scaleWithDoc=\"{}\" alignWithMargins=\"{}\">",
++                    f & 1,
++                    f >> 1 & 1,
++                    f >> 2 & 1,
++                    f >> 3 & 1
++                );
++                for tag in ["oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader", "firstFooter"] {
++                    if let Some(t) = b.string(32767, true)? {
++                        let _ = write!(s, "<{tag}>{}</{tag}>", esc(&t));
++                    }
++                }
++                s + "</headerFooter>"
++            }
++            392 | 394 => {
++                self.row_breaks = id == 392;
++                return Ok(());
++            }
++            396 => {
++                let to = if self.row_breaks { &mut self.breaks.0 } else { &mut self.breaks.1 };
++                let _ = write!(to, "<brk id=\"{}\"/>", b.u32()?);
++                return Ok(());
++            }
++            // Protection: the iterated hash comes in a record of its own, before the legacy one.
++            678 => {
++                let spin = b.u32()?;
++                b.take(64)?;
++                self.protection = password(b, spin, "")?;
++                return Ok(());
++            }
++            535 => {
++                let hash = b.u16()?;
++                if b.u32()? == 0 {
++                    return Ok(());
++                }
++                let mut s = String::from("<sheetProtection sheet=\"1\"");
++                s.push_str(&if self.protection.is_empty() { legacy_password(hash, "password") } else { std::mem::take(&mut self.protection) });
++                for name in [
++                    "objects",
++                    "scenarios",
++                    "formatCells",
++                    "formatColumns",
++                    "formatRows",
++                    "insertColumns",
++                    "insertRows",
++                    "insertHyperlinks",
++                    "deleteColumns",
++                    "deleteRows",
++                    "selectLockedCells",
++                    "sort",
++                    "autoFilter",
++                    "pivotTables",
++                    "selectUnlockedCells",
++                ] {
++                    // The record says what is allowed, the attribute what is not.
++                    let _ = write!(s, " {name}=\"{}\"", u8::from(b.u32()? == 0));
++                }
++                s + "/>"
++            }
++            550 => format!("<drawing id=\"{}\"/>", esc_attr(&b.text(255)?)),
++            661 => format!("<tableParts><tablePart id=\"{}\"/></tableParts>", esc_attr(&b.text(255)?)),
++            _ => return Ok(()),
++        };
++        self.tail.push_str(&xml);
++        Ok(())
++    }
++
++    /// A conditional-format rule up to its inner element; `None` when it can't be kept.
++    fn rule(&mut self, b: &mut Bytes<'_>, base: CellRef) -> Result<Option<(String, String)>, IoError> {
++        let (kind, template, dxf, priority, param) = (b.u32()?, b.u32()?, b.u32()?, b.u32()?, b.u32()?);
++        b.take(8)?;
++        let flags = b.u16()?;
++        let sizes = [b.u32()?, b.u32()?, b.u32()?];
++        let text = b.string(32767, true)?;
++        let mut attrs = format!(" priority=\"{priority}\" stopIfTrue=\"{}\"", flags >> 1 & 1);
++        if dxf != u32::MAX {
++            let _ = write!(attrs, " dxfId=\"{dxf}\"");
++        }
++        let mut formulas = String::new();
++        for _ in sizes.iter().filter(|&&n| n > 0) {
++            let f = b.formula()?;
++            // Only these two kinds are their formulas; the others name what they test.
++            if kind == 1 || (kind == 2 && template == 1) {
++                let Some(t) = self.text(f, base) else { return Ok(None) };
++                let _ = write!(formulas, "<formula>{}</formula>", esc(&t));
++            }
++        }
++        let mut add = |kind: &str, more: String| {
++            let _ = write!(attrs, " type=\"{kind}\"{more}");
++        };
++        match (kind, template) {
++            (1, _) => {
++                let op = param.checked_sub(1).and_then(|i| OPERATORS.get(i as usize)).ok_or_else(|| invalid("unknown operator"))?;
++                add("cellIs", format!(" operator=\"{op}\""));
++            }
++            (3, _) => add("colorScale", String::new()),
++            (4, _) => add("dataBar", String::new()),
++            (5, _) => add("top10", format!(" rank=\"{param}\" bottom=\"{}\" percent=\"{}\"", flags >> 3 & 1, flags >> 4 & 1)),
++            (6, _) => add("iconSet", String::new()),
++            (_, 7) => add("uniqueValues", String::new()),
++            (_, 8) => {
++                let kind = match param {
++                    0 => "containsText",
++                    1 => "notContainsText",
++                    2 => "beginsWith",
++                    _ => "endsWith",
++                };
++                add(kind, format!(" text=\"{}\"", esc_attr(&encode_xstring(&text.unwrap_or_default()))));
++            }
++            (_, 9) => add("containsBlanks", String::new()),
++            (_, 10) => add("notContainsBlanks", String::new()),
++            (_, 11) => add("containsErrors", String::new()),
++            (_, 12) => add("notContainsErrors", String::new()),
++            (_, 15..=24) => {
++                const PERIODS: [&str; 10] =
++                    ["today", "tomorrow", "yesterday", "last7Days", "lastMonth", "nextMonth", "thisWeek", "nextWeek", "lastWeek", "thisMonth"];
++                add("timePeriod", format!(" timePeriod=\"{}\"", PERIODS.get(template as usize - 15).unwrap_or(&"today")));
++            }
++            (_, 25 | 26 | 29 | 30) => {
++                let (above, equal) = (matches!(template, 25 | 29), matches!(template, 29 | 30));
++                add("aboveAverage", format!(" aboveAverage=\"{}\" equalAverage=\"{}\" stdDev=\"{param}\"", u8::from(above), u8::from(equal)));
++            }
++            (_, 27) => add("duplicateValues", String::new()),
++            (_, 1) => add("expression", String::new()),
++            _ => return Ok(None),
++        }
++        Ok(Some((attrs, formulas)))
++    }
++
++    /// The records inside a rule, and the ends of the rule and its block.
++    fn rule_part(&mut self, id: u16, b: &mut Bytes<'_>) -> Result<(), IoError> {
++        let Some(rules) = self.rules.as_mut() else { return Ok(()) };
++        if id == 462 {
++            if !rules.rules.is_empty() {
++                let _ = write!(self.tail, "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>", rules.sqref, rules.rules);
++            }
++            self.rules = None;
++            return Ok(());
++        }
++        let base = rules.base;
++        let Some((attrs, mut inner)) = rules.rule.take() else { return Ok(()) };
++        let xml = match id {
++            464 => {
++                let _ = write!(rules.rules, "<cfRule{attrs}>{inner}</cfRule>");
++                return Ok(());
++            }
++            469 => "<colorScale>".to_string(),
++            470 => "</colorScale>".to_string(),
++            467 => format!("<dataBar minLength=\"{}\" maxLength=\"{}\" showValue=\"{}\">", b.u8()?, b.u8()?, b.u8()?),
++            468 => "</dataBar>".to_string(),
++            465 => {
++                let set = icon_set(b)?;
++                let f = b.u16()?;
++                format!("<iconSet iconSet=\"{set}\" showValue=\"{}\" reverse=\"{}\">", u8::from(f & 2 == 0), f >> 2 & 1)
++            }
++            466 => "</iconSet>".to_string(),
++            564 => format!("<color {}/>", color(b)?.unwrap_or_else(|| "auto=\"1\"".into())),
++            _ => {
++                let kind = match b.u32()? {
++                    2 => "min",
++                    3 => "max",
++                    4 => "percent",
++                    5 => "percentile",
++                    7 => "formula",
++                    _ => "num",
++                };
++                let n = b.f64()?;
++                b.take(8)?;
++                let val = if b.u32()? > 0 {
++                    let f = b.formula()?;
++                    // Without its formula the rule would mean something else: it is dropped.
++                    let Some(t) = self.text(f, base) else { return Ok(()) };
++                    esc_attr(&t)
++                } else {
++                    num(n)
++                };
++                format!("<cfvo type=\"{kind}\" val=\"{val}\"/>")
++            }
++        };
++        inner.push_str(&xml);
++        if let Some(rules) = self.rules.as_mut() {
++            rules.rule = Some((attrs, inner));
++        }
++        Ok(())
++    }
++}
++
++fn pane(i: u32) -> &'static str {
++    match i {
++        0 => "bottomRight",
++        1 => "topRight",
++        2 => "bottomLeft",
++        _ => "topLeft",
++    }
++}
++
++/// A list of ranges as text, with the cell its rules' relative references count from.
++fn sqref(b: &mut Bytes<'_>) -> Result<(String, CellRef), IoError> {
++    let mut s = String::new();
++    let mut base = None;
++    for _ in 0..b.u32()? {
++        let r = b.range()?;
++        base = base.or(Some(r.start));
++        if !s.is_empty() {
++            s.push(' ');
++        }
++        s.push_str(&r.a1());
++    }
++    Ok((s, base.ok_or_else(|| invalid("rule without cells"))?))
++}
++
++/// The `.xlsx` part of a sheet's comments.
++pub(super) fn comments(bytes: &[u8], budget: &mut Budget, report: &mut ReadReport) -> Out {
++    let mut records = Records::new(bytes);
++    let (mut authors, mut list) = (String::new(), String::new());
++    let mut open = None;
++    while let Some((id, payload)) = records.next(report)? {
++        let mut b = Bytes::new(payload);
++        match id {
++            632 => {
++                let _ = write!(authors, "<author>{}</author>", esc(&b.text(255)?));
++            }
++            635 => open = Some((b.u32()?, b.range()?.start)),
++            637 => {
++                if let Some((author, cell)) = open.take() {
++                    let text = rich_string(&mut b)?;
++                    budget.text(text.len())?;
++                    let _ = write!(list, "<comment ref=\"{}\" authorId=\"{author}\"><text>{}</text></comment>", cell.a1(), t_el(&text));
++                }
++            }
++            _ => {}
++        }
++    }
++    Ok(format!("<comments><authors>{authors}</authors><commentList>{list}</commentList></comments>"))
++}
++
++pub(super) struct Column {
++    pub name: String,
++    attrs: String,
++    /// Calculated-column and totals-row formulas: whether it is the totals one, tokens and extra data.
++    formulas: Vec<(bool, Vec<u8>, Vec<u8>)>,
++}
++
++pub(super) struct Table {
++    pub id: u32,
++    pub name: String,
++    pub columns: Vec<Column>,
++    /// The first data row, which `[#This Row]` formulas are read at.
++    base: CellRef,
++    attrs: String,
++    filter: String,
++    style: String,
++}
++
++/// Reads a table part.
++pub(super) fn table(bytes: &[u8], report: &mut ReadReport) -> Result<Table, IoError> {
++    let mut records = Records::new(bytes);
++    let Some((343, payload)) = records.next(report)? else { return Err(invalid("missing table begin record")) };
++    let mut b = Bytes::new(payload);
++    let range = b.range()?;
++    b.u32()?;
++    let (id, header, totals) = (b.u32()?, b.u32()?, b.u32()?);
++    b.take(4 + 24 + 4)?;
++    let name = b.string(255, true)?.unwrap_or_default();
++    let shown = b.text(255)?;
++    let attrs = format!(
++        " id=\"{id}\" name=\"{}\" displayName=\"{}\" ref=\"{}\" headerRowCount=\"{header}\" totalsRowCount=\"{totals}\"",
++        esc_attr(&name),
++        esc_attr(&shown),
++        range.a1()
++    );
++    let base = CellRef::new(range.start.row.saturating_add(header).min(range.end.row), range.start.col);
++    let mut filter = Filter::default();
++    let mut t = Table { id, name: shown, columns: vec![], base, attrs, filter: String::new(), style: String::new() };
++    while let Some((id, payload)) = records.next(report)? {
++        let mut b = Bytes::new(payload);
++        if filter.record(id, &mut b)? {
++            continue;
++        }
++        match id {
++            347 => {
++                const TOTALS: [&str; 10] = ["none", "average", "count", "countNums", "max", "min", "sum", "stdDev", "var", "custom"];
++                let (id, totals) = (b.u32()?, b.u32()?);
++                b.take(16)?;
++                b.string(255, true)?;
++                let (name, label) = (b.text(255)?, b.string(32767, true)?);
++                let mut attrs = format!(" id=\"{id}\" totalsRowFunction=\"{}\"", TOTALS.get(totals as usize).unwrap_or(&"none"));
++                if let Some(l) = label {
++                    let _ = write!(attrs, " totalsRowLabel=\"{}\"", esc_attr(&encode_xstring(&l)));
++                }
++                t.columns.push(Column { name, attrs, formulas: vec![] });
++            }
++            351 | 352 => {
++                b.u8()?;
++                let (rgce, rgcb) = b.formula()?;
++                if let Some(c) = t.columns.last_mut() {
++                    c.formulas.push((id == 352, rgce.to_vec(), rgcb.to_vec()));
++                }
++            }
++            513 => {
++                let f = b.u16()?;
++                t.style = format!(
++                    "<tableStyleInfo name=\"{}\" showFirstColumn=\"{}\" showLastColumn=\"{}\" showRowStripes=\"{}\" showColumnStripes=\"{}\"/>",
++                    esc_attr(&b.string(255, true)?.unwrap_or_default()),
++                    f & 1,
++                    f >> 1 & 1,
++                    f >> 2 & 1,
++                    f >> 3 & 1
++                );
++            }
++            _ => {}
++        }
++    }
++    t.filter = filter.finish();
++    Ok(t)
++}
++
++impl Table {
++    /// The `.xlsx` part; a column formula with no counterpart is left out.
++    pub fn xml(&self, links: &Links) -> String {
++        let mut s = format!("<table{}>{}<tableColumns>", self.attrs, self.filter);
++        for c in &self.columns {
++            let _ = write!(s, "<tableColumn name=\"{}\"{}>", esc_attr(&encode_xstring(&c.name)), c.attrs);
++            for (totals, rgce, rgcb) in &c.formulas {
++                if let Ok(t) = formula_text(rgce, rgcb, self.base, Mode::Cell, links) {
++                    let tag = if *totals { "totalsRowFormula" } else { "calculatedColumnFormula" };
++                    let _ = write!(s, "<{tag}>{}</{tag}>", esc(&t));
++                }
++            }
++            s.push_str("</tableColumn>");
++        }
++        let _ = write!(s, "</tableColumns>{}</table>", self.style);
++        s
++    }
++}
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 5695036b..65228af0 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -18,7 +18,7 @@ including tests, 2026-10-10.
+ | L1 | `functions` | ~13.4k | The function library: `FnSpec` registry (name, arity, category, scalar args, signature, description) and pure implementations; automatic array lifting |
+ | L2 | `model` | ~2.2k | Workbook, sheets, copy-on-write cell store (64-row bands behind `Arc`), interned styles, names, tables, CF, validation, comments, charts, shapes, images, sparklines, print settings, protection |
+ | L2 | `calc` | ~2.9k | Evaluator (references, names, tables, LET/LAMBDA, special forms like OFFSET/INDIRECT/SUBTOTAL) and dependency-graph recalculation with dynamic arrays, spills and cycle detection; single-threaded |
+-| L2 | `xlsx` | ~10.7k | XLSX read/write (transitional and strict read), CSV/TSV, XLSB and ODS data import, PivotTable caches, DrawingML charts and drawings; byte slices only (WASM-safe); lenient reader that reports warnings |
++| L2 | `xlsx` | ~10.7k | XLSX read/write (transitional and strict read), CSV/TSV, XLSB and ODS import, PivotTable caches, DrawingML charts and drawings; byte slices only (WASM-safe); lenient reader that reports warnings |
+ | L2 | `pdf` | ~1k | Small PDF 1.7 writer (14 standard fonts, vectors, images) for print and export |
+ | L3 | `chart` | ~2.9k | Toolkit-free chart layout to drawing primitives, a rasterizer, sparklines |
+ | L5 | `engine` | ~17.7k | `Session`: open workbooks, selection, history (COW snapshots), clipboard, fill, sort, filter, PivotTables, what-if, print, file I/O (`io.rs`), and the command registry (`cmd/*`, 313 commands) with the Excel ribbon catalog (`catalog.rs`) |
+diff --git a/docs/cli.md b/docs/cli.md
+index ec9578d6..7b16e9e2 100644
+--- a/docs/cli.md
++++ b/docs/cli.md
+@@ -8,12 +8,12 @@ column widths, row heights and defined names; fonts, fills, borders, charts and
+ not imported yet. Import warnings go to stderr. Convert to `.xlsx` to save; `.xls` output is not
+ supported.
+ 
+-`.xlsb` files support [worksheet data import](xlsb-import.md). Formula cells use their last saved
+-values; source formatting and other workbook features are omitted. Import warnings go to stderr.
++`.xlsb` files are [imported](xlsb-import.md) with their formulas, formats and charts, without macros
++and PivotTables. Import warnings go to stderr.
+ Convert to `.xlsx` to save the imported workbook; XLSB output is not supported.
+ 
+-`.ods` files support [worksheet data import](ods-import.md). Formula cells use their last saved
+-values; source formatting and other workbook features are omitted. Import warnings go to stderr.
++`.ods` files are [imported](ods-import.md) with their formulas, formats and charts. Import warnings
++go to stderr.
+ Convert to `.xlsx` to save the imported workbook; ODS output is not supported.
+ 
+ ```sh
+diff --git a/docs/ods-import.md b/docs/ods-import.md
+index 69d95cfe..1e24642f 100644
+--- a/docs/ods-import.md
++++ b/docs/ods-import.md
+@@ -1,15 +1,14 @@
+ # Importing OpenDocument spreadsheets
+ 
+ Open an `.ods` file with File → Open, drag it onto GridCraft, or pass it to the CLI. GridCraft
+-imports worksheet data into a new workbook and shows a warning describing the conversion limits.
++opens it as a new workbook and shows what could not be imported.
+ 
+-The import reads sheets, numbers, text, booleans, supported dates/times, repeated cells/rows and
+-merged cells. Formula cells become their **last saved results**, not live formulas. These results
+-may be out of date if the source application did not recalculate before saving. Unsupported or
+-missing values retain available display text and produce a warning.
++The import reads values, live formulas, names, cell formats, column widths, row heights, page setup,
++conditional formats, filters, frozen panes, merged cells, charts and PNG/JPEG pictures.
+ 
+-This is data import, not full ODS compatibility. Source formatting, formulas, charts, images,
+-names and other workbook features are not preserved. GridCraft does not write ODS files.
++Not imported: comments, links, shapes, data validation, colour scales and metafile pictures. A
++formula with no counterpart keeps its **last saved result** as a value, and a warning says so.
++GridCraft does not write ODS files.
+ 
+ Save opens Save As and suggests a new `.xlsx` file. The source ODS file is not used as the
+ workbook's save destination; requests to save to `.ods` return an error.
+diff --git a/docs/xlsb-import.md b/docs/xlsb-import.md
+index f513d754..4eed415e 100644
+--- a/docs/xlsb-import.md
++++ b/docs/xlsb-import.md
+@@ -1,15 +1,21 @@
+ # Importing Excel binary workbooks
+ 
+ Open an `.xlsb` file with File → Open, drag it onto GridCraft, or pass it to the CLI.
+-GridCraft imports worksheet data into a new workbook and shows the conversion limits.
++GridCraft opens it as a new workbook and shows what could not be imported.
+ 
+-The import reads worksheet names, visibility, numbers, text, booleans, errors and merged
+-cells. Formula cells become their **last saved results**, not live formulas. Those results
+-may be out of date if the source application did not recalculate before saving.
++The import rewrites the binary parts in memory as the parts of an `.xlsx` file and reads those, so
++it keeps what an `.xlsx` file keeps: values, live formulas (array, shared and structured references
++included), names, cell formats, column widths, row heights, frozen panes, conditional formats, data
++validation, filters, tables, links, comments, protection, page setup, charts and pictures.
+ 
+-Source formatting is omitted: dates, times, percentages and currencies initially display as
+-their underlying numbers. The workbook's date system is retained. Charts, images, names,
+-macros and other workbook features are not imported. GridCraft does not write XLSB files.
++Not imported:
++
++- macros, PivotTables (their cells stay as values), chart sheets and links to other workbooks;
++- features newer than Excel 2007 that sit in extension blocks, such as sparklines and the solid
++  fill of data bars.
++
++A formula that uses one of these keeps its **last saved result** as a value, and a warning says so.
++GridCraft does not write XLSB files.
+ 
+ Save opens Save As and suggests a new `.xlsx` file. The source XLSB file is not used as the
+ workbook's save destination; requests to save to `.xlsb` return an error.

@@ -1,15 +1,21 @@
 # Importing Excel binary workbooks
 
 Open an `.xlsb` file with File → Open, drag it onto GridCraft, or pass it to the CLI.
-GridCraft imports worksheet data into a new workbook and shows the conversion limits.
+GridCraft opens it as a new workbook and shows what could not be imported.
 
-The import reads worksheet names, visibility, numbers, text, booleans, errors and merged
-cells. Formula cells become their **last saved results**, not live formulas. Those results
-may be out of date if the source application did not recalculate before saving.
+The import rewrites the binary parts in memory as the parts of an `.xlsx` file and reads those, so
+it keeps what an `.xlsx` file keeps: values, live formulas (array, shared and structured references
+included), names, cell formats, column widths, row heights, frozen panes, conditional formats, data
+validation, filters, tables, links, comments, protection, page setup, charts and pictures.
 
-Source formatting is omitted: dates, times, percentages and currencies initially display as
-their underlying numbers. The workbook's date system is retained. Charts, images, names,
-macros and other workbook features are not imported. GridCraft does not write XLSB files.
+Not imported:
+
+- macros, PivotTables (their cells stay as values), chart sheets and links to other workbooks;
+- features newer than Excel 2007 that sit in extension blocks, such as sparklines and the solid
+  fill of data bars.
+
+A formula that uses one of these keeps its **last saved result** as a value, and a warning says so.
+GridCraft does not write XLSB files.
 
 Save opens Save As and suggests a new `.xlsx` file. The source XLSB file is not used as the
 workbook's save destination; requests to save to `.xlsb` return an error.
