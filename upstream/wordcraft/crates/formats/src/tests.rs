@@ -5,7 +5,7 @@ use std::sync::Arc;
 use wordcraft_doc::para::InlineObject;
 use wordcraft_doc::{Align, Block, CharProps, Document, Paragraph, Table, para_block};
 
-use crate::model::{self, FBlock, Kind};
+use crate::model::{self, FBlock, Flow, Fmt, Inline, Kind, Para};
 use crate::{export, import};
 
 /// A small PNG made with the image crate.
@@ -749,4 +749,110 @@ fn hidden_drawings_are_left_out_of_exports() {
     }
     // Two pictures, one hidden: one comes out.
     assert_eq!(crate::html::export(&d).matches("<img").count(), 1);
+}
+
+/// Spacing, indents, tab stops, list indents, the styles' look, and a table's place, padding,
+/// borders and row heights survive the formats that have them.
+#[test]
+fn appearance_round_trips_through_rtf_and_odt() {
+    use wordcraft_doc::props::{Border, BorderStyle, Borders, LineSpacing, TabAlign, TabLeader, TabStop, VAlign};
+    use wordcraft_doc::{Align, ParaProps, Rgb};
+    let mut d = Document::new();
+    d.styles.default_chr.font = Some("Arial".into());
+    d.styles.default_chr.size = Some(11.0);
+    d.styles.default_para.space_after = Some(8.0);
+    d.styles.default_para.line_spacing = Some(LineSpacing::Multiple(1.1));
+    let h = d.styles.get_mut("Heading1").unwrap();
+    (h.chr.size, h.chr.bold, h.chr.color) = (Some(17.0), Some(true), Some(wordcraft_doc::TextColor::Rgb(Rgb(0x20, 0x40, 0x60))));
+    (h.para.space_before, h.para.space_after) = (Some(15.0), Some(3.0));
+    let with = |t: &str, props: ParaProps| {
+        let mut p = Paragraph::with_text(t, CharProps::default());
+        p.props = props;
+        p
+    };
+    let tabs = vec![
+        TabStop { pos: 200.0, align: TabAlign::Center, leader: TabLeader::None },
+        TabStop { pos: 400.0, align: TabAlign::Right, leader: TabLeader::Dot },
+    ];
+    let head = with("Title one", ParaProps { style: Some("Heading1".into()), ..Default::default() });
+    let set = with(
+        "Set",
+        ParaProps {
+            align: Some(Align::Justify),
+            space_before: Some(6.0),
+            space_after: Some(0.0),
+            line_spacing: Some(LineSpacing::Exactly(20.0)),
+            indent_left: Some(30.0),
+            indent_first: Some(12.0),
+            tabs: Some(tabs.clone()),
+            ..Default::default()
+        },
+    );
+    let mut empty = with("", ParaProps::default());
+    empty.mark.size = Some(20.0);
+    let line = Some(Border { style: BorderStyle::Single, width: 1.5, color: Some(Rgb(255, 0, 0)), space: 0.0 });
+    let cell = model::Cell {
+        blocks: vec![FBlock::Para(Para { inlines: vec![Inline::Text("cell".into(), Fmt::default())], ..Default::default() })],
+        borders: Some(Borders { top: line, ..Default::default() }),
+        valign: Some(VAlign::Center),
+        ..Default::default()
+    };
+    let table = model::to_doc(&Flow {
+        blocks: vec![FBlock::Table(model::FTable {
+            rows: vec![vec![cell.clone(), cell]],
+            widths: vec![100.0, 200.0],
+            borderless: true,
+            indent: Some(10.0),
+            margins: Some([1.0, 4.0, 2.0, 6.0]),
+            heights: vec![Some((40.0, false))],
+            ..Default::default()
+        })],
+        ..Default::default()
+    });
+    d.body = vec![para_block(head), para_block(set), para_block(empty), para_block(with("Plain", ParaProps::default()))];
+    d.body.extend(table.body.iter().filter(|b| matches!(&***b, wordcraft_doc::Block::Table(_))).cloned());
+    d.body.push(para_block(with("End", ParaProps::default())));
+    for f in ["rtf", "odt"] {
+        let r = import(f, &export(f, &d).unwrap().unwrap()).unwrap().unwrap();
+        let paras: Vec<&Paragraph> = r.body.iter().filter_map(|b| b.as_para()).collect();
+        for (i, want) in d.body.iter().filter_map(|b| b.as_para()).enumerate().take(4) {
+            let got = paras[i];
+            let (a, b) = (d.styles.resolve_para(&want.props), r.styles.resolve_para(&got.props));
+            let near = |x: f32, y: f32| (x - y).abs() < 0.06;
+            for (n, x, y) in [
+                ("before", a.space_before, b.space_before),
+                ("after", a.space_after, b.space_after),
+                ("left", a.indent_left, b.indent_left),
+                ("first", a.indent_first, b.indent_first),
+            ] {
+                assert!(near(x, y), "{f}: {n} of paragraph {i}: {x} != {y}");
+            }
+            let line = |l: LineSpacing| match l {
+                LineSpacing::Multiple(v) => (0, v * 12.0),
+                LineSpacing::AtLeast(v) => (1, v),
+                LineSpacing::Exactly(v) => (2, v),
+            };
+            assert!(line(a.line_spacing).0 == line(b.line_spacing).0 && near(line(a.line_spacing).1, line(b.line_spacing).1), "{f}: line {i}");
+            assert_eq!(a.align, b.align, "{f}: paragraph {i}");
+            assert_eq!(a.tabs, b.tabs, "{f}: paragraph {i}");
+            let chr = |d: &Document, p: &Paragraph| {
+                let c = d.styles.resolve_char(p.props.style.as_deref(), &p.mark);
+                (c.font, c.size, c.bold, c.color)
+            };
+            assert_eq!(chr(&d, want), chr(&r, got), "{f}: paragraph {i}");
+        }
+        // The plain paragraph and the heading have nothing of their own.
+        assert_eq!((paras[3].props.space_after, paras[0].props.space_before), (None, None), "{f}");
+        let t = r.body.iter().find_map(|b| b.as_table()).unwrap();
+        assert_eq!(t.grid.iter().map(|w| w.round()).collect::<Vec<_>>(), [100.0, 200.0], "{f}");
+        assert_eq!((t.props.indent, t.props.cell_margins), (Some(10.0), Some([1.0, 4.0, 2.0, 6.0])), "{f}");
+        assert_eq!(t.rows[0].props.height, Some(40.0), "{f}");
+        let c = &t.rows[0].cells[0].props;
+        assert_eq!(
+            (c.valign, c.borders.and_then(|b| b.top).map(|b| (b.width, b.color))),
+            (Some(VAlign::Center), Some((1.5, Some(Rgb(255, 0, 0))))),
+            "{f}"
+        );
+        assert!(c.borders.unwrap().bottom.is_none_or(|b| b.style == BorderStyle::None), "{f}");
+    }
 }

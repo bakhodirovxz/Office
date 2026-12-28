@@ -7,10 +7,12 @@ use std::sync::Arc;
 use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, levels_for};
 use wordcraft_doc::para::{InlineObject, OBJ, PAGE_BREAK, Run};
 use wordcraft_doc::props::{
-    Border, BorderStyle, Borders, CellProps, CharProps, NumRef, ParaProps, PropChange, RowProps, TextColor, Underline, VMerge, VertAlign,
+    Border, BorderStyle, Borders, CellProps, CharProps, HeightRule, LineSpacing, NumRef, ParaProps, PropChange, RowProps, TabStop, TextColor,
+    Underline, VAlign, VMerge, VertAlign,
 };
+use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
 use wordcraft_doc::section::NumFormat;
-use wordcraft_doc::styles::{Style, StyleKind};
+use wordcraft_doc::styles::{PartSet, Style, StyleKind, TablePart, TableStyleProps};
 use wordcraft_doc::{Align, Block, Blocks, Document, Paragraph, Revision, RevisionKind, Rgb, Table, para_block};
 
 /// Font used for code spans and code blocks.
@@ -116,18 +118,82 @@ pub struct ListInfo {
     pub start: u32,
 }
 
-/// Paragraph spacing and indents (points) that a source states on the paragraph itself (RTF);
-/// left out, they come from the style.
+/// Paragraph spacing and indents (points) that a source states on the paragraph itself (RTF, ODT);
+/// left out, they come from the style. [`from_doc_tracked`] gives all of them, as resolved.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spacing {
     pub before: Option<f32>,
     pub after: Option<f32>,
-    pub line: Option<wordcraft_doc::props::LineSpacing>,
+    pub line: Option<LineSpacing>,
     pub left: Option<f32>,
     pub right: Option<f32>,
     /// First-line indent; negative = hanging.
     pub first: Option<f32>,
+    /// No space between paragraphs of the same style.
+    pub contextual: Option<bool>,
 }
+
+impl Spacing {
+    /// What `self` leaves out, from `base`.
+    pub fn or(self, base: Spacing) -> Spacing {
+        Spacing {
+            before: self.before.or(base.before),
+            after: self.after.or(base.after),
+            line: self.line.or(base.line),
+            left: self.left.or(base.left),
+            right: self.right.or(base.right),
+            first: self.first.or(base.first),
+            contextual: self.contextual.or(base.contextual),
+        }
+    }
+
+    /// What `self` has that `base` doesn't.
+    pub fn over(self, base: &Spacing) -> Spacing {
+        Spacing {
+            before: self.before.filter(|_| self.before != base.before),
+            after: self.after.filter(|_| self.after != base.after),
+            line: self.line.filter(|_| self.line != base.line),
+            left: self.left.filter(|_| self.left != base.left),
+            right: self.right.filter(|_| self.right != base.right),
+            first: self.first.filter(|_| self.first != base.first),
+            contextual: self.contextual.filter(|_| self.contextual != base.contextual),
+        }
+    }
+}
+
+/// How a paragraph style looks: what a paragraph of its kind has without formatting of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub fmt: Fmt,
+    pub align: Option<Align>,
+    pub spacing: Spacing,
+    pub keep_next: bool,
+}
+
+/// The looks of the document's own styles, by paragraph kind ([`Kind::Normal`] too).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Looks(pub Vec<(Kind, Look)>);
+
+impl Looks {
+    /// The look of `kind`, else of normal text.
+    pub fn of(&self, kind: Kind) -> Look {
+        let get = |k: Kind| self.0.iter().find(|(x, _)| *x == k).map(|(_, l)| l.clone());
+        get(kind).or_else(|| get(Kind::Normal)).unwrap_or_default()
+    }
+}
+
+/// The paragraph kinds that have a style, with the style's id.
+pub const STYLED: [(Kind, &str); 9] = [
+    (Kind::Heading(1), "Heading1"),
+    (Kind::Heading(2), "Heading2"),
+    (Kind::Heading(3), "Heading3"),
+    (Kind::Heading(4), "Heading4"),
+    (Kind::Heading(5), "Heading5"),
+    (Kind::Heading(6), "Heading6"),
+    (Kind::Title, "Title"),
+    (Kind::Quote, "Quote"),
+    (Kind::Code, CODE_STYLE),
+];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Para {
@@ -139,6 +205,11 @@ pub struct Para {
     pub keep_next: bool,
     pub inlines: Vec<Inline>,
     pub spacing: Spacing,
+    /// Tab stops, from the text column's left edge.
+    pub tabs: Vec<TabStop>,
+    /// Formatting of the paragraph mark, which gives an empty paragraph its height and a list
+    /// label its look.
+    pub mark: Option<Box<Fmt>>,
     /// Borders the source puts on the paragraph itself (RTF `\brdrb`…).
     pub borders: Option<wordcraft_doc::props::Borders>,
     /// The section this paragraph ends (RTF `\sect`), as the document's last paragraph of it.
@@ -244,11 +315,12 @@ pub struct Cell {
     pub shading: Option<Rgb>,
     /// The cell's own borders (RTF `\clbrdr…`), drawn whatever the table's style.
     pub borders: Option<wordcraft_doc::props::Borders>,
+    pub valign: Option<VAlign>,
 }
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None }
+        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None }
     }
 }
 
@@ -273,6 +345,13 @@ pub struct FTable {
     pub widths: Vec<f32>,
     /// The source table had no borders (HTML default); the document table gets no grid style.
     pub borderless: bool,
+    /// The table's left edge from the margin, points.
+    pub indent: Option<f32>,
+    pub align: Option<Align>,
+    /// Default cell margins (top, left, bottom, right), points.
+    pub margins: Option<[f32; 4]>,
+    /// Each row's height, points (`true` = exactly, else at least).
+    pub heights: Vec<Option<(f32, bool)>>,
 }
 
 impl FTable {
@@ -344,6 +423,9 @@ pub struct Meta {
 pub struct Flow {
     pub blocks: Vec<FBlock>,
     pub meta: Meta,
+    /// How the document's styles look, which the paragraphs and runs differ from: given by
+    /// [`from_doc_tracked`], and by the readers of formats with styles of their own.
+    pub looks: Looks,
 }
 
 /// `inlines` with equations as their linear text (default formatting), for formats that have no
@@ -462,6 +544,10 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
     out.indent_left = sp.left;
     out.indent_right = sp.right;
     out.indent_first = sp.first;
+    out.contextual_spacing = sp.contextual;
+    if !p.tabs.is_empty() {
+        out.tabs = Some(p.tabs.clone());
+    }
     if p.page_break {
         out.page_break_before = Some(true);
     }
@@ -569,6 +655,9 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        if let Some(f) = &p.mark {
+            out.mark = CharProps { link: None, ..char_props(f) };
+        }
         out.mark.ins = p.mark_ins.as_deref().map(|m| self.revision(RevisionKind::Insert, m));
         out.mark.del = p.mark_del.as_deref().map(|m| self.revision(RevisionKind::Delete, m));
         out.normalize();
@@ -669,8 +758,7 @@ impl<'a> Builder<'a> {
     }
 
     fn table(&mut self, t: &FTable, depth: usize) -> Option<Table> {
-        let rows: Vec<&Vec<Cell>> = t.rows.iter().filter(|r| !r.is_empty()).take(wordcraft_doc::table::MAX_ROWS).collect();
-        if rows.is_empty() {
+        if t.rows.iter().all(Vec::is_empty) {
             return None;
         }
         let cols = t.cols().clamp(1, wordcraft_doc::table::MAX_COLS);
@@ -685,9 +773,16 @@ impl<'a> Builder<'a> {
         if t.widths.len() == cols && t.widths.iter().all(|w| w.is_finite() && *w > 1.0) {
             tb.grid = t.widths.iter().map(|w| w.clamp(6.0, 1584.0)).collect();
         }
+        tb.props.indent = t.indent;
+        tb.props.align = t.align;
+        tb.props.cell_margins = t.margins;
         tb.rows.clear();
-        for r in rows {
+        for (ri, r) in t.rows.iter().enumerate().filter(|(_, r)| !r.is_empty()).take(wordcraft_doc::table::MAX_ROWS) {
             let mut row = wordcraft_doc::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };
+            if let Some((h, exact)) = t.heights.get(ri).copied().flatten() {
+                row.props.height = Some(h);
+                row.props.height_rule = if exact { HeightRule::Exact } else { HeightRule::AtLeast };
+            }
             row.props.header = !r.is_empty() && r.iter().all(|c| c.header);
             let mut g = 0usize;
             for c in r.iter().take(wordcraft_doc::table::MAX_COLS) {
@@ -706,7 +801,15 @@ impl<'a> Builder<'a> {
                     VMerge::None
                 };
                 row.cells.push(wordcraft_doc::Cell {
-                    props: CellProps { width: Some(w), span: span as u32, vmerge, shading: c.shading, borders: c.borders, ..Default::default() },
+                    props: CellProps {
+                        width: Some(w),
+                        span: span as u32,
+                        vmerge,
+                        shading: c.shading,
+                        borders: c.borders,
+                        valign: c.valign,
+                        ..Default::default()
+                    },
                     blocks,
                     controls: Default::default(),
                 });
@@ -738,6 +841,9 @@ pub fn to_doc_in(flow: &Flow, section: wordcraft_doc::SectionProps) -> Document 
     if uses_code {
         doc.styles.upsert(code_style());
     }
+    for (kind, look) in &flow.looks.0 {
+        apply_look(&mut doc, *kind, look);
+    }
     let body = Builder::new(&mut doc).blocks(&flow.blocks, 0);
     doc.body = body;
     let m = &flow.meta;
@@ -749,6 +855,55 @@ pub fn to_doc_in(flow: &Flow, section: wordcraft_doc::SectionProps) -> Document 
     doc.core.created = m.created.clone();
     doc.ensure_nonempty();
     doc
+}
+
+/// Make the style of `kind` paragraphs look like `look`; normal text's look is the document's
+/// defaults.
+fn apply_look(doc: &mut Document, kind: Kind, look: &Look) {
+    let f = &look.fmt;
+    let chr = CharProps {
+        bold: Some(f.bold),
+        italic: Some(f.italic),
+        underline: Some(if f.underline { Underline::Single } else { Underline::None }),
+        strike: Some(f.strike),
+        color: Some(f.color.map_or(TextColor::Auto, TextColor::Rgb)),
+        ..char_props(f)
+    };
+    let sp = look.spacing;
+    let para = ParaProps {
+        align: look.align,
+        space_before: sp.before,
+        space_after: sp.after,
+        line_spacing: sp.line,
+        indent_left: sp.left,
+        indent_right: sp.right,
+        indent_first: sp.first,
+        contextual_spacing: sp.contextual,
+        ..Default::default()
+    };
+    if kind == Kind::Normal {
+        // Unset or switched off is what the defaults already are.
+        let set = CharProps {
+            bold: chr.bold.filter(|b| *b),
+            italic: chr.italic.filter(|b| *b),
+            underline: None,
+            strike: None,
+            color: chr.color.filter(|c| *c != TextColor::Auto),
+            ..chr
+        };
+        doc.styles.default_chr.overlay(&set);
+        doc.styles.default_para.overlay(&para);
+        return;
+    }
+    let Some(id) = STYLED.iter().find(|(k, _)| *k == kind).map(|(_, id)| *id) else { return };
+    if kind == Kind::Code && doc.styles.get(id).is_none() {
+        doc.styles.upsert(code_style());
+    }
+    if let Some(st) = doc.styles.get_mut(id) {
+        st.chr.overlay(&chr);
+        st.para.overlay(&para);
+        st.para.keep_next = Some(look.keep_next);
+    }
 }
 
 /// `blocks` as document blocks of `doc` (their pictures go into its media), for a header,
@@ -880,15 +1035,200 @@ fn media_ext(key: &str, data: &[u8]) -> String {
     }
 }
 
+/// Resolved character formatting as a flow's, complete.
+fn full_fmt(rc: &ResolvedChar) -> Fmt {
+    let code = is_mono(&rc.font);
+    Fmt {
+        bold: rc.bold,
+        italic: rc.italic,
+        underline: rc.underline != Underline::None && rc.link.is_none(),
+        strike: rc.strike || rc.double_strike,
+        code,
+        sup: rc.vert_align == VertAlign::Superscript,
+        sub: rc.vert_align == VertAlign::Subscript,
+        link: rc.link.clone(),
+        color: match rc.color {
+            TextColor::Rgb(c) => Some(c),
+            TextColor::Auto => None,
+        },
+        size: Some(rc.size),
+        font: (!code).then(|| rc.font.clone()),
+        background: rc.highlight.or(rc.shading),
+        ..Default::default()
+    }
+}
+
+/// `full` without what the paragraph's style already gives (`look`).
+// shortcut: formatting a run switches off (a light word in a bold heading) is lost; needs flags with an "off".
+pub fn fmt_over(full: Fmt, look: &Fmt) -> Fmt {
+    let differs = |a: &Option<String>, b: &Option<String>| match (a, b) {
+        (Some(a), Some(b)) => !a.eq_ignore_ascii_case(b),
+        _ => a.is_some(),
+    };
+    Fmt {
+        bold: full.bold && !look.bold,
+        italic: full.italic && !look.italic,
+        underline: full.underline && !look.underline,
+        strike: full.strike && !look.strike,
+        code: full.code && !look.code,
+        color: match (full.color, look.color) {
+            (a, b) if a == b => None,
+            // Automatic text in a coloured style; a link takes the colour links have.
+            (None, _) => full.link.is_none().then_some(Rgb(0, 0, 0)),
+            (a, _) => a,
+        },
+        size: full.size.filter(|s| look.size != Some(*s)),
+        font: if differs(&full.font, &look.font) { full.font } else { None },
+        background: full.background.filter(|b| look.background != Some(*b)),
+        ..full
+    }
+}
+
+/// Resolved spacing and indents, complete.
+fn full_spacing(rp: &ResolvedPara) -> Spacing {
+    Spacing {
+        before: Some(rp.space_before),
+        after: Some(rp.space_after),
+        line: Some(rp.line_spacing),
+        left: Some(rp.indent_left),
+        right: Some(rp.indent_right),
+        first: Some(rp.indent_first),
+        contextual: Some(rp.contextual_spacing),
+    }
+}
+
+/// How the document's styles look (see [`Flow::looks`]).
+fn looks_of(doc: &Document) -> Looks {
+    let look = |id: &str| {
+        let rp = doc.styles.resolve_para(&ParaProps { style: Some(id.into()), ..Default::default() });
+        let fmt = full_fmt(&doc.styles.resolve_char(Some(id), &CharProps::default()));
+        Look { fmt, align: Some(rp.align), spacing: full_spacing(&rp), keep_next: rp.keep_next }
+    };
+    let mut all = vec![(Kind::Normal, look("Normal"))];
+    all.extend(STYLED.iter().filter(|(_, id)| doc.styles.get(id).is_some()).map(|(k, id)| (*k, look(id))));
+    if doc.styles.get(CODE_STYLE).is_none() {
+        let mut l = look("Normal");
+        l.fmt.code = true;
+        l.fmt.font = None;
+        l.fmt.size = Some(10.0);
+        (l.spacing.before, l.spacing.after) = (Some(0.0), Some(0.0));
+        all.push((Kind::Code, l));
+    }
+    Looks(all)
+}
+
+/// What a table's style gives the paragraphs in one of its cells.
+type CellText = (ParaProps, CharProps);
+
+/// What the flow of a document is made with: `looks` when it goes to a format that keeps
+/// tracked changes, page formatting and styles (RTF, ODT); `None` for the plain ones.
+struct FlowCtx<'a> {
+    doc: &'a Document,
+    looks: Option<Looks>,
+}
+
+impl FlowCtx<'_> {
+    /// A run's formatting over what a paragraph of `kind` has (`style`, in `table`).
+    fn run_fmt(&self, looks: &Looks, kind: Kind, style: Option<&str>, table: Option<&CellText>, cp: &CharProps) -> Fmt {
+        let rc = self.doc.styles.resolve_char_in(style, table.map(|t| &t.1), cp);
+        fmt_over(full_fmt(&rc), &looks.of(kind).fmt)
+    }
+
+    /// The paragraph formatting of `props`, complete, with no text.
+    fn para_shell(&self, looks: &Looks, props: &ParaProps, blank: bool, table: Option<&CellText>) -> Para {
+        let doc = self.doc;
+        let (kind, list) = props_kind(doc, props, blank);
+        let look = looks.of(kind);
+        let mut rp = doc.styles.resolve_para_in(props, table.map(|t| &t.0));
+        // The list level's indents, unless the paragraph or the style that gives the list has its own.
+        if let Some(lv) = rp.numbering.and_then(|n| doc.numbering.level(n.num, n.level)) {
+            let (left, first) =
+                if props.numbering.is_some() { (false, false) } else { doc.styles.indents_over_list(props.style.as_deref().unwrap_or("Normal")) };
+            if props.indent_left.is_none() && !left {
+                rp.indent_left = lv.indent;
+            }
+            if props.indent_first.is_none() && !first {
+                rp.indent_first = -lv.hanging;
+            }
+        }
+        Para {
+            kind,
+            list,
+            align: props.align.or_else(|| (Some(rp.align) != look.align).then_some(rp.align)),
+            page_break: rp.page_break_before,
+            keep_next: rp.keep_next && !look.keep_next,
+            spacing: full_spacing(&rp),
+            borders: rp.borders.filter(|_| kind != Kind::Rule),
+            tabs: rp.tabs,
+            ..Default::default()
+        }
+    }
+
+    /// What a table style gives the text of a cell in its parts `at`.
+    fn cell_text(&self, st: Option<&TableStyleProps>, at: PartSet) -> Option<CellText> {
+        let st = st?;
+        let (mut para, mut chr) = (st.para.clone(), st.chr.clone());
+        for part in at.iter() {
+            let f = st.part(part);
+            chr.overlay(&f.chr);
+            para.align = f.align.or(para.align);
+        }
+        Some((para, chr))
+    }
+}
+
+/// The borders and shading a cell shows: the table's, its style's for the parts `at` it is in,
+/// then its own. `edge` = whether the cell is at the table's top, left, bottom and right.
+fn cell_look(t: &Table, st: Option<&TableStyleProps>, at: PartSet, props: &CellProps, edge: [bool; 4]) -> (Borders, Option<Rgb>, Option<VAlign>) {
+    let sides = |b: &Borders| Borders {
+        top: if edge[0] { b.top } else { b.between },
+        left: if edge[1] { b.left } else { b.inside_v },
+        bottom: if edge[2] { b.bottom } else { b.between },
+        right: if edge[3] { b.right } else { b.inside_v },
+        ..Default::default()
+    };
+    let mut table = st.and_then(|s| s.parts.borders).unwrap_or_default();
+    if let Some(b) = &t.props.borders {
+        table.overlay(b);
+    }
+    let mut borders = sides(&table);
+    let (mut fill, mut valign) = (None, None);
+    for part in at.iter() {
+        let Some(f) = st.map(|s| s.part(part)) else { break };
+        fill = f.fill.or(fill);
+        valign = f.v_align.or(valign);
+        if part != TablePart::WholeTable
+            && let Some(b) = f.borders
+        {
+            let b = if part.is_row() {
+                Borders { top: b.top, bottom: b.bottom, ..sides(&b) }
+            } else if part.is_column() {
+                Borders { left: b.left, right: b.right, ..sides(&b) }
+            } else {
+                b
+            };
+            borders.overlay(&b);
+        }
+    }
+    if let Some(b) = &props.borders {
+        borders.overlay(b);
+    }
+    (Borders { between: None, inside_v: None, ..borders }, props.shading.or(fill), props.valign.or(valign))
+}
+
 /// A document paragraph as flow paragraphs: a page break character inside the text ends the
 /// paragraph, and the text after it starts a new one that carries `page_break`.
 pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
-    flow_paras_in(doc, p, false)
+    flow_paras_in(&FlowCtx { doc, looks: None }, p, None)
 }
 
-/// [`flow_paras`]; `tracked` keeps tracked changes: deleted text stays, and text carries its
-/// insertion and deletion marks.
-fn flow_paras_in(doc: &Document, p: &Paragraph, tracked: bool) -> Vec<Para> {
+/// [`flow_paras`]; a context with looks keeps tracked changes (deleted text stays, and text
+/// carries its insertion and deletion marks), the formatting styles give, and page break
+/// characters in the text.
+fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) -> Vec<Para> {
+    let doc = ctx.doc;
+    let tracked = ctx.looks.is_some();
+    let style = p.props.style.as_deref();
     let (kind, list) = para_kind(doc, p);
     let mut done: Vec<Para> = Vec::new();
     let borders = if kind == Kind::Rule { None } else { p.props.borders.filter(|b| b.any_visible()) };
@@ -899,13 +1239,14 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, tracked: bool) -> Vec<Para> {
         page_break: p.props.page_break_before.unwrap_or(false),
         keep_next: p.props.keep_next.unwrap_or(false),
         inlines: Vec::new(),
-        spacing: Spacing::default(),
         borders,
-        section: None,
-        mark_ins: None,
-        mark_del: None,
-        fmt_change: None,
+        ..Default::default()
     };
+    let blank = p.plain_text().trim().is_empty() && p.objects.iter().all(|o| o.is_marker());
+    if let Some(looks) = &ctx.looks {
+        out = ctx.para_shell(looks, &p.props, blank, table);
+        out.mark = Some(ctx.run_fmt(looks, kind, style, table, &p.mark)).filter(|f| *f != Fmt::default()).map(Box::new);
+    }
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     for (range, props) in p.run_ranges() {
@@ -913,14 +1254,20 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, tracked: bool) -> Vec<Para> {
         // Deleted objects and page breaks stay out even when tracking: the flow has no marks for them.
         let hidden = props.hidden.unwrap_or(false) || props.del.is_some();
         let hidden_text = props.hidden.unwrap_or(false) || (props.del.is_some() && !tracked);
-        let mut f = fmt_of(doc, props, in_code);
-        if tracked {
+        let mut f = match &ctx.looks {
+            Some(looks) => ctx.run_fmt(looks, kind, style, table, props),
+            None => fmt_of(doc, props, in_code),
+        };
+        if let Some(looks) = &ctx.looks {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change = props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code) }));
+            f.fmt_change = props
+                .fmt_change
+                .as_deref()
+                .map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: ctx.run_fmt(looks, kind, style, table, &c.old) }));
         }
         let mut buf = String::new();
         for c in text.chars() {
-            if c == PAGE_BREAK {
+            if c == PAGE_BREAK && !(tracked && !hidden) {
                 if !hidden {
                     out.push_text(&std::mem::take(&mut buf), &f);
                     let next = Para {
@@ -930,12 +1277,8 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, tracked: bool) -> Vec<Para> {
                         page_break: true,
                         keep_next: p.props.keep_next.unwrap_or(false),
                         inlines: Vec::new(),
-                        spacing: Spacing::default(),
                         borders,
-                        section: None,
-                        mark_ins: None,
-                        mark_del: None,
-                        fmt_change: None,
+                        ..Default::default()
                     };
                     let prev = std::mem::replace(&mut out, next);
                     if prev.inlines.is_empty() {
@@ -1001,15 +1344,13 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, tracked: bool) -> Vec<Para> {
             out.push_text(&buf, &f);
         }
     }
-    if tracked {
+    if let Some(looks) = &ctx.looks {
         let (ins, del) = rev_marks(doc, &p.mark);
         (out.mark_ins, out.mark_del) = (ins.map(Box::new), del.map(Box::new));
         // The formatting change belongs to the paragraph the mark ends.
         out.fmt_change = p.props.fmt_change.as_deref().map(|c| {
             let blank = out.inlines.is_empty();
-            let (kind, list) = props_kind(doc, &c.old, blank);
-            let old = Para { kind, list, align: c.old.align, page_break: c.old.page_break_before.unwrap_or(false), ..Default::default() };
-            Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
+            Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: ctx.para_shell(looks, &c.old, blank, table) })
         });
     }
     // The paragraph that ends a section carries its properties (the last piece of it does).
@@ -1018,16 +1359,16 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, tracked: bool) -> Vec<Para> {
     done
 }
 
-fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: bool) -> Vec<FBlock> {
+fn flow_blocks(ctx: &FlowCtx<'_>, bl: &Blocks, depth: usize, cell: Option<&CellText>) -> Vec<FBlock> {
     let mut out = Vec::new();
     for b in bl {
         match &**b {
-            Block::Para(p) => out.extend(flow_paras_in(doc, p, tracked).into_iter().map(FBlock::Para)),
-            Block::Table(t) if depth < MAX_DEPTH => out.push(FBlock::Table(flow_table(doc, t, depth, tracked))),
+            Block::Para(p) => out.extend(flow_paras_in(ctx, p, cell).into_iter().map(FBlock::Para)),
+            Block::Table(t) if depth < MAX_DEPTH => out.push(FBlock::Table(flow_table(ctx, t, depth))),
             Block::Table(t) => {
                 for r in &t.rows {
                     for c in &r.cells {
-                        out.extend(flow_blocks(doc, &c.blocks, depth, tracked));
+                        out.extend(flow_blocks(ctx, &c.blocks, depth, cell));
                     }
                 }
             }
@@ -1036,15 +1377,20 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: bool) -> Vec<
     out
 }
 
-fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: bool) -> FTable {
+fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
+    let doc = ctx.doc;
+    let rich = ctx.looks.is_some();
+    let style = t.props.style.as_deref().filter(|_| rich).and_then(|id| doc.styles.table_style(id));
+    let band = style.as_ref().and_then(|s| s.parts.band_size).unwrap_or(1);
+    let (nrows, ncols) = (t.rows.len(), t.cols().max(1));
     let mut rows = Vec::new();
     for (ri, r) in t.rows.iter().enumerate() {
-        let header = r.props.header || (ri == 0 && t.props.look.header_row && t.rows.len() > 1);
+        let header = r.props.header || (!rich && ri == 0 && t.props.look.header_row && t.rows.len() > 1);
         let mut cells = Vec::new();
         for (ci, c) in r.cells.iter().enumerate() {
+            let g = t.grid_col(ri, ci);
             let mut rowspan = 1;
             if c.props.vmerge == VMerge::Restart {
-                let g = t.grid_col(ri, ci);
                 for (k, below) in t.rows.iter().enumerate().skip(ri + 1) {
                     let cont = t.cell_at_grid(k, g).and_then(|i| below.cells.get(i)).is_some_and(|bc| bc.props.vmerge == VMerge::Continue);
                     if !cont {
@@ -1053,14 +1399,25 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: bool) -> FTable 
                     rowspan += 1;
                 }
             }
+            let at = PartSet::of_cell(&t.props.look, band, (ri, nrows), (g, c.span(), ncols));
+            let (borders, shading, valign) = if rich {
+                // A cell merged down shows its last row's bottom edge.
+                let bottom = ri + rowspan as usize >= nrows;
+                let (b, f, v) = cell_look(t, style.as_ref(), at, &c.props, [ri == 0, g == 0, bottom, g + c.span() >= ncols]);
+                (Some(b), f, v)
+            } else {
+                (c.props.borders, c.props.shading, c.props.valign)
+            };
+            let text = ctx.cell_text(style.as_ref(), at);
             cells.push(Cell {
-                blocks: flow_blocks(doc, &c.blocks, depth + 1, tracked),
+                blocks: flow_blocks(ctx, &c.blocks, depth + 1, text.as_ref()),
                 colspan: c.span() as u32,
                 rowspan,
                 covered: c.props.vmerge == VMerge::Continue,
                 header,
-                shading: c.props.shading,
-                borders: c.props.borders,
+                shading,
+                borders,
+                valign,
             });
         }
         rows.push(cells);
@@ -1069,7 +1426,23 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: bool) -> FTable 
     let visible = |b: &Option<wordcraft_doc::props::Borders>| b.as_ref().is_some_and(|b| b.any_visible());
     let borderless =
         t.props.style.is_none() && !visible(&t.props.borders) && t.rows.iter().flat_map(|r| &r.cells).all(|c| !visible(&c.props.borders));
-    FTable { rows, widths: t.grid.clone(), borderless }
+    let mut out = FTable { rows, widths: t.grid.clone(), borderless, ..Default::default() };
+    if rich {
+        let margins = t.props.cell_margins.or(style.as_ref().and_then(|s| s.parts.cell_margins)).unwrap_or([0.0, 5.4, 0.0, 5.4]);
+        // Up to Word 2010 a table hangs out by its cell margin; from 2013 its edge is at the indent.
+        let hang = if doc.settings.compat_mode < 15 { margins[1] } else { 0.0 };
+        out.indent = Some(t.props.indent.unwrap_or(0.0) - hang);
+        out.align = t.props.align;
+        out.margins = Some(margins);
+        out.heights = t
+            .rows
+            .iter()
+            .map(|r| {
+                r.props.height.filter(|h| *h > 0.0 && r.props.height_rule != HeightRule::Auto).map(|h| (h, r.props.height_rule == HeightRule::Exact))
+            })
+            .collect();
+    }
+    out
 }
 
 /// The document body as a flow.
@@ -1077,16 +1450,20 @@ pub fn from_doc(doc: &Document) -> Flow {
     flow_of(doc, false)
 }
 
-/// [`from_doc`] keeping tracked changes: deleted text stays, and text carries its insertion and
-/// deletion marks ([`Fmt::ins`], [`Fmt::del`]), for formats that can write revisions (RTF).
+/// [`from_doc`] for formats with styles, page formatting and revisions (RTF, ODT): tracked
+/// changes stay (deleted text too, marked by [`Fmt::ins`] and [`Fmt::del`]), paragraphs have their
+/// resolved spacing, indents and tab stops, cells their borders and shading, and runs what they
+/// differ in from [`Flow::looks`].
 pub fn from_doc_tracked(doc: &Document) -> Flow {
     flow_of(doc, true)
 }
 
 fn flow_of(doc: &Document, tracked: bool) -> Flow {
     let c = &doc.core;
+    let ctx = FlowCtx { doc, looks: tracked.then(|| looks_of(doc)) };
     Flow {
-        blocks: flow_blocks(doc, &doc.body, 0, tracked),
+        blocks: flow_blocks(&ctx, &doc.body, 0, None),
+        looks: ctx.looks.unwrap_or_default(),
         meta: Meta {
             title: c.title.clone(),
             author: c.creator.clone(),
@@ -1096,6 +1473,117 @@ fn flow_of(doc: &Document, tracked: bool) -> Flow {
             created: c.created.clone(),
         },
     }
+}
+
+/// Bullets of the list levels, with their fonts, as Word writes them: the font gives a line with a
+/// bullet its height.
+pub const BULLETS: [(char, &str); 3] = [('\u{F0B7}', "Symbol"), ('o', "Courier New"), ('\u{F0A7}', "Wingdings")];
+
+/// The flow as ODF and RTF can say it: a page break inside a paragraph splits it, and the space
+/// between paragraphs of one style that want none is taken out of them (the flow's list items and
+/// text would share a style there).
+pub fn prepared(blocks: Vec<FBlock>, compat: u32) -> Vec<FBlock> {
+    let mut out: Vec<FBlock> = Vec::with_capacity(blocks.len());
+    let mut it = blocks.into_iter().peekable();
+    let mut break_next = false;
+    while let Some(b) = it.next() {
+        match b {
+            FBlock::Table(mut t) => {
+                break_next = false;
+                for c in t.rows.iter_mut().flatten() {
+                    c.blocks = prepared(std::mem::take(&mut c.blocks), compat);
+                }
+                out.push(FBlock::Table(t));
+            }
+            FBlock::Para(mut p) => {
+                p.page_break |= std::mem::take(&mut break_next);
+                let mut pieces = split_breaks(p);
+                // From Word 2013 a break that ends a paragraph starts the next one's page; before,
+                // the paragraph's end has a line of its own there.
+                let next_para = matches!(it.peek(), Some(FBlock::Para(_)));
+                if pieces.len() > 1
+                    && compat >= 15
+                    && next_para
+                    && pieces.last().is_some_and(|l| l.is_empty() && l.section.is_none() && l.mark_ins.is_none() && l.mark_del.is_none())
+                {
+                    pieces.pop();
+                    break_next = true;
+                }
+                out.extend(pieces.into_iter().map(FBlock::Para));
+            }
+        }
+    }
+    let wants = |b: Option<&FBlock>| match b {
+        Some(FBlock::Para(p)) if p.spacing.contextual == Some(true) => Some((p.kind, p.list.is_some())),
+        _ => None,
+    };
+    let style = |b: Option<&FBlock>| match b {
+        Some(FBlock::Para(p)) => Some((p.kind, p.list.is_some())),
+        _ => None,
+    };
+    for i in 0..out.len() {
+        let me = wants(out.get(i));
+        if me.is_none() {
+            continue;
+        }
+        let above = i.checked_sub(1).is_some_and(|j| style(out.get(j)) == me);
+        let below = style(out.get(i + 1)) == me;
+        if let Some(FBlock::Para(p)) = out.get_mut(i) {
+            if above {
+                p.spacing.before = Some(0.0);
+            }
+            if below {
+                p.spacing.after = Some(0.0);
+            }
+            p.spacing.contextual = Some(false);
+        }
+    }
+    out
+}
+
+/// `p` cut at the page break characters in its text; what follows one goes on as the same
+/// paragraph does: no space before it, first-line indent or list label.
+fn split_breaks(mut p: Para) -> Vec<Para> {
+    let breaks = |i: &Inline| matches!(i, Inline::Text(t, f) if f.del.is_none() && t.contains('\u{c}'));
+    if !p.inlines.iter().any(breaks) {
+        return vec![p];
+    }
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    for i in std::mem::take(&mut p.inlines) {
+        match i {
+            Inline::Text(t, f) if f.del.is_none() => {
+                for (k, piece) in t.split('\u{c}').enumerate() {
+                    if k > 0 {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    if !piece.is_empty() {
+                        cur.push(Inline::Text(piece.to_string(), f.clone()));
+                    }
+                }
+            }
+            i => cur.push(i),
+        }
+    }
+    out.push(cur);
+    let last = out.len() - 1;
+    out.into_iter()
+        .enumerate()
+        .map(|(k, inlines)| {
+            let mut q = Para { inlines, ..p.clone() };
+            if k > 0 {
+                q.page_break = true;
+                q.list = None;
+                q.spacing.before = Some(0.0);
+                q.spacing.first = Some(0.0);
+            }
+            if k < last {
+                q.spacing.after = Some(0.0);
+                (q.section, q.mark_ins, q.mark_del) = (None, None, None);
+            }
+            q
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1347,8 +1835,11 @@ mod tests {
     fn insert_covered_is_bounded_on_hostile_rowspan() {
         // Many rows each carrying the maximum rowspan would be O(rows × rowspan) covered cells;
         // the work cap must keep insertion bounded (and quick) instead of exhausting memory.
-        let mut t =
-            FTable { rows: (0..20_000).map(|_| vec![Cell { rowspan: 1000, ..Default::default() }]).collect(), widths: Vec::new(), borderless: false };
+        let mut t = FTable {
+            rows: (0..20_000).map(|_| vec![Cell { rowspan: 1000, ..Default::default() }]).collect(),
+            borderless: false,
+            ..Default::default()
+        };
         t.insert_covered();
         assert!(t.rows.iter().all(|r| r.len() <= 64), "a row grew past the column cap");
     }
@@ -1391,6 +1882,7 @@ mod tests {
             rows: vec![vec![Cell { rowspan: 2, ..Default::default() }, Cell::default()], vec![Cell::default()]],
             widths: vec![],
             borderless: false,
+            ..Default::default()
         };
         t.insert_covered();
         assert_eq!(t.rows[1].len(), 2);
