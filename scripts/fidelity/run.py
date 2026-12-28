@@ -90,7 +90,8 @@ class OQ:
         Path(out).parent.mkdir(parents=True, exist_ok=True)   # Office will not create folders
         if not self.enabled or not app_of(src):
             return out
-        if have(out) and not self.force:
+        # our own output is written again on every run: a PDF older than its source shows the previous build
+        if have(out) and not self.force and Path(out).stat().st_mtime >= Path(src).stat().st_mtime:
             self.res[out] = {"ok": True, "error": None, "cached": True}
         else:
             self.jobs[out] = {"app": app_of(src), "src": key(src), "out": out, "fmt": fmt}

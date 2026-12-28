@@ -22,6 +22,18 @@ class T(unittest.TestCase):
         self.assertEqual(t.cluster([10, 11, 12, 40, 70, 71]), [11.0, 40.0, 70.5])
         self.assertEqual(t.rule_err([10.0, 100.0], [10.5, 120.0])["missed"], 1)   # 20 px = 15 pt away
 
+    def test_a_pdf_older_than_its_source_is_made_again(self):
+        import importlib.util, os, tempfile
+        spec = importlib.util.spec_from_file_location("fid_run", Path(__file__).resolve().parent / "run.py")
+        r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+        with tempfile.TemporaryDirectory() as d:
+            src, out = Path(d) / "a.docx", Path(d) / "a.pdf"
+            src.write_bytes(b"x"); out.write_bytes(b"y")
+            for age, jobs in ((10, 0), (-10, 1)):   # the PDF 10 s newer, then 10 s older
+                os.utime(src, (1000, 1000)); os.utime(out, (1000 + age, 1000 + age))
+                q = r.OQ(d, True, False); q.need(src, "pdf", out)
+                self.assertEqual(len(q.jobs), jobs)
+
     def test_silent_losses(self):
         losses = [{"feature": "comments", "before": 1, "after": 0}, {"feature": "charts", "before": 1, "after": 0}]
         warn = [{"code": "upstream", "text": "Warning: comments are not imported"}]
