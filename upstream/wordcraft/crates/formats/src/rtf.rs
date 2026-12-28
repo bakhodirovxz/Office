@@ -125,6 +125,10 @@ struct Writer {
     sect_i: usize,
     /// Shapes written.
     shapes: usize,
+    /// The tables being written, one in a cell of the other.
+    tables: usize,
+    /// The width of the cell being written and of the text in it, in twips.
+    room: Option<(f32, f32)>,
 }
 
 /// `\sectd` and a section's formatting, in the words the reader reads back.
@@ -722,11 +726,16 @@ impl Writer {
         out.push('\n');
     }
 
+    /// The words for a paragraph in a cell, with the depth of a table in a table.
+    fn in_table(&self) -> String {
+        if self.tables > 1 { format!("\\intbl\\itap{}", self.tables) } else { "\\intbl".into() }
+    }
+
     /// The paragraph formatting control words of `p`, from `\pard\plain` (its list left out).
     fn para_ctl(&mut self, p: &Para, intbl: bool) -> String {
         let mut out = String::from("\\pard\\plain");
         if intbl {
-            out.push_str("\\intbl");
+            out.push_str(&self.in_table());
         }
         if let Some(s) = style_num(p.kind) {
             out.push_str(&format!("\\s{s}"));
@@ -768,8 +777,14 @@ impl Writer {
                     self.para(p, intbl, &end, out);
                 }
                 FBlock::Table(t) => {
-                    if intbl || depth > 0 {
-                        // Nested table: its cells' paragraphs flow into this cell.
+                    if intbl && self.tables < model::MAX_DEPTH {
+                        self.table(t, out, depth);
+                        // A cell ends with a paragraph.
+                        if i + 1 == n && !end.is_empty() {
+                            out.push_str(&format!("\\pard\\plain{} {end}\n", self.in_table()));
+                        }
+                    } else if intbl || depth > 0 {
+                        // Its cells' paragraphs flow into this cell.
                         let inner: Vec<FBlock> = t.rows.iter().flatten().flat_map(|c| c.blocks.clone()).collect();
                         if depth < model::MAX_DEPTH {
                             self.blocks(&inner, intbl, &end, out, depth + 1);
@@ -781,24 +796,39 @@ impl Writer {
             }
         }
         if blocks.is_empty() && !last_end.is_empty() {
-            out.push_str(&format!("\\pard\\plain{} {last_end}\n", if intbl { "\\intbl" } else { "" }));
+            let place = if intbl { self.in_table() } else { String::new() };
+            out.push_str(&format!("\\pard\\plain{place} {last_end}\n"));
         }
     }
 
     fn table(&mut self, t: &FTable, out: &mut String, depth: usize) {
         let cols = t.cols().max(1);
         let total = 9360.0f32; // 6.5" in twips
-        let widths: Vec<f32> = if t.widths.len() == cols && t.widths.iter().all(|w| w.is_finite() && *w > 0.0) {
+        let mut widths: Vec<f32> = if t.widths.len() == cols && t.widths.iter().all(|w| w.is_finite() && *w > 0.0) {
             t.widths.iter().map(|w| w * 20.0).collect()
         } else {
             vec![total / cols as f32; cols]
         };
+        // Word fits a table to the cell it is in, but takes the widths written here as they are.
+        let around = self.room;
+        let sum: f32 = widths.iter().sum();
+        if let Some((cell, text)) = around.filter(|_| t.autofit != Some(false))
+            && sum > cell
+        {
+            widths.iter_mut().for_each(|w| *w *= text / sum);
+        }
         // `\trleft` is where the text of the first cell starts; the table's edge is a cell margin before it.
         let pad = t.margins.unwrap_or([0.0, 5.4, 0.0, 5.4]);
         // Word adds it to the place of a floating table that is aligned, not placed.
         let indent = t.indent.filter(|_| t.float.is_none_or(|f| f.h_align.is_none()));
         let left = indent.map_or(0, |i| tw(i + pad[1]));
+        self.tables += 1;
+        // A table in a cell has its rows' formatting after their cells, where older readers skip it.
+        let nested = self.tables > 1;
+        let whole = out;
         for (ri, row) in t.rows.iter().enumerate() {
+            let mut head = String::new();
+            let out = &mut head;
             out.push_str(&format!("\\trowd\\trgaph{}\\trleft{left}", tw(pad[1])));
             if indent.is_some() {
                 out.push_str(&format!("\\tblind{left}\\tblindtype3"));
@@ -857,16 +887,32 @@ impl Writer {
                 }
                 out.push_str(&format!("\\cellx{}", x.round() as i64));
             }
-            out.push('\n');
+            let end = if nested { "\\nestcell{\\nonesttables\\par}" } else { "\\cell" };
+            if !nested {
+                whole.push_str(&head);
+                whole.push('\n');
+            }
+            let mut g = 0usize;
             for c in row {
+                let span = c.colspan.clamp(1, 63) as usize;
+                let w: f32 = widths.get(g..(g + span).min(widths.len())).map_or(0.0, |w| w.iter().sum());
+                g += span;
+                let m = c.margins.unwrap_or(pad);
+                self.room = Some((w, (w - (m[1] + m[3]) * 20.0).max(20.0)));
                 if c.covered {
-                    out.push_str("\\pard\\plain\\intbl \\cell\n");
+                    whole.push_str(&format!("\\pard\\plain{} {end}\n", self.in_table()));
                 } else {
-                    self.blocks(&c.blocks, true, "\\cell", out, depth);
+                    self.blocks(&c.blocks, true, end, whole, depth);
                 }
             }
-            out.push_str("\\row\n");
+            if nested {
+                whole.push_str(&format!("{{\\*\\nesttableprops{head}\\nestrow}}{{\\nonesttables\\par}}\n"));
+            } else {
+                whole.push_str("\\row\n");
+            }
         }
+        self.tables -= 1;
+        self.room = around;
     }
 }
 
@@ -1481,6 +1527,7 @@ struct Output {
     table_rights: Vec<Vec<i32>>,
     row_fmt: RowFmt,
     table_fmts: Vec<RowFmt>,
+    outer: Vec<Output>,
 }
 
 /// Most properties of a drawing kept, the longest value, and the deepest groups (hostile files).
@@ -1726,6 +1773,8 @@ struct St {
     align: Option<Align>,
     style: i32,
     intbl: bool,
+    /// How many tables the paragraph is in, one in a cell of the other (`\itap`).
+    itap: u8,
     ls: Option<i32>,
     ilvl: u8,
     outline: Option<u8>,
@@ -1771,6 +1820,7 @@ impl Default for St {
             align: None,
             style: 0,
             intbl: false,
+            itap: 0,
             ls: None,
             ilvl: 0,
             outline: None,
@@ -2057,6 +2107,8 @@ struct Reader {
     /// The row's own formatting, and that of each row of the table.
     row_fmt: RowFmt,
     table_fmts: Vec<RowFmt>,
+    /// The tables the one being read is in a cell of, outermost first.
+    outer: Vec<Output>,
     /// The style (`\s`) that first gave each paragraph kind.
     kind_styles: Vec<(Kind, i32)>,
     info_depth: Option<usize>,
@@ -2083,6 +2135,7 @@ impl Reader {
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
         std::mem::swap(&mut o.row_fmt, &mut self.row_fmt);
         std::mem::swap(&mut o.table_fmts, &mut self.table_fmts);
+        std::mem::swap(&mut o.outer, &mut self.outer);
         o
     }
 
@@ -2959,6 +3012,7 @@ impl Reader {
         p.mark = (mark != Fmt::default()).then(|| Box::new(mark));
         self.para_has = false;
         if self.st.intbl || in_cell {
+            self.nest_to(usize::from(self.st.itap));
             self.cell.push(FBlock::Para(p));
         } else {
             self.close_table();
@@ -3023,7 +3077,36 @@ impl Reader {
         }
     }
 
+    /// The next paragraph is in `level` tables, one in a cell of the other: start or end tables in
+    /// cells until that is so.
+    fn nest_to(&mut self, level: usize) {
+        while self.outer.len() + 1 < level {
+            let mut outer = std::mem::take(&mut self.outer);
+            outer.push(self.swap_output(Output::default()));
+            self.outer = outer;
+        }
+        while self.outer.len() + 1 > level.max(1) {
+            let table = self.take_table();
+            let mut outer = std::mem::take(&mut self.outer);
+            let Some(around) = outer.pop() else { break };
+            let inner = self.swap_output(around);
+            self.outer = outer;
+            self.cell.extend(table.map(FBlock::Table));
+            if inner.para_has {
+                (self.para, self.para_has) = (inner.para, true);
+            }
+        }
+    }
+
     fn close_table(&mut self) {
+        self.nest_to(1);
+        if let Some(t) = self.take_table() {
+            self.body.push(FBlock::Table(t));
+        }
+    }
+
+    /// The table read, its last row ended.
+    fn take_table(&mut self) -> Option<FTable> {
         if !self.row.is_empty() || !self.cell.is_empty() {
             if !self.cell.is_empty() {
                 let blocks = std::mem::take(&mut self.cell);
@@ -3031,28 +3114,29 @@ impl Reader {
             }
             self.end_row();
         }
-        if !self.table.is_empty() {
-            let mut rows = std::mem::take(&mut self.table);
-            let rights = std::mem::take(&mut self.table_rights);
-            let widths = column_grid(&mut rows, &rights);
-            let fmts = std::mem::take(&mut self.table_fmts);
-            let first = fmts.first().copied().unwrap_or_default();
-            let margins = first.margins();
-            let start = first.ind.unwrap_or(first.left) as f32 / 20.0;
-            let heights = fmts.iter().map(|f| (f.height != 0).then(|| ((f.height.unsigned_abs() as f32 / 20.0).min(1584.0), f.height < 0))).collect();
-            // Word draws only the borders the cells name: no grid style, each cell its own.
-            self.body.push(FBlock::Table(FTable {
-                rows,
-                widths,
-                borderless: true,
-                indent: Some((start - margins.map_or(5.4, |m| m[1])).clamp(-1584.0, 1584.0)),
-                align: first.align,
-                margins,
-                heights,
-                float: first.float,
-                autofit: Some(first.autofit),
-            }));
+        if self.table.is_empty() {
+            return None;
         }
+        let mut rows = std::mem::take(&mut self.table);
+        let rights = std::mem::take(&mut self.table_rights);
+        let widths = column_grid(&mut rows, &rights);
+        let fmts = std::mem::take(&mut self.table_fmts);
+        let first = fmts.first().copied().unwrap_or_default();
+        let margins = first.margins();
+        let start = first.ind.unwrap_or(first.left) as f32 / 20.0;
+        let heights = fmts.iter().map(|f| (f.height != 0).then(|| ((f.height.unsigned_abs() as f32 / 20.0).min(1584.0), f.height < 0))).collect();
+        // Word draws only the borders the cells name: no grid style, each cell its own.
+        Some(FTable {
+            rows,
+            widths,
+            borderless: true,
+            indent: Some((start - margins.map_or(5.4, |m| m[1])).clamp(-1584.0, 1584.0)),
+            align: first.align,
+            margins,
+            heights,
+            float: first.float,
+            autofit: Some(first.autofit),
+        })
     }
 
     fn word(&mut self, w: &str, p: Option<i32>, starred: bool, first_in_group: bool) {
@@ -3112,7 +3196,8 @@ impl Reader {
             "doccomm" if self.in_info() => Some(Dest::Info(5)),
             "listtable" => Some(Dest::ListTable),
             "leveltext" if matches!(self.st.dest, Dest::ListTable | Dest::ListOverride) => Some(Dest::LevelText),
-            "levelnumbers" | "listname" => Some(Dest::Skip),
+            // For readers without tables in cells.
+            "levelnumbers" | "listname" | "nonesttables" => Some(Dest::Skip),
             "revtbl" => Some(Dest::RevTbl),
             "oldcprops" => Some(Dest::OldProps(false)),
             "oldpprops" => Some(Dest::OldProps(true)),
@@ -3188,7 +3273,7 @@ impl Reader {
         }
         if starred && first_in_group {
             // Unknown ignorable destination.
-            if !matches!(w, "fldinst" | "bkmkstart") {
+            if !matches!(w, "fldinst" | "bkmkstart" | "nesttableprops") {
                 self.st.dest = Dest::Skip;
                 return;
             }
@@ -3371,9 +3456,19 @@ impl Reader {
         match w {
             "par" => self.end_para_mark(),
             "sect" => self.end_section(),
-            "cell" => self.end_cell(),
-            "nestcell" => self.end_para(true),
-            "row" => self.end_row(),
+            "cell" => {
+                self.st.itap = 1;
+                self.end_cell();
+            }
+            "nestcell" => {
+                self.st.itap = self.st.itap.max(2);
+                self.end_cell();
+            }
+            "row" => {
+                self.nest_to(1);
+                self.end_row();
+            }
+            "nestrow" if !self.outer.is_empty() => self.end_row(),
             "line" => self.ch('\n'),
             "tab" => self.ch('\t'),
             "page" => self.ch('\u{000C}'),
@@ -3485,6 +3580,7 @@ impl Reader {
             "outlinelevel" => self.st.outline = Some(pv.clamp(0, 9) as u8),
             "pagebb" => self.st.pagebb = on,
             "intbl" => self.st.intbl = true,
+            "itap" => self.st.itap = pv.clamp(0, model::MAX_DEPTH as i32) as u8,
             "ls" => self.st.ls = Some(pv),
             "ilvl" => self.st.ilvl = pv.clamp(0, 8) as u8,
             "brdrb" | "brdrt" | "brdrl" | "brdrr" if self.cell_side.is_none() => {

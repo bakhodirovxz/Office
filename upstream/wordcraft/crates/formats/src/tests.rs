@@ -1079,6 +1079,56 @@ fn drawings_are_read_back() {
     assert_eq!(all(&d).iter().map(|s| s.4.as_str()).collect::<Vec<_>>(), ["out|in"]);
 }
 
+/// A table in a cell stays a table, in a cell with text before and after it, three deep.
+#[test]
+fn tables_in_cells_stay_tables() {
+    use wordcraft_doc::Block;
+    fn outline(blocks: &wordcraft_doc::Blocks, out: &mut String) {
+        for b in blocks.iter() {
+            match &**b {
+                Block::Para(p) => *out += &format!("{};", p.plain_text()),
+                Block::Table(t) => {
+                    *out += "[";
+                    for r in &t.rows {
+                        *out += "(";
+                        for c in &r.cells {
+                            outline(&c.blocks, out);
+                            *out += "|";
+                        }
+                        *out += ")";
+                    }
+                    *out += "]";
+                }
+            }
+        }
+    }
+    let seen = |d: &Document| {
+        let mut out = String::new();
+        outline(&d.body, &mut out);
+        out
+    };
+    let html = "<p>a</p><table><tr><td>b<table><tr><td>c</td><td>d<table><tr><td>e</td></tr></table></td></tr><tr><td>f</td><td>g</td></tr></table><p>h</p></td><td>i</td></tr><tr><td>j</td><td><table><tr><td>k</td></tr></table></td></tr></table><p>l</p>";
+    let doc = import("html", html.as_bytes()).unwrap().unwrap();
+    let want = seen(&doc);
+    assert_eq!(want.matches('[').count(), 4, "{want}");
+    for ext in ["rtf", "odt"] {
+        let file = export(ext, &doc).unwrap().unwrap();
+        assert_eq!(seen(&import(ext, &file).unwrap().unwrap()), want, "{ext}");
+    }
+    // A table in a cell is no wider than the cell.
+    let rtf = String::from_utf8(export("rtf", &doc).unwrap().unwrap()).unwrap();
+    let rights: Vec<i32> =
+        rtf.split("\\nesttableprops").skip(1).filter_map(|p| p.split("\\nestrow").next()?.rsplit("\\cellx").next()?.trim().parse().ok()).collect();
+    assert!(rights.len() == 4 && rights.iter().all(|r| *r < 4700), "{rights:?}");
+    // A file that breaks off, or closes what it never opened.
+    for rtf in
+        [r"{\rtf1\pard\intbl\itap3 x\nestcell", r"{\rtf1 a\nestrow\nestcell b\row\pard c\par}", r"{\rtf1\pard\intbl\itap2 x\cell\row\pard y\par}"]
+    {
+        let d = import("rtf", rtf.as_bytes()).unwrap().unwrap();
+        assert!(seen(&d).contains(if rtf.contains('x') { 'x' } else { 'c' }), "{rtf}: {}", seen(&d));
+    }
+}
+
 /// A picture with parts cut off, in the text and beside it, keeps them hidden; `.html` gets what shows.
 #[test]
 fn a_cropped_picture_stays_cropped() {
