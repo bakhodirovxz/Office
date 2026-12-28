@@ -1,0 +1,874 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] formats: .odt and .rtf write shapes, text boxes, groups and placed pictures
+
+Text in drawings was dropped from both formats without a word. A drawing is now part of a flow
+and both writers place it, with its text, fill, outline, turn and mirroring.
+---
+
+diff --git a/crates/formats/src/html.rs b/crates/formats/src/html.rs
+index 0a6d2522..b666484a 100644
+--- a/crates/formats/src/html.rs
++++ b/crates/formats/src/html.rs
+@@ -1567,6 +1567,7 @@ pub fn inlines_html(inlines: &[Inline]) -> String {
+             }
+             Inline::Anchor(a) => o.push_str(&format!("<a id=\"{}\"></a>", esc(a))),
+             // No picture to show: the browser shows the alt text in its place.
++            Inline::Drawing(_) => {}
+             Inline::Figure(alt) => o.push_str(&format!("<img alt=\"{}\">", esc(alt))),
+             // MathML, which browsers, Word and LibreOffice show as an equation (#816).
+             Inline::Equation { linear, display } => o.push_str(&crate::mathml::linear_to_mathml(linear, *display)),
+diff --git a/crates/formats/src/latex.rs b/crates/formats/src/latex.rs
+index 3aba5487..65c4c17c 100644
+--- a/crates/formats/src/latex.rs
++++ b/crates/formats/src/latex.rs
+@@ -268,7 +268,7 @@ impl Writer {
+                     o.push_str(&format!("\\textit{{[{}]}}", escape_text(&alt)));
+                 }
+                 Inline::Anchor(name) => o.push_str(&format!("\\hypertarget{{{}}}{{}}", escape_url(name))),
+-                Inline::Figure(_) => {}
++                Inline::Figure(_) | Inline::Drawing(_) => {}
+                 Inline::Equation { linear, display } => {
+                     self.uses.math = true;
+                     let src = linear_to_latex(linear);
+diff --git a/crates/formats/src/markdown.rs b/crates/formats/src/markdown.rs
+index 898a175a..7e99123b 100644
+--- a/crates/formats/src/markdown.rs
++++ b/crates/formats/src/markdown.rs
+@@ -1174,6 +1174,7 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
+                 let safe: String = a.chars().filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')).collect();
+                 pieces.push((String::new(), Fmt::default(), Some(format!("<a id=\"{safe}\"></a>"))));
+             }
++            Inline::Drawing(_) => {}
+             Inline::Figure(alt) => pieces.push((String::new(), Fmt::default(), Some(format!("![{}]()", escape(alt))))),
+             Inline::Equation { .. } => {}
+             // Only formats with notes, comments and page numbers are given these.
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index a66fa86b..0a90c5a5 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -5,7 +5,7 @@
+ use std::sync::Arc;
+ 
+ use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, Numbering, levels_for};
+-use wordcraft_doc::para::{InlineObject, NoteKind, OBJ, PAGE_BREAK, Run};
++use wordcraft_doc::para::{Float, InlineObject, NoteKind, OBJ, PAGE_BREAK, Run, ShapeKind, Wrap};
+ use wordcraft_doc::props::{
+     Border, BorderStyle, Borders, CellProps, CharProps, HeightRule, LineSpacing, NumRef, ParaProps, PropChange, RowProps, TabStop, TextColor,
+     Underline, VAlign, VMerge, VertAlign,
+@@ -13,7 +13,7 @@ use wordcraft_doc::props::{
+ use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
+ use wordcraft_doc::section::NumFormat;
+ use wordcraft_doc::styles::{PartSet, Style, StyleKind, TablePart, TableStyleProps};
+-use wordcraft_doc::{Align, Block, Blocks, Document, Paragraph, PartKind, Revision, RevisionKind, Rgb, Table, para_block};
++use wordcraft_doc::{Align, Block, Blocks, Document, Paragraph, PartKind, Revision, RevisionKind, Rgb, Table, TextBody, para_block};
+ 
+ /// Most header and footer text written for all sections together, bytes: many sections can share
+ /// one long header.
+@@ -120,12 +120,52 @@ pub struct Img {
+     pub alt: String,
+ }
+ 
++/// Something drawn: a shape, a text box, a group, or a picture placed beside the text. Only formats
++/// that can place it get one ([`from_doc_tracked`]).
++#[derive(Clone, Debug, PartialEq)]
++pub struct Drawing {
++    /// Points.
++    pub w: f32,
++    pub h: f32,
++    pub float: Float,
++    pub what: Drawn,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub enum Drawn {
++    Picture(Img),
++    Shape(Shape),
++    /// Its members and their places in a `w` × `h` space that is stretched over the group.
++    Group {
++        w: f32,
++        h: f32,
++        children: Vec<(f32, f32, Drawing)>,
++    },
++}
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Shape {
++    pub kind: ShapeKind,
++    pub fill: Option<Rgb>,
++    pub stroke: Option<Rgb>,
++    /// Points.
++    pub stroke_width: f32,
++    /// See [`wordcraft_doc::connector::ShapeExtra::corner`].
++    pub corner: Option<u32>,
++    /// Arrowheads at a line's start and end.
++    pub arrows: (bool, bool),
++    pub body: TextBody,
++    /// Its text, if it is one that has text.
++    pub text: Option<Vec<FBlock>>,
++}
++
+ #[derive(Clone, Debug, PartialEq)]
+ pub enum Inline {
+     Text(String, Fmt),
+     Image(Img),
+     /// A bookmark (link target).
+     Anchor(String),
++    Drawing(Box<Drawing>),
+     /// A chart or diagram known here only by its alt text: written where alt text has a place
+     /// (an HTML or Markdown image), left out of editable formats so it never turns into body text.
+     Figure(String),
+@@ -817,7 +857,7 @@ impl<'a> Builder<'a> {
+                     append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkStart { name: name.clone() }));
+                     append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkEnd { name: name.clone() }));
+                 }
+-                Inline::Figure(_) => {}
++                Inline::Figure(_) | Inline::Drawing(_) => {}
+                 Inline::Equation { linear, display } => {
+                     let linear = clean_text(linear);
+                     if !linear.is_empty() {
+@@ -1215,6 +1255,50 @@ fn rev_marks(doc: &Document, cp: &CharProps) -> (Option<RevMark>, Option<RevMark
+     (cp.ins.map(|i| rev_mark(doc, i)), cp.del.map(|i| rev_mark(doc, i)))
+ }
+ 
++/// `obj` as a flow's drawing; `None` for what isn't one, and for a picture in line with the text
++/// (unless it is a `member` of a group).
++fn drawing_of(doc: &Document, looks: &Looks, part: Option<u32>, obj: &InlineObject, member: bool) -> Option<Drawing> {
++    let (w, h, float) = obj.frame()?;
++    let what = match obj {
++        InlineObject::Image { media, alt, .. } if member || float.wrap != Wrap::Inline => {
++            let data = doc.media.get(media)?;
++            Drawn::Picture(Img { data: data.clone(), ext: media_ext(media, data), w, h, alt: alt.clone() })
++        }
++        // A text box has no text boxes in it.
++        InlineObject::Shape { .. } | InlineObject::Group { .. }
++            if part.and_then(|p| doc.parts.get(&p)).is_some_and(|p| p.kind == PartKind::TextBox) =>
++        {
++            return None;
++        }
++        InlineObject::Shape { kind, fill, stroke, stroke_width, story, extra, .. } => {
++            let box_ = story.and_then(|id| Some((id, doc.parts.get(&id)?)));
++            let mut text = box_.map(|(id, _)| part_flow(doc, looks, id));
++            let body = box_.map_or_else(TextBody::default, |(_, p)| p.body);
++            if let Some(c) = body.auto_color {
++                for b in text.iter_mut().flatten() {
++                    if let FBlock::Para(p) = b {
++                        p.inlines.iter_mut().filter_map(Inline::fmt_mut).for_each(|f| f.color = f.color.or(Some(c)));
++                    }
++                }
++            }
++            let (fill, stroke, stroke_width, corner) = (*fill, *stroke, *stroke_width, extra.corner);
++            Drawn::Shape(Shape { kind: *kind, fill, stroke, stroke_width, corner, arrows: (extra.arrow_start, extra.arrow_end), body, text })
++        }
++        InlineObject::Group { ch_w, ch_h, children, canvas, .. } => {
++            let mut members: Vec<(f32, f32, Drawing)> = Vec::new();
++            // Drawn or not, it holds the group at the canvas's size.
++            if let Some(c) = canvas {
++                let back = Shape { fill: c.fill, stroke: c.stroke, stroke_width: c.stroke_width, ..Default::default() };
++                members.push((0.0, 0.0, Drawing { w: *ch_w, h: *ch_h, float: Float::default(), what: Drawn::Shape(back) }));
++            }
++            members.extend(children.iter().filter_map(|c| Some((c.x, c.y, drawing_of(doc, looks, part, &c.obj, true)?))));
++            Drawn::Group { w: *ch_w, h: *ch_h, children: members }
++        }
++        _ => return None,
++    };
++    Some(Drawing { w, h, float: float.clone(), what })
++}
++
+ /// Paragraph kind and list membership of a document paragraph.
+ pub fn para_kind(doc: &Document, p: &Paragraph) -> (Kind, Option<ListInfo>) {
+     let blank = p.plain_text().trim().is_empty() && p.objects.iter().all(|o| o.is_marker());
+@@ -1533,7 +1617,14 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) ->
+             if hidden || obj.and_then(InlineObject::frame).is_some_and(|(_, _, f)| f.hidden) {
+                 continue;
+             }
++            let drawing = ctx.looks.and_then(|looks| drawing_of(doc, looks, ctx.part, obj?, false));
+             match obj {
++                _ if drawing.is_some() => {
++                    if !buf.is_empty() {
++                        out.push_text(&std::mem::take(&mut buf), &f);
++                    }
++                    out.inlines.extend(drawing.map(|d| Inline::Drawing(Box::new(d))));
++                }
+                 Some(InlineObject::Image { media, w, h, alt, .. }) => {
+                     if !buf.is_empty() {
+                         out.push_text(&std::mem::take(&mut buf), &f);
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index 8a30af08..cafed4c3 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -25,14 +25,17 @@ use std::io::{Cursor, Read, Write};
+ 
+ use quick_xml::XmlVersion;
+ use quick_xml::events::{BytesStart, Event};
++use wordcraft_doc::connector;
++use wordcraft_doc::graphic::PathSeg;
+ use wordcraft_doc::numbering::{Level, LevelSuffix, Num, Numbering};
++use wordcraft_doc::para::{Anchor, Float, FloatAlign, ShapeKind, Wrap, WrapText};
+ use wordcraft_doc::props::{Border, BorderStyle, Borders, LineSpacing, TabAlign, TabLeader, TabStop, VAlign};
+ use wordcraft_doc::section::{Columns, HeaderSet, NumFormat, SectionStart};
+ use wordcraft_doc::{Align, Block, CharProps, Document, PartKind, RevisionKind, Rgb, SectionProps};
+ 
+ use crate::model::{
+-    self, Auto, Cell, Comment, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Note, Para, RevMark, Spacing, fmt_over,
+-    make_img, mime_of,
++    self, Auto, Cell, Comment, Drawing, Drawn, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Note, Para, RevMark, Shape,
++    Spacing, fmt_over, make_img, mime_of,
+ };
+ 
+ /// Largest zip entry we inflate.
+@@ -89,7 +92,8 @@ const NS: &str = concat!(
+ 
+ fn pt(v: f32) -> String {
+     let s = format!("{:.2}", v);
+-    format!("{}pt", s.trim_end_matches('0').trim_end_matches('.'))
++    let s = s.trim_end_matches('0').trim_end_matches('.');
++    format!("{}pt", if s == "-0" { "0" } else { s })
+ }
+ 
+ /// A section that starts a page: the master page it uses and where page numbering restarts.
+@@ -127,6 +131,9 @@ struct Writer {
+     cell_styles: Vec<String>,
+     row_styles: Vec<String>,
+     pictures: Vec<(String, std::sync::Arc<Vec<u8>>, String)>,
++    /// Styles of drawings: their graphic properties; and how many were written.
++    graphic_styles: Vec<String>,
++    drawings: usize,
+     /// Writing headers and footers.
+     header: bool,
+     /// The headers and footers written, by part id, and the length of all that sections have.
+@@ -596,6 +603,10 @@ impl Writer {
+                     prev_space = false;
+                 }
+                 Inline::Anchor(a) => out.push_str(&format!("<text:bookmark text:name=\"{}\"/>", x(a))),
++                Inline::Drawing(d) => {
++                    self.drawing(d, None, out);
++                    prev_space = false;
++                }
+                 Inline::Figure(_) | Inline::Equation { .. } => {}
+                 Inline::Auto(a, f) => {
+                     let field = match a {
+@@ -653,6 +664,161 @@ impl Writer {
+         }
+     }
+ 
++    /// A drawing, placed by itself or, as a member of a group, by `group`: the group's place and
++    /// how its space is stretched over it.
++    fn drawing(&mut self, d: &Drawing, group: Option<[f32; 4]>, out: &mut String) {
++        self.drawings += 1;
++        let f = &d.float;
++        let mut style = String::new();
++        let inline = f.wrap == Wrap::Inline;
++        let ([x0, y0, sx, sy], anchor) = match group {
++            Some(g) => (g, ""),
++            None if inline => ([0.0, 0.0, 1.0, 1.0], " text:anchor-type=\"as-char\""),
++            None => {
++                style.push_str(&place_props(f));
++                let at = |v: f32, aligned: bool| if aligned { 0.0 } else { v };
++                ([at(f.x, f.h_align.is_some()), at(f.y, f.v_align.is_some()), 1.0, 1.0], " text:anchor-type=\"paragraph\"")
++            }
++        };
++        let (w, h) = (d.w * sx, d.h * sy);
++        let name = format!("{anchor} draw:z-index=\"{0}\" draw:name=\"Drawing{0}\"", self.drawings);
++        // Turned about its centre: ODF turns about the origin, then moves (ODF 1.3 §19.228).
++        let place = if f.rot == 0.0 {
++            format!(" svg:x=\"{}\" svg:y=\"{}\"", pt(x0), pt(y0))
++        } else {
++            let a = -f.rot.to_radians();
++            let (cx, cy) = (x0 + w / 2.0, y0 + h / 2.0);
++            let (tx, ty) = (cx - (w * a.cos() + h * a.sin()) / 2.0, cy - (h * a.cos() - w * a.sin()) / 2.0);
++            format!(" draw:transform=\"rotate({a}) translate({} {})\"", pt(tx), pt(ty))
++        };
++        let size = format!(" svg:width=\"{}\" svg:height=\"{}\"", pt(w), pt(h));
++        let desc = if f.alt.text.is_empty() { String::new() } else { format!("<svg:desc>{}</svg:desc>", x(&f.alt.text)) };
++        match &d.what {
++            Drawn::Group { w: gw, h: gh, children } => {
++                let n = index_of(&mut self.graphic_styles, style);
++                out.push_str(&format!("<draw:g draw:style-name=\"gr{n}\"{name}>{desc}"));
++                let (sx, sy) = (if *gw > 0.0 { w / gw } else { 1.0 }, if *gh > 0.0 { h / gh } else { 1.0 });
++                for (x, y, c) in children {
++                    self.drawing(c, Some([x0 + x * sx, y0 + y * sy, sx, sy]), out);
++                }
++                out.push_str("</draw:g>");
++            }
++            Drawn::Picture(img) => {
++                let href = self.picture(img);
++                let n = index_of(&mut self.graphic_styles, style);
++                let alt = if img.alt.is_empty() { String::new() } else { format!("<svg:desc>{}</svg:desc>", x(&img.alt)) };
++                out.push_str(&format!(
++                    "<draw:frame draw:style-name=\"gr{n}\"{name}{place}{size}><draw:image xlink:href=\"{href}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>{alt}</draw:frame>"
++                ));
++            }
++            Drawn::Shape(s) => {
++                // shortcut: a shape drawn point by point keeps only its text; its paths need draw:path.
++                let drawn = s.kind != ShapeKind::Freeform;
++                let (fill, stroke) = (s.fill.filter(|_| drawn), s.stroke.filter(|_| drawn));
++                let hex = |c: Rgb| c.hex().to_ascii_lowercase();
++                style.push_str(&match fill {
++                    Some(c) => format!(" draw:fill=\"solid\" draw:fill-color=\"#{}\"", hex(c)),
++                    None => " draw:fill=\"none\"".into(),
++                });
++                style.push_str(&match stroke {
++                    Some(c) => format!(" draw:stroke=\"solid\" svg:stroke-color=\"#{}\" svg:stroke-width=\"{}\"", hex(c), pt(s.stroke_width)),
++                    None => " draw:stroke=\"none\"".into(),
++                });
++                if s.text.is_some() {
++                    for (side, v) in ["left", "top", "right", "bottom"].into_iter().zip(s.body.insets_pt()) {
++                        style.push_str(&format!(" fo:padding-{side}=\"{}\"", pt(v)));
++                    }
++                    let v = match s.body.anchor {
++                        VAlign::Center => "middle",
++                        VAlign::Bottom => "bottom",
++                        _ => "top",
++                    };
++                    style.push_str(&format!(" draw:textarea-vertical-align=\"{v}\" draw:textarea-horizontal-align=\"left\""));
++                }
++                let text = s.text.as_ref().map_or(String::new(), |b| self.nested(b));
++                if s.kind.is_open() {
++                    for (n, on) in [("start", s.arrows.0), ("end", s.arrows.1)] {
++                        if on {
++                            style.push_str(&format!(" draw:marker-{n}=\"Arrow\" draw:marker-{n}-width=\"{}\"", pt(s.stroke_width.max(2.0) * 3.0)));
++                        }
++                    }
++                }
++                // Lines are written as they end up: Word puts a mirrored one that is turned elsewhere.
++                let line = s.kind == ShapeKind::Line;
++                let ends = [PathSeg::Move(0.0, 0.0), PathSeg::Line(w, h)];
++                let segs = if line { Some(ends.to_vec()) } else { connector::connector_segs(s.kind, w, h) };
++                if let Some(segs) = segs {
++                    let n = index_of(&mut self.graphic_styles, style);
++                    let (sin, cos) = f.rot.to_radians().sin_cos();
++                    let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
++                    let mut at = |x: f32, y: f32| {
++                        // A line of ours rises from its left end.
++                        let x = if f.flip_h { w - x } else { x } - w / 2.0;
++                        let y = if f.flip_v != line { h - y } else { y } - h / 2.0;
++                        let p = (x0 + w / 2.0 + x * cos - y * sin, y0 + h / 2.0 + x * sin + y * cos);
++                        lo = (lo.0.min(p.0), lo.1.min(p.1));
++                        hi = (hi.0.max(p.0), hi.1.max(p.1));
++                        p
++                    };
++                    let points: Vec<(char, Vec<(f32, f32)>)> = segs
++                        .into_iter()
++                        .map(|s| match s {
++                            PathSeg::Move(x, y) => ('M', vec![at(x, y)]),
++                            PathSeg::Line(x, y) => ('L', vec![at(x, y)]),
++                            PathSeg::Cubic(a, b, c, d, x, y) => ('C', vec![at(a, b), at(c, d), at(x, y)]),
++                            PathSeg::Close => ('Z', Vec::new()),
++                        })
++                        .collect();
++                    if let [(_, a), (_, b)] = &points[..]
++                        && let (Some(a), Some(b)) = (a.first(), b.first())
++                    {
++                        out.push_str(&format!(
++                            "<draw:line draw:style-name=\"gr{n}\"{name} svg:x1=\"{}\" svg:y1=\"{}\" svg:x2=\"{}\" svg:y2=\"{}\">{desc}</draw:line>",
++                            pt(a.0),
++                            pt(a.1),
++                            pt(b.0),
++                            pt(b.1)
++                        ));
++                        return;
++                    }
++                    let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
++                    let mut path = String::new();
++                    for (c, ps) in points {
++                        path.push(c);
++                        for (x, y) in ps {
++                            path.push_str(&format!(" {} {}", in_box(x - lo.0, w), in_box(y - lo.1, h)));
++                        }
++                        path.push(' ');
++                    }
++                    out.push_str(&format!(
++                        "<draw:custom-shape draw:style-name=\"gr{n}\"{name} svg:x=\"{}\" svg:y=\"{}\" svg:width=\"{}\" svg:height=\"{}\">{desc}<draw:enhanced-geometry svg:viewBox=\"0 0 21600 21600\" draw:type=\"non-primitive\" draw:enhanced-path=\"{path}F N\"/></draw:custom-shape>",
++                        pt(lo.0),
++                        pt(lo.1),
++                        pt(w),
++                        pt(h)
++                    ));
++                    return;
++                }
++                let framed = s.text.is_some() && matches!(s.kind, ShapeKind::TextBox | ShapeKind::Rectangle | ShapeKind::Freeform);
++                if framed {
++                    let line = stroke.map_or("none".into(), |c| format!("{} solid #{}", pt(s.stroke_width), hex(c)));
++                    let back = fill.map_or("transparent".into(), |c| format!("#{}", hex(c)));
++                    style.push_str(&format!(" fo:border=\"{line}\" fo:background-color=\"{back}\""));
++                    let n = index_of(&mut self.graphic_styles, style);
++                    out.push_str(&format!(
++                        "<draw:frame draw:style-name=\"gr{n}\"{name}{place}{size}><draw:text-box>{text}</draw:text-box>{desc}</draw:frame>"
++                    ));
++                    return;
++                }
++                let n = index_of(&mut self.graphic_styles, style);
++                out.push_str(&format!(
++                    "<draw:custom-shape draw:style-name=\"gr{n}\"{name}{place}{size}>{desc}{text}<draw:enhanced-geometry svg:viewBox=\"0 0 21600 21600\" draw:type=\"non-primitive\" draw:text-areas=\"0 0 21600 21600\" draw:enhanced-path=\"{}\"/></draw:custom-shape>",
++                    shape_path(s, w, h, f)
++                ));
++            }
++        }
++    }
++
+     /// The text of a note or comment, written while a paragraph is open.
+     fn nested(&mut self, blocks: &[FBlock]) -> String {
+         let style = std::mem::take(&mut self.cur_style);
+@@ -1004,6 +1170,9 @@ impl Writer {
+         }
+         s.push_str(&labels);
+         s.push_str(if open == 0 { "" } else { "</text:list-style>" });
++        for (i, props) in self.graphic_styles.iter().enumerate() {
++            s.push_str(&format!("<style:style style:name=\"gr{}\" style:family=\"graphic\"><style:graphic-properties{props}/></style:style>", i + 1));
++        }
+         for (i, (widths, place)) in self.tables.iter().enumerate() {
+             let tn = i + 1;
+             let total: f32 = widths.iter().sum();
+@@ -1086,6 +1255,56 @@ fn index_of<T: PartialEq>(all: &mut Vec<T>, props: T) -> usize {
+     }
+ }
+ 
++/// The graphic properties that place a drawing beside the text (ODF 1.3 §20.394 and on).
++fn place_props(f: &Float) -> String {
++    let pos = |a: Option<FloatAlign>, names: [&'static str; 4]| match a {
++        None => names[0],
++        Some(FloatAlign::Start | FloatAlign::Inside) => names[1],
++        Some(FloatAlign::Center) => names[2],
++        Some(FloatAlign::End | FloatAlign::Outside) => names[3],
++    };
++    let rel_h = match f.h_rel {
++        Anchor::Page => "page",
++        Anchor::Margin => "page-content",
++        _ => "paragraph",
++    };
++    let rel_v = match f.v_rel {
++        Anchor::Page => "page",
++        Anchor::Margin => "page-content",
++        _ => "paragraph",
++    };
++    let wrap = match (f.wrap, f.wrap_text) {
++        (Wrap::BehindText, _) => "run-through\" style:run-through=\"background",
++        (Wrap::InFrontOfText | Wrap::Inline, _) => "run-through\" style:run-through=\"foreground",
++        (Wrap::TopAndBottom, _) => "none",
++        (_, WrapText::BothSides) => "parallel",
++        (_, WrapText::Left) => "left",
++        (_, WrapText::Right) => "right",
++        (_, WrapText::Largest) => "biggest",
++    };
++    let dist = pt(f.dist);
++    format!(
++        " style:horizontal-pos=\"{}\" style:horizontal-rel=\"{rel_h}\" style:vertical-pos=\"{}\" style:vertical-rel=\"{rel_v}\" style:wrap=\"{wrap}\" style:flow-with-text=\"false\" fo:margin-left=\"{dist}\" fo:margin-right=\"{dist}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\"",
++        pos(f.h_align, ["from-left", "left", "center", "right"]),
++        pos(f.v_align, ["from-top", "top", "middle", "bottom"]),
++        pt(f.dist_top),
++        pt(f.dist_bottom)
++    )
++}
++
++/// The enhanced path (ODF 1.3 §19.145) of shape `s` drawn `w` × `h`, in a 21600 × 21600 space.
++fn shape_path(s: &Shape, w: f32, h: f32, f: &Float) -> String {
++    let outline = wordcraft_doc::wrap::shape_outline(s.kind, w, h, s.corner).unwrap_or_else(|| vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
++    let n = |v: f32, flip: bool| in_box(if flip { 1.0 - v } else { v }, 1.0);
++    let points: Vec<String> = outline.iter().map(|(x, y)| format!("{} {}", n(*x, f.flip_h), n(*y, f.flip_v))).collect();
++    format!("M {} Z N", points.join(" L "))
++}
++
++/// `v` of `of` in the space a path is drawn in, 21,600 across.
++fn in_box(v: f32, of: f32) -> i64 {
++    (if of > 0.0 { v / of } else { 0.0 } * 21_600.0).round() as i64
++}
++
+ /// The attributes of a numbered level's label. ODF has one text before all the numbers, one after
+ /// them and dots between.
+ // shortcut: other text between numbers becomes a dot, and formats ODF doesn't name are decimal.
+@@ -1228,6 +1447,8 @@ type PageStyle = (String, SectionProps, [String; 2], Option<[String; 2]>);
+ /// the first is the default one, "Standard".
+ fn styles_xml(pages: &[PageStyle], looks: &Looks, tab: f32, parts: &Writer) -> String {
+     let mut s = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-styles {NS}>{}<office:styles>", parts.font_faces());
++    // The arrowhead that lines name.
++    s.push_str("<draw:marker draw:name=\"Arrow\" svg:viewBox=\"0 0 20 30\" svg:d=\"m10 0-10 30h20z\"/>");
+     let normal = looks.of(Kind::Normal);
+     // Every value, so that nothing is left to a reader's own defaults.
+     let none = Look { spacing: Spacing::default(), align: None, ..Default::default() };
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index 961483ff..d38e428c 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -20,15 +20,16 @@
+ 
+ use std::collections::{BTreeMap, HashMap};
+ 
+-use wordcraft_doc::{Align, Document, Rgb};
++use wordcraft_doc::{Align, Document, Rgb, TEXT_BOX_INSET, TextBody};
+ 
+ use wordcraft_doc::numbering::{AbstractNum, Counters, Level, LevelSuffix, Num, Numbering};
+-use wordcraft_doc::para::{Anchor, FloatAlign};
+-use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, TableFloat, VAlign};
++use wordcraft_doc::para::{Anchor, FloatAlign, ShapeKind, Wrap, WrapText};
++use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, TableFloat, TextVert, VAlign};
+ use wordcraft_doc::section::NumFormat;
+ 
+ use crate::model::{
+-    self, Auto, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Metrics, Para, RevMark, Spacing, make_img,
++    self, Auto, Cell, Drawing, Drawn, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Metrics, Para, RevMark, Shape, Spacing,
++    make_img,
+ };
+ 
+ /// Deepest group nesting we track; deeper groups share the innermost state.
+@@ -122,6 +123,8 @@ struct Writer {
+     note_mark: String,
+     /// The section being written.
+     sect_i: usize,
++    /// Shapes written.
++    shapes: usize,
+ }
+ 
+ /// `\sectd` and a section's formatting, in the words the reader reads back.
+@@ -541,6 +544,9 @@ impl Writer {
+ 
+     fn picture(&mut self, img: &model::Img, out: &mut String) {
+         let (data, blip) = match img.ext.as_str() {
++            "emf" => (img.data.to_vec(), "\\emfblip"),
++            // A metafile goes in without the 22 bytes that place it.
++            "wmf" => (img.data.strip_prefix(&[0xd7, 0xcd, 0xc6, 0x9a]).and_then(|d| d.get(18..)).unwrap_or(&img.data).to_vec(), "\\wmetafile8"),
+             "png" => (img.data.to_vec(), "\\pngblip"),
+             "jpeg" | "jpg" => (img.data.to_vec(), "\\jpegblip"),
+             _ => {
+@@ -554,7 +560,11 @@ impl Writer {
+                 (buf, "\\pngblip")
+             }
+         };
+-        let (pw, ph) = model::image_px(&data).unwrap_or((1, 1));
++        // Pixels; of a metafile, hundredths of a millimetre.
++        let (pw, ph) = match img.ext.as_str() {
++            "emf" | "wmf" => ((img.w * 2540.0 / 72.0).round() as u32, (img.h * 2540.0 / 72.0).round() as u32),
++            _ => model::image_px(&data).unwrap_or((1, 1)),
++        };
+         out.push_str(&format!(
+             "{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}\n",
+             (img.w * 20.0).round() as i64,
+@@ -579,6 +589,7 @@ impl Writer {
+                     let a = esc(a);
+                     out.push_str(&format!("{{\\*\\bkmkstart {a}}}{{\\*\\bkmkend {a}}}"));
+                 }
++                Inline::Drawing(d) => self.drawing(d, None, out),
+                 Inline::Figure(_) | Inline::Equation { .. } => {}
+                 Inline::Auto(a, f) => {
+                     let inner = match a {
+@@ -887,6 +898,231 @@ fn float_words(f: &TableFloat) -> String {
+     s
+ }
+ 
++/// The shape type ([MS-ODRAW] MSOSPT) of `kind`.
++fn shape_type(kind: ShapeKind) -> u32 {
++    match kind {
++        ShapeKind::Rectangle | ShapeKind::Freeform => 1,
++        ShapeKind::RoundedRectangle => 2,
++        ShapeKind::Ellipse => 3,
++        ShapeKind::Diamond => 4,
++        ShapeKind::Triangle => 5,
++        ShapeKind::RightTriangle => 6,
++        ShapeKind::Star => 12,
++        ShapeKind::Arrow => 13,
++        ShapeKind::Line => 20,
++        ShapeKind::StraightConnector => 32,
++        ShapeKind::ElbowConnector => 34,
++        ShapeKind::CurvedConnector => 38,
++        ShapeKind::Heart => 74,
++        ShapeKind::FlowchartOr => 124,
++        ShapeKind::TextBox => 202,
++    }
++}
++
++/// A shape property.
++fn sp(name: &str, v: impl std::fmt::Display) -> String {
++    format!("{{\\sp{{\\sn {name}}}{{\\sv {v}}}}}")
++}
++
++/// Points in English Metric Units, and a colour, as shape properties have them.
++fn emu(v: f32) -> i64 {
++    (f64::from(v) * 12_700.0).round() as i64
++}
++fn bgr(c: Rgb) -> u32 {
++    u32::from(c.0) | u32::from(c.1) << 8 | u32::from(c.2) << 16
++}
++
++impl Writer {
++    /// A drawing: a `\shp` or `\shpgrp`, placed by itself or, as a member of a group, `at` a
++    /// place in the group's space.
++    fn drawing(&mut self, d: &Drawing, at: Option<(f32, f32)>, out: &mut String) {
++        self.shapes += 1;
++        let id = self.shapes;
++        let f = &d.float;
++        let inline = f.wrap == Wrap::Inline;
++        out.push_str(if matches!(d.what, Drawn::Group { .. }) { "{\\shpgrp{\\*\\shpinst" } else { "{\\shp{\\*\\shpinst" });
++        let mut p = String::new();
++        // What is nearer to upright on its side has its place given as it is there ([MS-ODRAW] 2.2.46).
++        let side = (45.0..135.0).contains(&f.rot.rem_euclid(180.0));
++        let (w, h, dx, dy) = if side { (d.h, d.w, (d.w - d.h) / 2.0, (d.h - d.w) / 2.0) } else { (d.w, d.h, 0.0, 0.0) };
++        match at {
++            Some((x, y)) => {
++                let (x, y) = (x + dx, y + dy);
++                for (n, v) in [("relLeft", x), ("relTop", y), ("relRight", x + w), ("relBottom", y + h)] {
++                    p.push_str(&sp(n, emu(v)));
++                }
++            }
++            None => {
++                let x = dx + if inline || f.h_align.is_some() { 0.0 } else { f.x };
++                let y = dy + if inline || f.v_align.is_some() { 0.0 } else { f.y };
++                out.push_str(&format!("\\shpleft{}\\shptop{}\\shpright{}\\shpbottom{}\\shpfhdr0", tw(x), tw(y), tw(x + w), tw(y + h)));
++                let (bx, rel_h) = match f.h_rel {
++                    Anchor::Page => ("page", 1),
++                    Anchor::Margin => ("margin", 0),
++                    _ => ("column", 2),
++                };
++                let (by, rel_v) = match f.v_rel {
++                    Anchor::Page => ("page", 1),
++                    Anchor::Margin => ("margin", 0),
++                    _ => ("para", 2),
++                };
++                let wrap = match f.wrap {
++                    Wrap::TopAndBottom => 1,
++                    Wrap::Square => 2,
++                    Wrap::Tight => 4,
++                    Wrap::Through => 5,
++                    Wrap::Inline | Wrap::BehindText | Wrap::InFrontOfText => 3,
++                };
++                let side = match f.wrap_text {
++                    WrapText::BothSides => 0,
++                    WrapText::Left => 1,
++                    WrapText::Right => 2,
++                    WrapText::Largest => 3,
++                };
++                let behind = u8::from(f.wrap == Wrap::BehindText);
++                out.push_str(&format!(
++                    "\\shpbx{bx}\\shpbxignore\\shpby{by}\\shpbyignore\\shpwr{wrap}\\shpwrk{side}\\shpfblwtxt{behind}\\shpz{id}\\shplid{}",
++                    1024 + id
++                ));
++                let align = |a: FloatAlign| match a {
++                    FloatAlign::Start => 1,
++                    FloatAlign::Center => 2,
++                    FloatAlign::End => 3,
++                    FloatAlign::Inside => 4,
++                    FloatAlign::Outside => 5,
++                };
++                for (n, a, r) in [("h", f.h_align, rel_h), ("v", f.v_align, rel_v)] {
++                    if let Some(a) = a.filter(|_| !inline) {
++                        p.push_str(&(sp(&format!("pos{n}"), align(a)) + &sp(&format!("posrel{n}"), r)));
++                    }
++                }
++                for (n, v) in [("Left", f.dist), ("Right", f.dist), ("Top", f.dist_top), ("Bottom", f.dist_bottom)] {
++                    let axis = if matches!(n, "Left" | "Right") { 'x' } else { 'y' };
++                    p.push_str(&sp(&format!("d{axis}WrapDist{n}"), emu(v)));
++                }
++                p.push_str(
++                    &(sp("fBehindDocument", behind) + &sp("fPseudoInline", u8::from(inline)) + &sp("fLayoutInCell", u8::from(!f.outside_cell))),
++                );
++            }
++        }
++        // A line of ours rises from its left end; theirs falls.
++        let line = matches!(&d.what, Drawn::Shape(s) if s.kind == ShapeKind::Line);
++        for (n, on) in [("FlipH", f.flip_h), ("FlipV", f.flip_v != line)] {
++            if on {
++                p.push_str(&sp(&format!("{}{n}", if at.is_some() { "fRel" } else { "f" }), 1));
++            }
++        }
++        // Word keeps the text of a turned shape upright; a box on its side has lines that run
++        // that way instead.
++        // shortcut: at another angle than a right one the box is off by the rest of it.
++        let turned = match &d.what {
++            Drawn::Shape(s)
++                if side
++                    && s.text.is_some()
++                    && s.body.vert == TextVert::Horz
++                    && matches!(
++                        s.kind,
++                        ShapeKind::TextBox
++                            | ShapeKind::Rectangle
++                            | ShapeKind::RoundedRectangle
++                            | ShapeKind::Ellipse
++                            | ShapeKind::Diamond
++                            | ShapeKind::Freeform
++                    ) =>
++            {
++                let [l, t, r, b] = s.body.inset.unwrap_or(TEXT_BOX_INSET);
++                let down = f.rot.rem_euclid(360.0) < 180.0;
++                let (vert, inset) = if down { (TextVert::Vert, [b, l, t, r]) } else { (TextVert::Vert270, [t, r, b, l]) };
++                Some(TextBody { vert, inset: Some(inset), ..s.body })
++            }
++            _ => None,
++        };
++        if f.rot != 0.0 && turned.is_none() {
++            // A mirrored shape turns the other way. A group's member has one name for it, a
++            // canvas's the other.
++            let rot = if f.flip_h == f.flip_v { f.rot } else { -f.rot };
++            let v = (rot.rem_euclid(360.0) * 65_536.0).round() as i64;
++            if at.is_some() {
++                p.push_str(&sp("relRotation", v));
++            }
++            p.push_str(&sp("rotation", v));
++        }
++        if !f.alt.text.is_empty() {
++            p.push_str(&sp("wzDescription", esc(&f.alt.text)));
++        }
++        match &d.what {
++            Drawn::Picture(img) => {
++                p.push_str(&sp("shapeType", 75));
++                let mut pict = String::new();
++                self.picture(img, &mut pict);
++                p.push_str(&(sp("pib", pict) + &sp("fLine", 0)));
++                out.push_str(&p);
++            }
++            Drawn::Shape(s) => {
++                self.shape_props(s, turned.as_ref().unwrap_or(&s.body), &mut p);
++                if s.kind == ShapeKind::Arrow && d.w > 0.0 {
++                    // The head is half as long as the arrow is high; theirs is a quarter of the length.
++                    p.push_str(&sp("adjustValue", ((1.0 - 0.5 * (d.h / d.w).min(1.0)) * 21_600.0).round() as i64));
++                }
++                out.push_str(&p);
++                if let Some(blocks) = &s.text {
++                    let base = std::mem::take(&mut self.base);
++                    let mut text = String::new();
++                    self.blocks(blocks, false, "\\par", &mut text, 1);
++                    self.base = base;
++                    out.push_str(&format!("{{\\shptxt {}}}", text.trim_end()));
++                }
++            }
++            Drawn::Group { w, h, children } => {
++                out.push_str(&(sp("groupLeft", 0) + &sp("groupTop", 0) + &sp("groupRight", emu(*w)) + &sp("groupBottom", emu(*h))));
++                out.push_str(&p);
++                for (x, y, c) in children {
++                    self.drawing(c, Some((*x, *y)), out);
++                }
++            }
++        }
++        out.push_str("}}");
++    }
++
++    fn shape_props(&mut self, s: &Shape, body: &TextBody, p: &mut String) {
++        // shortcut: a shape drawn point by point keeps only its text; its paths need pVertices.
++        let drawn = s.kind != ShapeKind::Freeform;
++        p.push_str(&sp("shapeType", shape_type(s.kind)));
++        if let Some(c) = s.corner.filter(|_| s.kind == ShapeKind::RoundedRectangle) {
++            p.push_str(&sp("adjustValue", c * 27 / 125));
++        }
++        match s.fill.filter(|_| drawn) {
++            Some(c) => p.push_str(&(sp("fillColor", bgr(c)) + &sp("fFilled", 1))),
++            None => p.push_str(&sp("fFilled", 0)),
++        }
++        match s.stroke.filter(|_| drawn) {
++            Some(c) => p.push_str(&(sp("lineColor", bgr(c)) + &sp("lineWidth", emu(s.stroke_width)) + &sp("fLine", 1))),
++            None => p.push_str(&sp("fLine", 0)),
++        }
++        for (n, on) in [("Start", s.arrows.0), ("End", s.arrows.1)] {
++            if on {
++                p.push_str(&sp(&format!("line{n}Arrowhead"), 1));
++            }
++        }
++        if s.text.is_some() {
++            for (n, v) in ["dxTextLeft", "dyTextTop", "dxTextRight", "dyTextBottom"].into_iter().zip(body.insets_pt()) {
++                p.push_str(&sp(n, emu(v)));
++            }
++            let anchor = match body.anchor {
++                VAlign::Center => 1,
++                VAlign::Bottom => 2,
++                _ => 0,
++            };
++            let flow = match body.vert {
++                TextVert::Horz => 0,
++                TextVert::Vert270 => 2,
++                TextVert::Vert | TextVert::Stacked => 3,
++            };
++            p.push_str(&(sp("anchorText", anchor) + &sp("txflTextFlow", flow) + &sp("fFitShapeToText", u8::from(body.auto_fit))));
++        }
++    }
++}
++
+ /// The number format code ([MS-OSHARED] MSONFC) of `f`; what RTF has no code for is decimal.
+ fn nfc(f: NumFormat) -> usize {
+     match f {
+@@ -1077,8 +1313,9 @@ pub fn export(doc: &Document) -> String {
+     if doc.settings.even_odd_headers {
+         body.insert_str(0, "\\facingp ");
+     }
+-    // Without it Word doesn't break a line after a hyphen between Cyrillic words.
+-    body.insert_str(0, "\\jexpand ");
++    // Without them Word doesn't break a line after a hyphen between Cyrillic words, and leaves the
++    // text of every box at its top.
++    body.insert_str(0, "\\jexpand \\notvatxbx ");
+     // Without it Word adds a paragraph's space after to the next one's space before.
+     if !doc.settings.sum_paragraph_spacing {
+         body.insert_str(0, "\\htmautsp ");
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index 7cb5808b..bde99553 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -900,3 +900,71 @@ fn list_definitions_keep_their_labels() {
+         }
+     }
+ }
++
++/// Text boxes, shapes, groups and pictures beside the text reach `.odt` and `.rtf`.
++#[test]
++fn drawings_are_written_with_their_text() {
++    use wordcraft_doc::para::{Float, GroupChild, InlineObject, ShapeKind, Wrap};
++    use wordcraft_doc::{CharProps, Paragraph, PartKind, Pos};
++    let mut doc = Document::from_text("body");
++    let story =
++        doc.add_part(PartKind::TextBox, vec![std::sync::Arc::new(wordcraft_doc::Block::Para(Paragraph::with_text("boxed", CharProps::default())))]);
++    let shape = |kind, rot, story, extra| InlineObject::Shape {
++        kind,
++        w: 100.0,
++        h: 20.0,
++        fill: None,
++        stroke: Some(wordcraft_doc::Rgb(255, 0, 0)),
++        stroke_width: 1.0,
++        float: Float { wrap: Wrap::InFrontOfText, x: 10.0, y: 50.0, rot, ..Default::default() },
++        story,
++        freeform: None,
++        effects: Default::default(),
++        extra,
++    };
++    let arrow = wordcraft_doc::connector::ShapeExtra { arrow_end: true, ..Default::default() };
++    let float = Float { wrap: Wrap::Inline, ..Default::default() };
++    let mut wmf = vec![0xd7, 0xcd, 0xc6, 0x9a];
++    wmf.resize(22, 0);
++    wmf.extend([1, 0, 9, 0, 0xab]);
++    doc.media.insert("m.wmf".into(), std::sync::Arc::new(wmf));
++    let pic = InlineObject::Image { media: "m.wmf".into(), w: 72.0, h: 36.0, alt: String::new(), float: float.clone(), crop: [0.0; 4], ole: None };
++    let children =
++        vec![GroupChild { x: 0.0, y: 0.0, obj: shape(ShapeKind::StraightConnector, 180.0, None, arrow) }, GroupChild { x: 0.0, y: 40.0, obj: pic }];
++    let group = InlineObject::Group { w: 200.0, h: 100.0, float, ch_w: 200.0, ch_h: 100.0, children, canvas: Some(Default::default()) };
++    for obj in [shape(ShapeKind::TextBox, 90.0, Some(story), Default::default()), group] {
++        doc.insert_object(&Pos::body(0, 0), obj, &CharProps::default()).unwrap();
++    }
++
++    let rtf = String::from_utf8(export("rtf", &doc).unwrap().unwrap()).unwrap();
++    // On its side, 100 x 20 about the same centre: 50, 10 to 70, 110.
++    for want in [
++        "\\notvatxbx",
++        "\\shpleft1000\\shptop200\\shpright1400\\shpbottom2200",
++        "{\\sn txflTextFlow}{\\sv 3}",
++        "boxed",
++        "{\\sn lineEndArrowhead}{\\sv 1}",
++    ] {
++        assert!(rtf.contains(want), "{want}");
++    }
++    assert!(rtf.contains("\\wmetafile8\\picw2540\\pich1270\\picwgoal1440\\pichgoal720\n01000900ab"));
++
++    let odt = export("odt", &doc).unwrap().unwrap();
++    let part = |name: &str| {
++        let mut s = String::new();
++        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&odt)).unwrap();
++        std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut s).unwrap();
++        s
++    };
++    let (content, styles) = (part("content.xml"), part("styles.xml"));
++    for want in [
++        "<draw:g ",
++        "boxed",
++        "draw:transform=\"rotate(-1.57",
++        "draw:marker-end=\"Arrow\"",
++        "svg:x1=\"100pt\" svg:y1=\"20pt\" svg:x2=\"0pt\" svg:y2=\"0pt\"",
++    ] {
++        assert!(content.contains(want), "{want}");
++    }
++    assert!(styles.contains("<draw:marker draw:name=\"Arrow\""));
++}

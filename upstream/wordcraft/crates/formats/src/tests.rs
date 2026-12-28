@@ -900,3 +900,71 @@ fn list_definitions_keep_their_labels() {
         }
     }
 }
+
+/// Text boxes, shapes, groups and pictures beside the text reach `.odt` and `.rtf`.
+#[test]
+fn drawings_are_written_with_their_text() {
+    use wordcraft_doc::para::{Float, GroupChild, InlineObject, ShapeKind, Wrap};
+    use wordcraft_doc::{CharProps, Paragraph, PartKind, Pos};
+    let mut doc = Document::from_text("body");
+    let story =
+        doc.add_part(PartKind::TextBox, vec![std::sync::Arc::new(wordcraft_doc::Block::Para(Paragraph::with_text("boxed", CharProps::default())))]);
+    let shape = |kind, rot, story, extra| InlineObject::Shape {
+        kind,
+        w: 100.0,
+        h: 20.0,
+        fill: None,
+        stroke: Some(wordcraft_doc::Rgb(255, 0, 0)),
+        stroke_width: 1.0,
+        float: Float { wrap: Wrap::InFrontOfText, x: 10.0, y: 50.0, rot, ..Default::default() },
+        story,
+        freeform: None,
+        effects: Default::default(),
+        extra,
+    };
+    let arrow = wordcraft_doc::connector::ShapeExtra { arrow_end: true, ..Default::default() };
+    let float = Float { wrap: Wrap::Inline, ..Default::default() };
+    let mut wmf = vec![0xd7, 0xcd, 0xc6, 0x9a];
+    wmf.resize(22, 0);
+    wmf.extend([1, 0, 9, 0, 0xab]);
+    doc.media.insert("m.wmf".into(), std::sync::Arc::new(wmf));
+    let pic = InlineObject::Image { media: "m.wmf".into(), w: 72.0, h: 36.0, alt: String::new(), float: float.clone(), crop: [0.0; 4], ole: None };
+    let children =
+        vec![GroupChild { x: 0.0, y: 0.0, obj: shape(ShapeKind::StraightConnector, 180.0, None, arrow) }, GroupChild { x: 0.0, y: 40.0, obj: pic }];
+    let group = InlineObject::Group { w: 200.0, h: 100.0, float, ch_w: 200.0, ch_h: 100.0, children, canvas: Some(Default::default()) };
+    for obj in [shape(ShapeKind::TextBox, 90.0, Some(story), Default::default()), group] {
+        doc.insert_object(&Pos::body(0, 0), obj, &CharProps::default()).unwrap();
+    }
+
+    let rtf = String::from_utf8(export("rtf", &doc).unwrap().unwrap()).unwrap();
+    // On its side, 100 x 20 about the same centre: 50, 10 to 70, 110.
+    for want in [
+        "\\notvatxbx",
+        "\\shpleft1000\\shptop200\\shpright1400\\shpbottom2200",
+        "{\\sn txflTextFlow}{\\sv 3}",
+        "boxed",
+        "{\\sn lineEndArrowhead}{\\sv 1}",
+    ] {
+        assert!(rtf.contains(want), "{want}");
+    }
+    assert!(rtf.contains("\\wmetafile8\\picw2540\\pich1270\\picwgoal1440\\pichgoal720\n01000900ab"));
+
+    let odt = export("odt", &doc).unwrap().unwrap();
+    let part = |name: &str| {
+        let mut s = String::new();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&odt)).unwrap();
+        std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut s).unwrap();
+        s
+    };
+    let (content, styles) = (part("content.xml"), part("styles.xml"));
+    for want in [
+        "<draw:g ",
+        "boxed",
+        "draw:transform=\"rotate(-1.57",
+        "draw:marker-end=\"Arrow\"",
+        "svg:x1=\"100pt\" svg:y1=\"20pt\" svg:x2=\"0pt\" svg:y2=\"0pt\"",
+    ] {
+        assert!(content.contains(want), "{want}");
+    }
+    assert!(styles.contains("<draw:marker draw:name=\"Arrow\""));
+}

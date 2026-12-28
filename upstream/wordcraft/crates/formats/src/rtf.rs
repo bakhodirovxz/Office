@@ -20,15 +20,16 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use wordcraft_doc::{Align, Document, Rgb};
+use wordcraft_doc::{Align, Document, Rgb, TEXT_BOX_INSET, TextBody};
 
 use wordcraft_doc::numbering::{AbstractNum, Counters, Level, LevelSuffix, Num, Numbering};
-use wordcraft_doc::para::{Anchor, FloatAlign};
-use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, TableFloat, VAlign};
+use wordcraft_doc::para::{Anchor, FloatAlign, ShapeKind, Wrap, WrapText};
+use wordcraft_doc::props::{LineSpacing, TabAlign, TabLeader, TabStop, TableFloat, TextVert, VAlign};
 use wordcraft_doc::section::NumFormat;
 
 use crate::model::{
-    self, Auto, Cell, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Metrics, Para, RevMark, Spacing, make_img,
+    self, Auto, Cell, Drawing, Drawn, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, Look, Looks, Meta, Metrics, Para, RevMark, Shape, Spacing,
+    make_img,
 };
 
 /// Deepest group nesting we track; deeper groups share the innermost state.
@@ -122,6 +123,8 @@ struct Writer {
     note_mark: String,
     /// The section being written.
     sect_i: usize,
+    /// Shapes written.
+    shapes: usize,
 }
 
 /// `\sectd` and a section's formatting, in the words the reader reads back.
@@ -541,6 +544,9 @@ impl Writer {
 
     fn picture(&mut self, img: &model::Img, out: &mut String) {
         let (data, blip) = match img.ext.as_str() {
+            "emf" => (img.data.to_vec(), "\\emfblip"),
+            // A metafile goes in without the 22 bytes that place it.
+            "wmf" => (img.data.strip_prefix(&[0xd7, 0xcd, 0xc6, 0x9a]).and_then(|d| d.get(18..)).unwrap_or(&img.data).to_vec(), "\\wmetafile8"),
             "png" => (img.data.to_vec(), "\\pngblip"),
             "jpeg" | "jpg" => (img.data.to_vec(), "\\jpegblip"),
             _ => {
@@ -554,7 +560,11 @@ impl Writer {
                 (buf, "\\pngblip")
             }
         };
-        let (pw, ph) = model::image_px(&data).unwrap_or((1, 1));
+        // Pixels; of a metafile, hundredths of a millimetre.
+        let (pw, ph) = match img.ext.as_str() {
+            "emf" | "wmf" => ((img.w * 2540.0 / 72.0).round() as u32, (img.h * 2540.0 / 72.0).round() as u32),
+            _ => model::image_px(&data).unwrap_or((1, 1)),
+        };
         out.push_str(&format!(
             "{{\\pict{blip}\\picw{pw}\\pich{ph}\\picwgoal{}\\pichgoal{}\n",
             (img.w * 20.0).round() as i64,
@@ -579,6 +589,7 @@ impl Writer {
                     let a = esc(a);
                     out.push_str(&format!("{{\\*\\bkmkstart {a}}}{{\\*\\bkmkend {a}}}"));
                 }
+                Inline::Drawing(d) => self.drawing(d, None, out),
                 Inline::Figure(_) | Inline::Equation { .. } => {}
                 Inline::Auto(a, f) => {
                     let inner = match a {
@@ -887,6 +898,231 @@ fn float_words(f: &TableFloat) -> String {
     s
 }
 
+/// The shape type ([MS-ODRAW] MSOSPT) of `kind`.
+fn shape_type(kind: ShapeKind) -> u32 {
+    match kind {
+        ShapeKind::Rectangle | ShapeKind::Freeform => 1,
+        ShapeKind::RoundedRectangle => 2,
+        ShapeKind::Ellipse => 3,
+        ShapeKind::Diamond => 4,
+        ShapeKind::Triangle => 5,
+        ShapeKind::RightTriangle => 6,
+        ShapeKind::Star => 12,
+        ShapeKind::Arrow => 13,
+        ShapeKind::Line => 20,
+        ShapeKind::StraightConnector => 32,
+        ShapeKind::ElbowConnector => 34,
+        ShapeKind::CurvedConnector => 38,
+        ShapeKind::Heart => 74,
+        ShapeKind::FlowchartOr => 124,
+        ShapeKind::TextBox => 202,
+    }
+}
+
+/// A shape property.
+fn sp(name: &str, v: impl std::fmt::Display) -> String {
+    format!("{{\\sp{{\\sn {name}}}{{\\sv {v}}}}}")
+}
+
+/// Points in English Metric Units, and a colour, as shape properties have them.
+fn emu(v: f32) -> i64 {
+    (f64::from(v) * 12_700.0).round() as i64
+}
+fn bgr(c: Rgb) -> u32 {
+    u32::from(c.0) | u32::from(c.1) << 8 | u32::from(c.2) << 16
+}
+
+impl Writer {
+    /// A drawing: a `\shp` or `\shpgrp`, placed by itself or, as a member of a group, `at` a
+    /// place in the group's space.
+    fn drawing(&mut self, d: &Drawing, at: Option<(f32, f32)>, out: &mut String) {
+        self.shapes += 1;
+        let id = self.shapes;
+        let f = &d.float;
+        let inline = f.wrap == Wrap::Inline;
+        out.push_str(if matches!(d.what, Drawn::Group { .. }) { "{\\shpgrp{\\*\\shpinst" } else { "{\\shp{\\*\\shpinst" });
+        let mut p = String::new();
+        // What is nearer to upright on its side has its place given as it is there ([MS-ODRAW] 2.2.46).
+        let side = (45.0..135.0).contains(&f.rot.rem_euclid(180.0));
+        let (w, h, dx, dy) = if side { (d.h, d.w, (d.w - d.h) / 2.0, (d.h - d.w) / 2.0) } else { (d.w, d.h, 0.0, 0.0) };
+        match at {
+            Some((x, y)) => {
+                let (x, y) = (x + dx, y + dy);
+                for (n, v) in [("relLeft", x), ("relTop", y), ("relRight", x + w), ("relBottom", y + h)] {
+                    p.push_str(&sp(n, emu(v)));
+                }
+            }
+            None => {
+                let x = dx + if inline || f.h_align.is_some() { 0.0 } else { f.x };
+                let y = dy + if inline || f.v_align.is_some() { 0.0 } else { f.y };
+                out.push_str(&format!("\\shpleft{}\\shptop{}\\shpright{}\\shpbottom{}\\shpfhdr0", tw(x), tw(y), tw(x + w), tw(y + h)));
+                let (bx, rel_h) = match f.h_rel {
+                    Anchor::Page => ("page", 1),
+                    Anchor::Margin => ("margin", 0),
+                    _ => ("column", 2),
+                };
+                let (by, rel_v) = match f.v_rel {
+                    Anchor::Page => ("page", 1),
+                    Anchor::Margin => ("margin", 0),
+                    _ => ("para", 2),
+                };
+                let wrap = match f.wrap {
+                    Wrap::TopAndBottom => 1,
+                    Wrap::Square => 2,
+                    Wrap::Tight => 4,
+                    Wrap::Through => 5,
+                    Wrap::Inline | Wrap::BehindText | Wrap::InFrontOfText => 3,
+                };
+                let side = match f.wrap_text {
+                    WrapText::BothSides => 0,
+                    WrapText::Left => 1,
+                    WrapText::Right => 2,
+                    WrapText::Largest => 3,
+                };
+                let behind = u8::from(f.wrap == Wrap::BehindText);
+                out.push_str(&format!(
+                    "\\shpbx{bx}\\shpbxignore\\shpby{by}\\shpbyignore\\shpwr{wrap}\\shpwrk{side}\\shpfblwtxt{behind}\\shpz{id}\\shplid{}",
+                    1024 + id
+                ));
+                let align = |a: FloatAlign| match a {
+                    FloatAlign::Start => 1,
+                    FloatAlign::Center => 2,
+                    FloatAlign::End => 3,
+                    FloatAlign::Inside => 4,
+                    FloatAlign::Outside => 5,
+                };
+                for (n, a, r) in [("h", f.h_align, rel_h), ("v", f.v_align, rel_v)] {
+                    if let Some(a) = a.filter(|_| !inline) {
+                        p.push_str(&(sp(&format!("pos{n}"), align(a)) + &sp(&format!("posrel{n}"), r)));
+                    }
+                }
+                for (n, v) in [("Left", f.dist), ("Right", f.dist), ("Top", f.dist_top), ("Bottom", f.dist_bottom)] {
+                    let axis = if matches!(n, "Left" | "Right") { 'x' } else { 'y' };
+                    p.push_str(&sp(&format!("d{axis}WrapDist{n}"), emu(v)));
+                }
+                p.push_str(
+                    &(sp("fBehindDocument", behind) + &sp("fPseudoInline", u8::from(inline)) + &sp("fLayoutInCell", u8::from(!f.outside_cell))),
+                );
+            }
+        }
+        // A line of ours rises from its left end; theirs falls.
+        let line = matches!(&d.what, Drawn::Shape(s) if s.kind == ShapeKind::Line);
+        for (n, on) in [("FlipH", f.flip_h), ("FlipV", f.flip_v != line)] {
+            if on {
+                p.push_str(&sp(&format!("{}{n}", if at.is_some() { "fRel" } else { "f" }), 1));
+            }
+        }
+        // Word keeps the text of a turned shape upright; a box on its side has lines that run
+        // that way instead.
+        // shortcut: at another angle than a right one the box is off by the rest of it.
+        let turned = match &d.what {
+            Drawn::Shape(s)
+                if side
+                    && s.text.is_some()
+                    && s.body.vert == TextVert::Horz
+                    && matches!(
+                        s.kind,
+                        ShapeKind::TextBox
+                            | ShapeKind::Rectangle
+                            | ShapeKind::RoundedRectangle
+                            | ShapeKind::Ellipse
+                            | ShapeKind::Diamond
+                            | ShapeKind::Freeform
+                    ) =>
+            {
+                let [l, t, r, b] = s.body.inset.unwrap_or(TEXT_BOX_INSET);
+                let down = f.rot.rem_euclid(360.0) < 180.0;
+                let (vert, inset) = if down { (TextVert::Vert, [b, l, t, r]) } else { (TextVert::Vert270, [t, r, b, l]) };
+                Some(TextBody { vert, inset: Some(inset), ..s.body })
+            }
+            _ => None,
+        };
+        if f.rot != 0.0 && turned.is_none() {
+            // A mirrored shape turns the other way. A group's member has one name for it, a
+            // canvas's the other.
+            let rot = if f.flip_h == f.flip_v { f.rot } else { -f.rot };
+            let v = (rot.rem_euclid(360.0) * 65_536.0).round() as i64;
+            if at.is_some() {
+                p.push_str(&sp("relRotation", v));
+            }
+            p.push_str(&sp("rotation", v));
+        }
+        if !f.alt.text.is_empty() {
+            p.push_str(&sp("wzDescription", esc(&f.alt.text)));
+        }
+        match &d.what {
+            Drawn::Picture(img) => {
+                p.push_str(&sp("shapeType", 75));
+                let mut pict = String::new();
+                self.picture(img, &mut pict);
+                p.push_str(&(sp("pib", pict) + &sp("fLine", 0)));
+                out.push_str(&p);
+            }
+            Drawn::Shape(s) => {
+                self.shape_props(s, turned.as_ref().unwrap_or(&s.body), &mut p);
+                if s.kind == ShapeKind::Arrow && d.w > 0.0 {
+                    // The head is half as long as the arrow is high; theirs is a quarter of the length.
+                    p.push_str(&sp("adjustValue", ((1.0 - 0.5 * (d.h / d.w).min(1.0)) * 21_600.0).round() as i64));
+                }
+                out.push_str(&p);
+                if let Some(blocks) = &s.text {
+                    let base = std::mem::take(&mut self.base);
+                    let mut text = String::new();
+                    self.blocks(blocks, false, "\\par", &mut text, 1);
+                    self.base = base;
+                    out.push_str(&format!("{{\\shptxt {}}}", text.trim_end()));
+                }
+            }
+            Drawn::Group { w, h, children } => {
+                out.push_str(&(sp("groupLeft", 0) + &sp("groupTop", 0) + &sp("groupRight", emu(*w)) + &sp("groupBottom", emu(*h))));
+                out.push_str(&p);
+                for (x, y, c) in children {
+                    self.drawing(c, Some((*x, *y)), out);
+                }
+            }
+        }
+        out.push_str("}}");
+    }
+
+    fn shape_props(&mut self, s: &Shape, body: &TextBody, p: &mut String) {
+        // shortcut: a shape drawn point by point keeps only its text; its paths need pVertices.
+        let drawn = s.kind != ShapeKind::Freeform;
+        p.push_str(&sp("shapeType", shape_type(s.kind)));
+        if let Some(c) = s.corner.filter(|_| s.kind == ShapeKind::RoundedRectangle) {
+            p.push_str(&sp("adjustValue", c * 27 / 125));
+        }
+        match s.fill.filter(|_| drawn) {
+            Some(c) => p.push_str(&(sp("fillColor", bgr(c)) + &sp("fFilled", 1))),
+            None => p.push_str(&sp("fFilled", 0)),
+        }
+        match s.stroke.filter(|_| drawn) {
+            Some(c) => p.push_str(&(sp("lineColor", bgr(c)) + &sp("lineWidth", emu(s.stroke_width)) + &sp("fLine", 1))),
+            None => p.push_str(&sp("fLine", 0)),
+        }
+        for (n, on) in [("Start", s.arrows.0), ("End", s.arrows.1)] {
+            if on {
+                p.push_str(&sp(&format!("line{n}Arrowhead"), 1));
+            }
+        }
+        if s.text.is_some() {
+            for (n, v) in ["dxTextLeft", "dyTextTop", "dxTextRight", "dyTextBottom"].into_iter().zip(body.insets_pt()) {
+                p.push_str(&sp(n, emu(v)));
+            }
+            let anchor = match body.anchor {
+                VAlign::Center => 1,
+                VAlign::Bottom => 2,
+                _ => 0,
+            };
+            let flow = match body.vert {
+                TextVert::Horz => 0,
+                TextVert::Vert270 => 2,
+                TextVert::Vert | TextVert::Stacked => 3,
+            };
+            p.push_str(&(sp("anchorText", anchor) + &sp("txflTextFlow", flow) + &sp("fFitShapeToText", u8::from(body.auto_fit))));
+        }
+    }
+}
+
 /// The number format code ([MS-OSHARED] MSONFC) of `f`; what RTF has no code for is decimal.
 fn nfc(f: NumFormat) -> usize {
     match f {
@@ -1077,8 +1313,9 @@ pub fn export(doc: &Document) -> String {
     if doc.settings.even_odd_headers {
         body.insert_str(0, "\\facingp ");
     }
-    // Without it Word doesn't break a line after a hyphen between Cyrillic words.
-    body.insert_str(0, "\\jexpand ");
+    // Without them Word doesn't break a line after a hyphen between Cyrillic words, and leaves the
+    // text of every box at its top.
+    body.insert_str(0, "\\jexpand \\notvatxbx ");
     // Without it Word adds a paragraph's space after to the next one's space before.
     if !doc.settings.sum_paragraph_spacing {
         body.insert_str(0, "\\htmautsp ");

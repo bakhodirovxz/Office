@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, Numbering, levels_for};
-use wordcraft_doc::para::{InlineObject, NoteKind, OBJ, PAGE_BREAK, Run};
+use wordcraft_doc::para::{Float, InlineObject, NoteKind, OBJ, PAGE_BREAK, Run, ShapeKind, Wrap};
 use wordcraft_doc::props::{
     Border, BorderStyle, Borders, CellProps, CharProps, HeightRule, LineSpacing, NumRef, ParaProps, PropChange, RowProps, TabStop, TextColor,
     Underline, VAlign, VMerge, VertAlign,
@@ -13,7 +13,7 @@ use wordcraft_doc::props::{
 use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
 use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::styles::{PartSet, Style, StyleKind, TablePart, TableStyleProps};
-use wordcraft_doc::{Align, Block, Blocks, Document, Paragraph, PartKind, Revision, RevisionKind, Rgb, Table, para_block};
+use wordcraft_doc::{Align, Block, Blocks, Document, Paragraph, PartKind, Revision, RevisionKind, Rgb, Table, TextBody, para_block};
 
 /// Most header and footer text written for all sections together, bytes: many sections can share
 /// one long header.
@@ -120,12 +120,52 @@ pub struct Img {
     pub alt: String,
 }
 
+/// Something drawn: a shape, a text box, a group, or a picture placed beside the text. Only formats
+/// that can place it get one ([`from_doc_tracked`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    /// Points.
+    pub w: f32,
+    pub h: f32,
+    pub float: Float,
+    pub what: Drawn,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Drawn {
+    Picture(Img),
+    Shape(Shape),
+    /// Its members and their places in a `w` × `h` space that is stretched over the group.
+    Group {
+        w: f32,
+        h: f32,
+        children: Vec<(f32, f32, Drawing)>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    pub fill: Option<Rgb>,
+    pub stroke: Option<Rgb>,
+    /// Points.
+    pub stroke_width: f32,
+    /// See [`wordcraft_doc::connector::ShapeExtra::corner`].
+    pub corner: Option<u32>,
+    /// Arrowheads at a line's start and end.
+    pub arrows: (bool, bool),
+    pub body: TextBody,
+    /// Its text, if it is one that has text.
+    pub text: Option<Vec<FBlock>>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inline {
     Text(String, Fmt),
     Image(Img),
     /// A bookmark (link target).
     Anchor(String),
+    Drawing(Box<Drawing>),
     /// A chart or diagram known here only by its alt text: written where alt text has a place
     /// (an HTML or Markdown image), left out of editable formats so it never turns into body text.
     Figure(String),
@@ -817,7 +857,7 @@ impl<'a> Builder<'a> {
                     append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkStart { name: name.clone() }));
                     append(&mut out, "", &CharProps::default(), Some(InlineObject::BookmarkEnd { name: name.clone() }));
                 }
-                Inline::Figure(_) => {}
+                Inline::Figure(_) | Inline::Drawing(_) => {}
                 Inline::Equation { linear, display } => {
                     let linear = clean_text(linear);
                     if !linear.is_empty() {
@@ -1215,6 +1255,50 @@ fn rev_marks(doc: &Document, cp: &CharProps) -> (Option<RevMark>, Option<RevMark
     (cp.ins.map(|i| rev_mark(doc, i)), cp.del.map(|i| rev_mark(doc, i)))
 }
 
+/// `obj` as a flow's drawing; `None` for what isn't one, and for a picture in line with the text
+/// (unless it is a `member` of a group).
+fn drawing_of(doc: &Document, looks: &Looks, part: Option<u32>, obj: &InlineObject, member: bool) -> Option<Drawing> {
+    let (w, h, float) = obj.frame()?;
+    let what = match obj {
+        InlineObject::Image { media, alt, .. } if member || float.wrap != Wrap::Inline => {
+            let data = doc.media.get(media)?;
+            Drawn::Picture(Img { data: data.clone(), ext: media_ext(media, data), w, h, alt: alt.clone() })
+        }
+        // A text box has no text boxes in it.
+        InlineObject::Shape { .. } | InlineObject::Group { .. }
+            if part.and_then(|p| doc.parts.get(&p)).is_some_and(|p| p.kind == PartKind::TextBox) =>
+        {
+            return None;
+        }
+        InlineObject::Shape { kind, fill, stroke, stroke_width, story, extra, .. } => {
+            let box_ = story.and_then(|id| Some((id, doc.parts.get(&id)?)));
+            let mut text = box_.map(|(id, _)| part_flow(doc, looks, id));
+            let body = box_.map_or_else(TextBody::default, |(_, p)| p.body);
+            if let Some(c) = body.auto_color {
+                for b in text.iter_mut().flatten() {
+                    if let FBlock::Para(p) = b {
+                        p.inlines.iter_mut().filter_map(Inline::fmt_mut).for_each(|f| f.color = f.color.or(Some(c)));
+                    }
+                }
+            }
+            let (fill, stroke, stroke_width, corner) = (*fill, *stroke, *stroke_width, extra.corner);
+            Drawn::Shape(Shape { kind: *kind, fill, stroke, stroke_width, corner, arrows: (extra.arrow_start, extra.arrow_end), body, text })
+        }
+        InlineObject::Group { ch_w, ch_h, children, canvas, .. } => {
+            let mut members: Vec<(f32, f32, Drawing)> = Vec::new();
+            // Drawn or not, it holds the group at the canvas's size.
+            if let Some(c) = canvas {
+                let back = Shape { fill: c.fill, stroke: c.stroke, stroke_width: c.stroke_width, ..Default::default() };
+                members.push((0.0, 0.0, Drawing { w: *ch_w, h: *ch_h, float: Float::default(), what: Drawn::Shape(back) }));
+            }
+            members.extend(children.iter().filter_map(|c| Some((c.x, c.y, drawing_of(doc, looks, part, &c.obj, true)?))));
+            Drawn::Group { w: *ch_w, h: *ch_h, children: members }
+        }
+        _ => return None,
+    };
+    Some(Drawing { w, h, float: float.clone(), what })
+}
+
 /// Paragraph kind and list membership of a document paragraph.
 pub fn para_kind(doc: &Document, p: &Paragraph) -> (Kind, Option<ListInfo>) {
     let blank = p.plain_text().trim().is_empty() && p.objects.iter().all(|o| o.is_marker());
@@ -1533,7 +1617,14 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) -> 
             if hidden || obj.and_then(InlineObject::frame).is_some_and(|(_, _, f)| f.hidden) {
                 continue;
             }
+            let drawing = ctx.looks.and_then(|looks| drawing_of(doc, looks, ctx.part, obj?, false));
             match obj {
+                _ if drawing.is_some() => {
+                    if !buf.is_empty() {
+                        out.push_text(&std::mem::take(&mut buf), &f);
+                    }
+                    out.inlines.extend(drawing.map(|d| Inline::Drawing(Box::new(d))));
+                }
                 Some(InlineObject::Image { media, w, h, alt, .. }) => {
                     if !buf.is_empty() {
                         out.push_text(&std::mem::take(&mut buf), &f);
