@@ -17,9 +17,13 @@ _lock_stale() {
 # _lock_take <key>: print the slot dir taken; return 1 if every slot is busy or the key already builds.
 _lock_take() {
   local key="$1" n d o other
+  # every slot first: a stale lock in slot 2 for this key would otherwise make slot 1 back off for ever
   for n in $(seq 1 "${OFFICE_LOCK_SLOTS:-2}"); do
     d="$(_lock_base).$n"
     [ -d "$d" ] && _lock_stale "$d" && { echo "removing stale build lock $d" >&2; rm -rf "$d"; }
+  done
+  for n in $(seq 1 "${OFFICE_LOCK_SLOTS:-2}"); do
+    d="$(_lock_base).$n"
     mkdir "$d" 2>/dev/null || continue
     echo "$$" > "$d/pid"; echo "$key" > "$d/target"
     for o in $(seq 1 "${OFFICE_LOCK_SLOTS:-2}"); do
