@@ -45,7 +45,8 @@ try {
                         "odt" { $obj.SaveAs2($it.out, 23) }
                         "rtf" { $obj.SaveAs2($it.out, 6) }
                         "html" { $obj.WebOptions.Encoding = 65001; $obj.SaveAs2($it.out, 10) }
-                        "txt" { $obj.TextEncoding = 65001; $obj.SaveAs2($it.out, 2) }
+                        # format 2 takes no encoding: it wrote the Windows code page, with "?" for the Uzbek letters
+                        "txt" { $obj.SaveAs2($it.out, 7, $miss, $miss, $miss, $miss, $miss, $miss, $miss, $miss, $miss, 65001) }
                         default { throw "word cannot write $($it.fmt)" }
                     }
                 }

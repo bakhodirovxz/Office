@@ -15,7 +15,7 @@ try {
     function Open-Src { $wd.Documents.Open($src, $false, $true) }
     foreach ($f in @(@("order.odt", 23), @("order.rtf", 6), @("order.dot", 1))) { $d = Open-Src; $d.SaveAs2("$Dir\$($f[0])", $f[1]); $d.Close(0) }
     $d = Open-Src; $d.WebOptions.Encoding = 65001; $d.SaveAs2("$Dir\order.html", 10); $d.Close(0)
-    $d = Open-Src; $d.TextEncoding = 65001; $d.SaveAs2("$Dir\order.txt", 2); $d.Close(0)
+    $d = Open-Src; $m = [Type]::Missing; $d.SaveAs2("$Dir\order.txt", 7, $m, $m, $m, $m, $m, $m, $m, $m, $m, 65001); $d.Close(0)
     $d = Open-Src; $d.ExportAsFixedFormat("$Dir\order.pdf", 17); $d.Close(0)
     # md: headings by outline level, list items as "- ", tables as pipe tables
     $d = Open-Src
