@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] cli: text prints no empty last line
+
+The text export closes its last line (0945) and printing adds a line end.
+---
+
+diff --git a/apps/wordcraft-cli/src/main.rs b/apps/wordcraft-cli/src/main.rs
+index bbbba058..aefefaac 100644
+--- a/apps/wordcraft-cli/src/main.rs
++++ b/apps/wordcraft-cli/src/main.rs
+@@ -180,7 +180,9 @@ fn system_region() -> wordcraft_engine::Region {
+ /// The body text for `text`: the plain-text export, so list items keep their bullet or number label.
+ fn listed_text(doc: &wordcraft_doc::Document) -> Result<String, String> {
+     let bytes = wordcraft_engine::io::save_bytes("out.txt", doc)?;
+-    Ok(String::from_utf8_lossy(&bytes).replace("\r\n", "\n"))
++    let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
++    // A text file closes its last line; printing adds that line end itself.
++    Ok(text.strip_suffix('\n').unwrap_or(&text).to_string())
+ }
+ 
+ /// `--author NAME`: the author recorded on tracked changes and comments (`file.setAuthor`).
