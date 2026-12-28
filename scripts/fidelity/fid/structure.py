@@ -149,13 +149,16 @@ def structure(path):
             t = p.read_text("utf-8", "replace")
             d["paragraphs"] = _n(r"<p[ >]", t); d["tables"] = _n(r"<table[ >]", t); d["images"] = _n(r"<img[ >]", t)
             d["merged"] = len([v for v in re.findall(r"(?:colspan|rowspan)=[\"']?(\d+)", t, re.I) if int(v) > 1])
+            d["footnotes"] = len(set(re.findall(r"(?:id|name)=\"(_(?:ft|ed)n\d+)\"", t)))
         elif ext == "md":
             t = p.read_text("utf-8", "replace")
             d["paragraphs"] = len([b for b in re.split(r"\n\s*\n", t) if b.strip()])
             d["tables"] = _n(r"(?m)^\|[ -:|]+\|\s*$", t); d["images"] = _n(r"!\[", t)
+            d["footnotes"] = len(set(re.findall(r"\"(_(?:ft|ed)n\d+)\"", t)))
         elif ext in ("txt", "csv", "tsv"):
             t = p.read_text("utf-8", "replace")
             d["paragraphs"] = len([l for l in t.splitlines() if l.strip()])
+            d["footnotes"] = _n(r"(?m)^\[(?:\d+|[ivxlc]+)\]", t)
             if ext != "txt":
                 d["sheets"] = 1
         elif ext == "pdf":
@@ -184,12 +187,12 @@ def structural_losses(src, out, target=None):
 # format, a picture), not features of their own. A warning explains one only when it NAMES that kind of loss: the codes below
 # (data/losses.toml and the job codes of services/convert), or an engine message (`upstream`) that says content was dropped. Any other
 # warning on the same case explains nothing, so a second, unwarned text loss on a file that already carries a warning stays silent.
-_TEXT = {"headers_footers_dropped", "footnotes_dropped", "comments_dropped", "revisions_dropped", "plain_text_layout", "tables_to_text",
+_TEXT = {"headers_footers_dropped", "comments_dropped", "revisions_dropped", "plain_text_layout", "tables_to_text",
          "merged_cells_flattened", "doc_import_loss", "xls_pdf_chart_page", "pdf_en_us", "csv_one_sheet_en_us", "pdf_text_missing",
          "empty_text", "pdf_damaged"}
 NAMES = {
     "text": _TEXT,
-    "pagination": {"headers_footers_dropped", "footnotes_dropped", "comments_dropped", "html_images_not_embedded", "doc_import_loss",
+    "pagination": {"headers_footers_dropped", "comments_dropped", "html_images_not_embedded", "doc_import_loss",
                    "xls_pdf_chart_page", "plain_text_layout", "tables_to_text", "pdf_text_missing", "empty_text", "pdf_damaged"},
     "cyrillic": _TEXT - {"pdf_en_us", "csv_one_sheet_en_us"},
 }

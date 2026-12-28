@@ -150,7 +150,6 @@ mod tests {
             [
                 "plain_text_layout",
                 "comments_dropped",
-                "footnotes_dropped",
                 "revisions_dropped",
                 "merged_cells_flattened"
             ]
@@ -186,17 +185,10 @@ mod tests {
         let has = |f: &'static str| with(&[(f, 1)]);
         // (code, feature, kinds that warn, targets that warn, a target that must stay quiet)
         type Case<'a> = (&'a str, &'static str, &'a [Kind], &'a [Target], Target);
-        let rows: [Case; 7] = [
+        let rows: [Case; 6] = [
             (
                 "comments_dropped",
                 "comments",
-                &[Kind::Docx, Kind::Odt, Kind::Rtf],
-                &[Target::Html, Target::Md, Target::Txt],
-                Target::Pdf,
-            ),
-            (
-                "footnotes_dropped",
-                "footnotes",
                 &[Kind::Docx, Kind::Odt, Kind::Rtf],
                 &[Target::Html, Target::Md, Target::Txt],
                 Target::Pdf,

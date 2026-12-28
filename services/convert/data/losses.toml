@@ -57,13 +57,6 @@ requires = ["comments"]
 evidence = "WP9 docs.docx2html, docx2md, docx2txt / hrm_order.docx: comments 1->0 (the comment text is nowhere in the output). odt and rtf carry comments both ways since wordcraft/0949"
 
 [[row]]
-code = "footnotes_dropped"
-from = ["docx", "odt", "rtf"]
-to = ["html", "md", "txt"]
-requires = ["footnotes"]
-evidence = "WP9 docs.docx2html, docx2md, docx2txt / hrm_order.docx: footnotes 1->0 (the note text is nowhere in the output). odt and rtf carry notes both ways since wordcraft/0949"
-
-[[row]]
 code = "headers_footers_dropped"
 from = ["docx", "odt", "rtf"]
 to = ["html"]

@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: footnotes and endnotes in .txt, .html, .md and .tex
+
+Formats without notes get a mark in brackets where a note stands and the text of the notes after the document, footnotes before endnotes; the two are linked to each other as in Word's HTML.
+---
+
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index 41d33a65..3a761c6b 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -1775,6 +1775,15 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) ->
+                     out.inlines.push(Inline::Anchor(name.clone()));
+                 }
+                 Some(InlineObject::FieldEnd) => page_field = false,
++                Some(InlineObject::NoteRef { kind, id, custom }) if ctx.looks.is_none() && ctx.part.is_none() && doc.parts.contains_key(id) => {
++                    if !buf.is_empty() {
++                        out.push_text(&std::mem::take(&mut buf), &f);
++                    }
++                    let inside = FlowCtx { doc, looks: None, part: Some(*id) };
++                    let blocks = doc.parts.get(id).map(|p| flow_blocks(&inside, &p.blocks, 0, None)).unwrap_or_default();
++                    let note = Note { endnote: *kind == NoteKind::Endnote, mark: custom.clone(), blocks };
++                    out.inlines.push(Inline::Note(Box::new(note), f.clone()));
++                }
+                 Some(o) => {
+                     let inline = ctx.looks.and_then(|looks| match o {
+                         InlineObject::Field { instr, .. } => Some(Inline::Auto(Auto::of_field(instr)?, f.clone())),
+@@ -1953,9 +1962,66 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
+     out
+ }
+ 
+-/// The document body as a flow.
++/// Footnotes and endnotes as text, for formats without them, the way Word writes them in HTML: a mark
++/// in brackets where each stands, linked to its text, which `notes` gets (footnotes, then endnotes).
++fn settle_notes(blocks: &mut [FBlock], count: &mut [[u32; 2]; 2], notes: &mut [Vec<FBlock>; 2]) {
++    for b in blocks {
++        let p = match b {
++            FBlock::Para(p) => p,
++            FBlock::Table(t) => {
++                t.rows.iter_mut().flatten().for_each(|c| settle_notes(&mut c.blocks, count, notes));
++                continue;
++            }
++        };
++        if !p.inlines.iter().any(|i| matches!(i, Inline::Note(..))) {
++            continue;
++        }
++        for i in std::mem::take(&mut p.inlines) {
++            let Inline::Note(note, fmt) = i else {
++                p.inlines.push(i);
++                continue;
++            };
++            let Note { endnote, mark, mut blocks } = *note;
++            let k = usize::from(endnote);
++            count[k][0] += 1;
++            let (n, tag) = (count[k][0], ["ftn", "edn"][k]);
++            // One with a mark of its own takes no number.
++            let shown = if mark.is_empty() {
++                count[k][1] += 1;
++                [NumFormat::Decimal, NumFormat::LowerRoman][k].format(count[k][1])
++            } else {
++                mark
++            };
++            let link = |to: String| Fmt { link: Some(to), ..Default::default() };
++            p.inlines.push(Inline::Anchor(format!("_{tag}ref{n}")));
++            p.inlines.push(Inline::Text(format!("[{shown}]"), Fmt { sup: true, link: Some(format!("#_{tag}{n}")), ..fmt }));
++            if !matches!(blocks.first(), Some(FBlock::Para(_))) {
++                blocks.insert(0, FBlock::Para(Para::default()));
++            }
++            if let Some(FBlock::Para(first)) = blocks.first_mut() {
++                let gap = if first.shown_text().starts_with([' ', '\t']) { "" } else { " " };
++                let head = [
++                    Inline::Anchor(format!("_{tag}{n}")),
++                    Inline::Text(format!("[{shown}]"), link(format!("#_{tag}ref{n}"))),
++                    Inline::Text(gap.into(), Fmt::default()),
++                ];
++                first.inlines.splice(0..0, head);
++            }
++            notes[k].append(&mut blocks);
++        }
++    }
++}
++
++/// The document body as a flow, its notes after it.
+ pub fn from_doc(doc: &Document) -> Flow {
+-    flow_of(doc, false)
++    let mut flow = flow_of(doc, false);
++    let mut notes = [Vec::new(), Vec::new()];
++    settle_notes(&mut flow.blocks, &mut [[0; 2]; 2], &mut notes);
++    if notes.iter().any(|n| !n.is_empty()) {
++        flow.blocks.push(FBlock::Para(Para { kind: Kind::Rule, ..Default::default() }));
++        flow.blocks.extend(notes.into_iter().flatten());
++    }
++    flow
+ }
+ 
+ /// [`from_doc`] for formats with styles, page formatting and revisions (RTF, ODT): tracked
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index 50a7b0e1..4c562599 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -4509,6 +4509,11 @@ mod tests {
+             r#"<office:document-content {NS_T}><office:body><office:text><text:p>One<text:note text:note-class="footnote" text:id="n1"><text:note-citation>1</text:note-citation><text:note-body><text:p>Foot text</text:p></text:note-body></text:note> two <office:annotation office:name="c"><dc:creator>Ann</dc:creator><dc:date>2026-01-02T03:04:00</dc:date><text:p>Why?</text:p><text:p>Really</text:p></office:annotation>three<office:annotation-end office:name="c"/> four<text:note text:note-class="endnote" text:id="n2"><text:note-citation text:label="*">*</text:note-citation><text:note-body><text:p>End text</text:p></text:note-body></text:note>.</text:p><text:p>Next</text:p></office:text></office:body></office:document-content>"#
+         );
+         let mut doc = import(&package(&content, Some(&styles))).unwrap();
++        // Formats without notes have them at the end, marked.
++        let plain = String::from_utf8(crate::txt::export(&doc)).unwrap();
++        assert_eq!(plain, "One[1] two three four[*].\r\nNext\r\n\r\n[1] Foot text\r\n[*] End text\r\n");
++        let html = crate::html::export(&doc);
++        assert!(html.contains("href=\"#_ftn1\"") && html.contains("<a id=\"_ftn1\">") && html.contains("href=\"#_ednref1\""), "{html}");
+         for round in 0..3 {
+             let text = |id: u32| doc.parts[&id].blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<Vec<_>>().join("|");
+             let sec = &doc.last_section;

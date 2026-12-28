@@ -329,7 +329,6 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
             Target::Html,
             vec![
                 "comments_dropped",
-                "footnotes_dropped",
                 "headers_footers_dropped",
                 "revisions_dropped",
             ],
@@ -339,7 +338,6 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
             vec![
                 "plain_text_layout",
                 "comments_dropped",
-                "footnotes_dropped",
                 "revisions_dropped",
                 "merged_cells_flattened",
             ],
@@ -349,7 +347,6 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
             vec![
                 "plain_text_layout",
                 "comments_dropped",
-                "footnotes_dropped",
                 "revisions_dropped",
                 "merged_cells_flattened",
                 "tables_to_text",
@@ -381,7 +378,7 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
             to.ext()
         );
     }
-    // odt: comments, notes and headers are kept going to docx and lost going to html
+    // odt: comments, notes and headers are kept going to docx; only the notes are going to html
     let odt = s.zip_bodies(
         "a.odt",
         &[
@@ -398,7 +395,6 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
         got,
         [
             "comments_dropped",
-            "footnotes_dropped",
             "headers_footers_dropped"
         ]
     );

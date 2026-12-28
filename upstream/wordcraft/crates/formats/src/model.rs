@@ -1775,6 +1775,15 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) -> 
                     out.inlines.push(Inline::Anchor(name.clone()));
                 }
                 Some(InlineObject::FieldEnd) => page_field = false,
+                Some(InlineObject::NoteRef { kind, id, custom }) if ctx.looks.is_none() && ctx.part.is_none() && doc.parts.contains_key(id) => {
+                    if !buf.is_empty() {
+                        out.push_text(&std::mem::take(&mut buf), &f);
+                    }
+                    let inside = FlowCtx { doc, looks: None, part: Some(*id) };
+                    let blocks = doc.parts.get(id).map(|p| flow_blocks(&inside, &p.blocks, 0, None)).unwrap_or_default();
+                    let note = Note { endnote: *kind == NoteKind::Endnote, mark: custom.clone(), blocks };
+                    out.inlines.push(Inline::Note(Box::new(note), f.clone()));
+                }
                 Some(o) => {
                     let inline = ctx.looks.and_then(|looks| match o {
                         InlineObject::Field { instr, .. } => Some(Inline::Auto(Auto::of_field(instr)?, f.clone())),
@@ -1953,9 +1962,66 @@ fn flow_table(ctx: &FlowCtx<'_>, t: &Table, depth: usize) -> FTable {
     out
 }
 
-/// The document body as a flow.
+/// Footnotes and endnotes as text, for formats without them, the way Word writes them in HTML: a mark
+/// in brackets where each stands, linked to its text, which `notes` gets (footnotes, then endnotes).
+fn settle_notes(blocks: &mut [FBlock], count: &mut [[u32; 2]; 2], notes: &mut [Vec<FBlock>; 2]) {
+    for b in blocks {
+        let p = match b {
+            FBlock::Para(p) => p,
+            FBlock::Table(t) => {
+                t.rows.iter_mut().flatten().for_each(|c| settle_notes(&mut c.blocks, count, notes));
+                continue;
+            }
+        };
+        if !p.inlines.iter().any(|i| matches!(i, Inline::Note(..))) {
+            continue;
+        }
+        for i in std::mem::take(&mut p.inlines) {
+            let Inline::Note(note, fmt) = i else {
+                p.inlines.push(i);
+                continue;
+            };
+            let Note { endnote, mark, mut blocks } = *note;
+            let k = usize::from(endnote);
+            count[k][0] += 1;
+            let (n, tag) = (count[k][0], ["ftn", "edn"][k]);
+            // One with a mark of its own takes no number.
+            let shown = if mark.is_empty() {
+                count[k][1] += 1;
+                [NumFormat::Decimal, NumFormat::LowerRoman][k].format(count[k][1])
+            } else {
+                mark
+            };
+            let link = |to: String| Fmt { link: Some(to), ..Default::default() };
+            p.inlines.push(Inline::Anchor(format!("_{tag}ref{n}")));
+            p.inlines.push(Inline::Text(format!("[{shown}]"), Fmt { sup: true, link: Some(format!("#_{tag}{n}")), ..fmt }));
+            if !matches!(blocks.first(), Some(FBlock::Para(_))) {
+                blocks.insert(0, FBlock::Para(Para::default()));
+            }
+            if let Some(FBlock::Para(first)) = blocks.first_mut() {
+                let gap = if first.shown_text().starts_with([' ', '\t']) { "" } else { " " };
+                let head = [
+                    Inline::Anchor(format!("_{tag}{n}")),
+                    Inline::Text(format!("[{shown}]"), link(format!("#_{tag}ref{n}"))),
+                    Inline::Text(gap.into(), Fmt::default()),
+                ];
+                first.inlines.splice(0..0, head);
+            }
+            notes[k].append(&mut blocks);
+        }
+    }
+}
+
+/// The document body as a flow, its notes after it.
 pub fn from_doc(doc: &Document) -> Flow {
-    flow_of(doc, false)
+    let mut flow = flow_of(doc, false);
+    let mut notes = [Vec::new(), Vec::new()];
+    settle_notes(&mut flow.blocks, &mut [[0; 2]; 2], &mut notes);
+    if notes.iter().any(|n| !n.is_empty()) {
+        flow.blocks.push(FBlock::Para(Para { kind: Kind::Rule, ..Default::default() }));
+        flow.blocks.extend(notes.into_iter().flatten());
+    }
+    flow
 }
 
 /// [`from_doc`] for formats with styles, page formatting and revisions (RTF, ODT): tracked

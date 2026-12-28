@@ -4509,6 +4509,11 @@ mod tests {
             r#"<office:document-content {NS_T}><office:body><office:text><text:p>One<text:note text:note-class="footnote" text:id="n1"><text:note-citation>1</text:note-citation><text:note-body><text:p>Foot text</text:p></text:note-body></text:note> two <office:annotation office:name="c"><dc:creator>Ann</dc:creator><dc:date>2026-01-02T03:04:00</dc:date><text:p>Why?</text:p><text:p>Really</text:p></office:annotation>three<office:annotation-end office:name="c"/> four<text:note text:note-class="endnote" text:id="n2"><text:note-citation text:label="*">*</text:note-citation><text:note-body><text:p>End text</text:p></text:note-body></text:note>.</text:p><text:p>Next</text:p></office:text></office:body></office:document-content>"#
         );
         let mut doc = import(&package(&content, Some(&styles))).unwrap();
+        // Formats without notes have them at the end, marked.
+        let plain = String::from_utf8(crate::txt::export(&doc)).unwrap();
+        assert_eq!(plain, "One[1] two three four[*].\r\nNext\r\n\r\n[1] Foot text\r\n[*] End text\r\n");
+        let html = crate::html::export(&doc);
+        assert!(html.contains("href=\"#_ftn1\"") && html.contains("<a id=\"_ftn1\">") && html.contains("href=\"#_ednref1\""), "{html}");
         for round in 0..3 {
             let text = |id: u32| doc.parts[&id].blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<Vec<_>>().join("|");
             let sec = &doc.last_section;
