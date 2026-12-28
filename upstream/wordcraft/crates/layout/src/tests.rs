@@ -6803,6 +6803,40 @@ fn a_hidden_cell_mark_takes_no_room() {
     assert!((text - line).abs() < 0.5, "text stays, the empty mark after it goes: {text} vs {line}");
 }
 
+/// The empty paragraph every cell ends with takes no room right after a table in the cell, whatever
+/// its formatting, and draws no shading or borders (Word for Windows, 17 cells measured in
+/// compatibility modes 11, 12, 14 and 15). A second one, or one with text, keeps its line.
+#[test]
+fn a_table_ending_a_cell_has_no_line_below_it() {
+    use wordcraft_doc::{Block, Paragraph, para_block};
+    let para = |text: &str| Paragraph::with_text(text, Default::default());
+    let lay_cell = |after: Vec<Paragraph>| {
+        let mut inner = Table::new(1, 1, 100.0);
+        inner.rows[0].cells[0].blocks = vec![para_block(para("in"))];
+        let mut t = Table::new(1, 1, 300.0);
+        t.rows[0].cells[0].blocks = std::iter::once(Arc::new(Block::Table(inner))).chain(after.into_iter().map(para_block)).collect();
+        let mut d = Document::from_text("Above\nBelow");
+        d.insert_block(StoryRef::Body, &Path::top(1), Block::Table(t)).unwrap();
+        let l = lay(&d);
+        let top = |path: Vec<u32>| l.caret(&Pos { story: StoryRef::Body, path: Path(path), off: 0 }).unwrap().top;
+        let fills = l.pages[0].items.iter().filter(|it| matches!(it, Placed::Fill { .. })).count();
+        (top(vec![2]) - top(vec![1, 0, 0, 0, 0, 0, 0]), fills)
+    };
+    let mut styled = para("");
+    styled.props.space_before = Some(20.0);
+    styled.props.space_after = Some(20.0);
+    styled.props.shading = Some(wordcraft_doc::Rgb(255, 255, 0));
+    let (plain, _) = lay_cell(vec![para("")]);
+    let mut marked = para("");
+    marked.insert_object(0, wordcraft_doc::InlineObject::BookmarkStart { name: "_GoBack".into() }, &Default::default()).unwrap();
+    assert!((lay_cell(vec![marked]).0 - plain).abs() < 0.01, "a bookmark is no text");
+    let (two, _) = lay_cell(vec![para(""), para("")]);
+    let (text, _) = lay_cell(vec![para("x")]);
+    assert!(two > plain + 10.0 && text > plain + 10.0, "{plain} {two} {text}");
+    let (styled, fills) = lay_cell(vec![styled]);
+    assert!((styled - plain).abs() < 0.01 && fills == 0, "{styled} vs {plain}, {fills} fills");
+}
+
 /// A text frame in a header, footer or cell (NIH's footers put the page number in one, centred,
 /// with the footer text wrapping around it) is placed apart: it takes no room in the flow, sits
 /// where its alignment says, and the text beside it keeps clear of it. WordCraft laid it out as

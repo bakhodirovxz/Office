@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] layout: no line below a table that ends a cell
+
+Word gives the empty paragraph after a table at the end of a cell no room.
+---
+
+diff --git a/crates/layout/src/table.rs b/crates/layout/src/table.rs
+index c81ce890..d6ed9830 100644
+--- a/crates/layout/src/table.rs
++++ b/crates/layout/src/table.rs
+@@ -5,7 +5,7 @@
+ use wordcraft_doc::numbering::Counters;
+ use wordcraft_doc::props::{Align, Border, Borders, HeightRule, Rgb, TextDirection, VAlign, VMerge};
+ use wordcraft_doc::styles::{PartSet, TablePart, TableStyleProps};
+-use wordcraft_doc::{Block, Blocks, Paragraph, StoryRef, Table};
++use wordcraft_doc::{Block, Blocks, InlineObject, Paragraph, StoryRef, Table};
+ use wordcraft_geom::Rect;
+ 
+ use crate::para::{CellText, ClKind, ParaLayout};
+@@ -607,11 +607,18 @@ pub fn layout_table(ctx: &mut Ctx, story: StoryRef, t: &Table, path: &[u32], ava
+                     layout_box(ctx, story, &cell.blocks, &cpath, cw, BoxContext::Cell(text), depth, None);
+                 // A hidden end-of-cell mark: an empty last paragraph takes no room (Word for
+                 // Windows: a row of empty such cells is only its borders).
+-                if cell.props.hide_mark && cell.blocks.last().and_then(|b| b.as_para()).is_some_and(|p| p.text.is_empty()) {
++                // So does one right after a table in the cell, in any cell.
++                let empty_mark = cell
++                    .blocks
++                    .last()
++                    .and_then(|b| b.as_para())
++                    .is_some_and(|p| p.text.chars().count() == p.objects.len() && p.objects.iter().all(InlineObject::is_marker));
++                let below_table = matches!(cell.blocks.iter().nth_back(1).map(|b| &**b), Some(Block::Table(t)) if t.props.float.is_none());
++                if empty_mark && (cell.props.hide_mark || below_table) {
+                     height = last_top;
+-                } else {
+-                    collapsed = false;
++                    drop_mark_decoration(&mut items, cpath.len());
+                 }
++                collapsed &= empty_mark && cell.props.hide_mark;
+                 for it in &mut items {
+                     it.translate(x0 + margins[1], margins[0] + band_t);
+                 }
+@@ -1032,6 +1039,21 @@ pub fn split_row(row: &RowLayout, cut: f32) -> Option<(RowLayout, RowLayout)> {
+     ))
+ }
+ 
++/// Takes the shading and borders off a cell's last paragraph (`items` end with it), whose room is
++/// not kept: they would be drawn over what is below the cell.
++fn drop_mark_decoration(items: &mut Vec<Placed>, cell_depth: usize) {
++    let Some(k) = items.iter().rposition(|it| matches!(it, Placed::Lines { .. })) else { return };
++    let Some(Placed::Lines { path, para, .. }) = items.get(k) else { return };
++    if path.0.len() != cell_depth + 1 {
++        return;
++    }
++    let shaded = para.rp.shading.is_some();
++    items.truncate(k + 1);
++    if shaded && k > 0 {
++        items.remove(k - 1);
++    }
++}
++
+ /// A cell paragraph's placed lines (not turned text): the paragraph, its lines `l0..l1` and the
+ /// top of line `l0`.
+ fn text_lines(it: &Placed) -> Option<(&ParaLayout, usize, usize, f32)> {
+diff --git a/crates/layout/src/tests.rs b/crates/layout/src/tests.rs
+index 3d20e97b..7c373dc5 100644
+--- a/crates/layout/src/tests.rs
++++ b/crates/layout/src/tests.rs
+@@ -6803,6 +6803,40 @@ fn a_hidden_cell_mark_takes_no_room() {
+     assert!((text - line).abs() < 0.5, "text stays, the empty mark after it goes: {text} vs {line}");
+ }
+ 
++/// The empty paragraph every cell ends with takes no room right after a table in the cell, whatever
++/// its formatting, and draws no shading or borders (Word for Windows, 17 cells measured in
++/// compatibility modes 11, 12, 14 and 15). A second one, or one with text, keeps its line.
++#[test]
++fn a_table_ending_a_cell_has_no_line_below_it() {
++    use wordcraft_doc::{Block, Paragraph, para_block};
++    let para = |text: &str| Paragraph::with_text(text, Default::default());
++    let lay_cell = |after: Vec<Paragraph>| {
++        let mut inner = Table::new(1, 1, 100.0);
++        inner.rows[0].cells[0].blocks = vec![para_block(para("in"))];
++        let mut t = Table::new(1, 1, 300.0);
++        t.rows[0].cells[0].blocks = std::iter::once(Arc::new(Block::Table(inner))).chain(after.into_iter().map(para_block)).collect();
++        let mut d = Document::from_text("Above\nBelow");
++        d.insert_block(StoryRef::Body, &Path::top(1), Block::Table(t)).unwrap();
++        let l = lay(&d);
++        let top = |path: Vec<u32>| l.caret(&Pos { story: StoryRef::Body, path: Path(path), off: 0 }).unwrap().top;
++        let fills = l.pages[0].items.iter().filter(|it| matches!(it, Placed::Fill { .. })).count();
++        (top(vec![2]) - top(vec![1, 0, 0, 0, 0, 0, 0]), fills)
++    };
++    let mut styled = para("");
++    styled.props.space_before = Some(20.0);
++    styled.props.space_after = Some(20.0);
++    styled.props.shading = Some(wordcraft_doc::Rgb(255, 255, 0));
++    let (plain, _) = lay_cell(vec![para("")]);
++    let mut marked = para("");
++    marked.insert_object(0, wordcraft_doc::InlineObject::BookmarkStart { name: "_GoBack".into() }, &Default::default()).unwrap();
++    assert!((lay_cell(vec![marked]).0 - plain).abs() < 0.01, "a bookmark is no text");
++    let (two, _) = lay_cell(vec![para(""), para("")]);
++    let (text, _) = lay_cell(vec![para("x")]);
++    assert!(two > plain + 10.0 && text > plain + 10.0, "{plain} {two} {text}");
++    let (styled, fills) = lay_cell(vec![styled]);
++    assert!((styled - plain).abs() < 0.01 && fills == 0, "{styled} vs {plain}, {fills} fills");
++}
++
+ /// A text frame in a header, footer or cell (NIH's footers put the page number in one, centred,
+ /// with the footer text wrapping around it) is placed apart: it takes no room in the flow, sits
+ /// where its alignment says, and the text beside it keeps clear of it. WordCraft laid it out as

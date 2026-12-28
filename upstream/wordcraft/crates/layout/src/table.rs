@@ -5,7 +5,7 @@
 use wordcraft_doc::numbering::Counters;
 use wordcraft_doc::props::{Align, Border, Borders, HeightRule, Rgb, TextDirection, VAlign, VMerge};
 use wordcraft_doc::styles::{PartSet, TablePart, TableStyleProps};
-use wordcraft_doc::{Block, Blocks, Paragraph, StoryRef, Table};
+use wordcraft_doc::{Block, Blocks, InlineObject, Paragraph, StoryRef, Table};
 use wordcraft_geom::Rect;
 
 use crate::para::{CellText, ClKind, ParaLayout};
@@ -607,11 +607,18 @@ pub fn layout_table(ctx: &mut Ctx, story: StoryRef, t: &Table, path: &[u32], ava
                     layout_box(ctx, story, &cell.blocks, &cpath, cw, BoxContext::Cell(text), depth, None);
                 // A hidden end-of-cell mark: an empty last paragraph takes no room (Word for
                 // Windows: a row of empty such cells is only its borders).
-                if cell.props.hide_mark && cell.blocks.last().and_then(|b| b.as_para()).is_some_and(|p| p.text.is_empty()) {
+                // So does one right after a table in the cell, in any cell.
+                let empty_mark = cell
+                    .blocks
+                    .last()
+                    .and_then(|b| b.as_para())
+                    .is_some_and(|p| p.text.chars().count() == p.objects.len() && p.objects.iter().all(InlineObject::is_marker));
+                let below_table = matches!(cell.blocks.iter().nth_back(1).map(|b| &**b), Some(Block::Table(t)) if t.props.float.is_none());
+                if empty_mark && (cell.props.hide_mark || below_table) {
                     height = last_top;
-                } else {
-                    collapsed = false;
+                    drop_mark_decoration(&mut items, cpath.len());
                 }
+                collapsed &= empty_mark && cell.props.hide_mark;
                 for it in &mut items {
                     it.translate(x0 + margins[1], margins[0] + band_t);
                 }
@@ -1030,6 +1037,21 @@ pub fn split_row(row: &RowLayout, cut: f32) -> Option<(RowLayout, RowLayout)> {
         RowLayout { height: cut, items: a, bottom: row.bottom, cells: Vec::new() },
         RowLayout { height, items: b, bottom: row.bottom, cells: parts },
     ))
+}
+
+/// Takes the shading and borders off a cell's last paragraph (`items` end with it), whose room is
+/// not kept: they would be drawn over what is below the cell.
+fn drop_mark_decoration(items: &mut Vec<Placed>, cell_depth: usize) {
+    let Some(k) = items.iter().rposition(|it| matches!(it, Placed::Lines { .. })) else { return };
+    let Some(Placed::Lines { path, para, .. }) = items.get(k) else { return };
+    if path.0.len() != cell_depth + 1 {
+        return;
+    }
+    let shaded = para.rp.shading.is_some();
+    items.truncate(k + 1);
+    if shaded && k > 0 {
+        items.remove(k - 1);
+    }
 }
 
 /// A cell paragraph's placed lines (not turned text): the paragraph, its lines `l0..l1` and the
