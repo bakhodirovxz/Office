@@ -131,17 +131,19 @@ Authoring and administration guide: [docs/plugins.md](docs/plugins.md).
 
 | What | Version | Download | Size |
 |---|---|---|---|
-| Desktop suite (Windows 10/11, x64) | 1.0.1 | [hoshiya-1.0.1-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-1.0.1-x64.msi) | 223 MB |
+| Desktop suite (Windows 10/11, x64) | 1.0.1 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-1.0.1-setup.exe), [MSI](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-1.0.1-x64.msi) | 224 MB, 223 MB |
 | Document server (Docker image, x64) | 1.0.1 | [hoshiya-docserver-1.0.1.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-docserver-1.0.1.tar.gz) | 236 MB |
 | Converter service (Docker image, x64) | 1.0.1 | [hoshiya-converter-1.0.1.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-converter-1.0.1.tar.gz) | 89 MB |
-| Office add-in (Word, Excel, PowerPoint 2010+) | 0.2.2 | [hoshiya-office-addin-0.2.2-x64.msi](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-x64.msi) | 724 KB |
-| Windows keyboard for the 2026 Uzbek Latin alphabet (sh → ş, ch → ç, o' → ö, g' → ğ as you type) | 0.4.1 | [x64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-x64.msi), [ARM64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-arm64.msi) | 332 KB, 460 KB |
+| Office add-in (Word, Excel, PowerPoint 2010+) | 0.2.2 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-setup.exe), [MSI](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-x64.msi) | 1.4 MB, 724 KB |
+| Windows keyboard for the 2026 Uzbek Latin alphabet (sh → ş, ch → ç, o' → ö, g' → ğ as you type) | 0.4.1 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-setup.exe), [MSI x64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-x64.msi), [MSI ARM64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-arm64.msi) | 1.5 MB, 332 KB, 460 KB |
 
 Release notes and checksums: [suite 1.0.1](https://github.com/bakhodirovxz/Office/releases/tag/v1.0.1),
 [add-in 0.2.2](https://github.com/bakhodirovxz/Office/releases/tag/addin-v0.2.2),
 [keyboard 0.4.1](https://github.com/bakhodirovxz/Office/releases/tag/keyboard-v0.4.1) (each has a `SHA256SUMS` file). The images are loaded with
 `docker load`; they are not in a registry yet. Server installation: [docs/ops/install.md](docs/ops/install.md). The Android app is not a public download.
 
+- The setup EXE and the MSI install the same program: the EXE is for installing by hand (it shows the result in the Windows language),
+  the MSI for IT and mass deployment. The keyboard EXE picks x64 or ARM64 by itself; it was not run on an ARM PC.
 - The installers are not signed yet, so Windows SmartScreen warns: "More info" > "Run anyway". Check the download against `SHA256SUMS`.
 - For the same reason a PC with Smart App Control (Windows 11) or an application control policy can refuse them, with installer error 1625, 1722
   or 1723. See the [1.0.1 notes](docs/release/1.0.1.md).
