@@ -2607,6 +2607,10 @@ impl DrawSt {
             "custom-shape" => {
                 let g = custom_shape(&self.geometry, w, h);
                 (flip, corner) = (g.flip, g.corner);
+                // One mirrored one way is turned the other way round (measured in LibreOffice).
+                if (self.geometry[3] == "true") != (self.geometry[4] == "true") {
+                    rot = (360.0 - rot).rem_euclid(360.0);
+                }
                 if g.side {
                     (x, y, w, h) = (x + (w - h) / 2.0, y + (h - w) / 2.0, h, w);
                     rot = (rot + 90.0).rem_euclid(360.0);
@@ -2759,9 +2763,14 @@ fn custom_shape(g: &[String; 5], w: f32, h: f32) -> Custom {
         "star5" => return is(ShapeKind::Star, false, false),
         "heart" => return is(ShapeKind::Heart, false, false),
         "flowchart-or" | "flowChartOr" => return is(ShapeKind::FlowchartOr, false, false),
-        "bentConnector3" => return is(ShapeKind::ElbowConnector, false, false),
-        "curvedConnector3" => return is(ShapeKind::CurvedConnector, false, false),
-        "line" | "straightConnector1" => return is(ShapeKind::StraightConnector, false, false),
+        // `mso-spt`: LibreOffice's name for a preset of the old drawing format, by its number.
+        "bentConnector2" | "bentConnector3" | "bentConnector4" | "bentConnector5" | "mso-spt33" | "mso-spt34" | "mso-spt35" | "mso-spt36" => {
+            return is(ShapeKind::ElbowConnector, false, false);
+        }
+        "curvedConnector2" | "curvedConnector3" | "curvedConnector4" | "curvedConnector5" | "mso-spt37" | "mso-spt38" | "mso-spt39" | "mso-spt40" => {
+            return is(ShapeKind::CurvedConnector, false, false);
+        }
+        "line" | "straightConnector1" | "mso-spt20" | "mso-spt32" => return is(ShapeKind::StraightConnector, false, false),
         "non-primitive" | "" => {}
         _ => return is(ShapeKind::Rectangle, false, false),
     }
@@ -4554,6 +4563,39 @@ mod tests {
             assert!(content.contains("style:master-page-name=\"Standard\""), "round {round}");
             doc = import(&file).unwrap();
         }
+    }
+
+    /// LibreOffice names a preset of the old drawing format by its number, its path written with formulas.
+    #[test]
+    fn connectors_named_by_number() {
+        let kind = |name: &str| {
+            let g = [name, "M 0 0 L ?f0 0 ?f0 21600 21600 21600 N", "0 0 21600 21600", "true", ""].map(String::from);
+            let c = custom_shape(&g, 100.0, 50.0);
+            assert_eq!(c.flip, (true, false), "{name}");
+            c.kind
+        };
+        assert_eq!(
+            ["mso-spt32", "mso-spt33", "mso-spt36"].map(kind),
+            [ShapeKind::StraightConnector, ShapeKind::ElbowConnector, ShapeKind::ElbowConnector]
+        );
+        assert_eq!(
+            ["mso-spt38", "ooxml-curvedConnector2", "mso-spt202"].map(kind),
+            [ShapeKind::CurvedConnector, ShapeKind::CurvedConnector, ShapeKind::Rectangle]
+        );
+    }
+
+    #[test]
+    fn a_mirrored_shape_is_turned_the_other_way() {
+        let rot = |mirror: &str| {
+            let content = format!(
+                r#"<office:document-content {NS_T} xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"><office:body><office:text><text:p><draw:custom-shape svg:width="100pt" svg:height="40pt" draw:transform="rotate (-0.5235987755983) translate (100pt 100pt)"><draw:enhanced-geometry draw:type="right-triangle" {mirror}/></draw:custom-shape>a</text:p></office:text></office:body></office:document-content>"#
+            );
+            let doc = import(&package(&content, None)).unwrap();
+            let obj = doc.body.iter().find_map(|b| b.as_para()?.objects.first()).unwrap();
+            obj.frame().unwrap().2.rot.round()
+        };
+        let (h, v) = (r#"draw:mirror-horizontal="true""#, r#"draw:mirror-vertical="true""#);
+        assert_eq!([rot(""), rot(h), rot(v), rot(&format!("{h} {v}"))], [30.0, 330.0, 330.0, 30.0]);
     }
 
     /// LibreOffice's files: the header's height has the gap in it, and the first page has a layout of its own.
