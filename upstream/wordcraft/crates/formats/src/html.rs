@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use wordcraft_doc::props::{LineSpacing, VAlign};
 use wordcraft_doc::{Align, Document, SectionProps};
 
 use crate::model::{
@@ -504,6 +505,7 @@ struct El {
     used: bool,
     /// The text of a footnote or endnote: its anchor, and where it starts in the body.
     note: Option<(String, usize)>,
+    spacing: Option<model::Spacing>,
 }
 
 struct TableB {
@@ -511,6 +513,35 @@ struct TableB {
     row: Option<Vec<Cell>>,
     /// The table or one of its cells asks for borders.
     bordered: bool,
+    /// The widths the cells of the row being read give, points, and the column widths: those of the
+    /// fullest row that gives one for each of its cells.
+    widths: Vec<Option<f32>>,
+    grid: Vec<f32>,
+    /// The height of the row being read, and of each of `rows`, points (`true` = exactly).
+    height: Option<(f32, bool)>,
+    heights: Vec<Option<(f32, bool)>>,
+    indent: Option<f32>,
+    align: Option<Align>,
+}
+
+impl TableB {
+    fn end_row(&mut self) {
+        let widths = std::mem::take(&mut self.widths);
+        let height = self.height.take();
+        if let Some(r) = self.row.take() {
+            if r.len() > self.grid.len()
+                && r.len() == widths.len()
+                && let Some(grid) = widths.into_iter().collect()
+            {
+                self.grid = grid;
+            }
+            // A row without cells is not kept.
+            if !r.is_empty() {
+                self.heights.push(height);
+                self.rows.push(r);
+            }
+        }
+    }
 }
 
 /// Whether an element's `border` attribute or `style` declares a visible border.
@@ -556,7 +587,7 @@ struct Builder<'r> {
     notes: Vec<(String, std::ops::Range<usize>)>,
     /// A whole file, not what is pasted: its notes and pages count.
     file: bool,
-    page_rules: HashMap<String, PageRule>,
+    sheet: Sheet,
     /// The page of the section being read, and what the caller gave.
     page: SectionProps,
     base: SectionProps,
@@ -709,6 +740,23 @@ fn apply_style(css: &str, f: &mut Fmt, align: &mut Option<Align>, preserve: &mut
                     f.size = Some(p);
                 }
             }
+            // `italic bold 12pt/15pt Arial, sans-serif`
+            "font" => {
+                let mut rest = v;
+                while let Some((word, after)) = rest.split_once(char::is_whitespace) {
+                    rest = after.trim_start();
+                    match word.to_ascii_lowercase().as_str() {
+                        "bold" => f.bold = true,
+                        "italic" | "oblique" => f.italic = true,
+                        size if size.starts_with(|c: char| c.is_ascii_digit() || c == '.') && !size.bytes().all(|b| b.is_ascii_digit()) => {
+                            let size = size.split('/').next().unwrap_or("");
+                            apply_style(&format!("font-size:{size};font-family:{rest}"), f, align, preserve, page_break, page_break_after);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             "font-family" => {
                 let fam = v.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_string();
                 if model::is_mono(&fam) || fam.eq_ignore_ascii_case("monospace") {
@@ -738,6 +786,35 @@ fn apply_style(css: &str, f: &mut Fmt, align: &mut Option<Align>, preserve: &mut
     }
 }
 
+/// What `css` gives as `name`.
+fn css_value<'a>(css: &'a str, name: &str) -> Option<&'a str> {
+    css.split(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
+}
+
+/// The top, right, bottom and left lengths `css` gives as `name` (`margin` or `padding`) and as
+/// `name-top`…, points.
+fn css_sides(css: &str, name: &str) -> [Option<f32>; 4] {
+    let mut out = [None; 4];
+    for (k, v) in css.split(';').filter_map(|d| d.split_once(':')) {
+        let k = k.trim().to_ascii_lowercase();
+        let Some(side) = k.strip_prefix(name) else { continue };
+        let lens: Vec<Option<f32>> = v.split_whitespace().take(4).map(css_len_pt).collect();
+        match (side, lens.as_slice()) {
+            ("", [a]) => out = [*a; 4],
+            ("", [v, h]) => out = [*v, *h, *v, *h],
+            ("", [t, h, b]) => out = [*t, *h, *b, *h],
+            ("", [t, r, b, l]) => out = [*t, *r, *b, *l],
+            (_, [a]) => {
+                if let Some(k) = ["-top", "-right", "-bottom", "-left"].iter().position(|s| *s == side) {
+                    out[k] = *a;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// What `@page` rules say of the page, by the class of the division they are for: Word's files have
 /// `@page WordSection1 {size:…; margin:…}` and `div.WordSection1 {page:WordSection1;}`. A rule no
 /// class names is not used, and neither is a paper given by name (as in Word).
@@ -750,19 +827,11 @@ struct PageRule {
 
 impl PageRule {
     fn read(css: &str) -> PageRule {
-        let mut r = PageRule::default();
-        for (name, value) in css.split(';').filter_map(|d| d.split_once(':')) {
-            let lens: Vec<Option<f32>> = value.split_whitespace().take(4).map(css_len_pt).collect();
-            match (name.trim().to_ascii_lowercase().as_str(), lens.as_slice()) {
-                ("size", [Some(w), Some(h)]) => r.size = Some((*w, *h)),
-                ("margin", [a]) => r.margins = [*a; 4],
-                ("margin", [v, h]) => r.margins = [*v, *h, *v, *h],
-                ("margin", [t, h, b]) => r.margins = [*t, *h, *b, *h],
-                ("margin", [t, r1, b, l]) => r.margins = [*t, *r1, *b, *l],
-                _ => {}
-            }
-        }
-        r
+        let size = css.split(';').filter_map(|d| d.split_once(':')).filter(|(k, _)| k.trim().eq_ignore_ascii_case("size")).find_map(|(_, v)| {
+            let mut lens = v.split_whitespace().map(css_len_pt);
+            Some((lens.next()??, lens.next()??))
+        });
+        PageRule { size, margins: css_sides(css, "margin") }
     }
 
     /// `base` with what the rule names, unless that leaves no room for text.
@@ -777,9 +846,20 @@ impl PageRule {
         }
         if s.page_w - s.margin_left - s.margin_right < 36.0 || s.page_h - s.margin_top - s.margin_bottom < 36.0 { base.clone() } else { s }
     }
+}
 
-    /// Adds the rules of a style sheet to `rules`, by class.
-    fn of_sheet(css: &str, rules: &mut HashMap<String, PageRule>) {
+/// What the style sheets of a file say, as far as it is read: the rules for a class (`p.a3`, `.a3`)
+/// and for headings, not those for elements inside others or in `@media`.
+#[derive(Debug, Default)]
+struct Sheet {
+    /// Declarations by selector.
+    rules: HashMap<String, String>,
+    /// The pages, by the class of the divisions on them.
+    pages: HashMap<String, PageRule>,
+}
+
+impl Sheet {
+    fn add(&mut self, css: &str) {
         let mut plain = String::with_capacity(css.len());
         let mut rest = css;
         while let Some((before, comment)) = rest.split_once("/*") {
@@ -787,23 +867,117 @@ impl PageRule {
             rest = comment.split_once("*/").map_or("", |(_, after)| after);
         }
         plain.push_str(rest);
-        let blocks = || plain.split('}').filter_map(|r| r.split_once('{')).map(|(sel, css)| (sel.trim().trim_start_matches("<!--").trim(), css));
         let mut pages = HashMap::new();
-        for (sel, css) in blocks() {
-            if let Some(name) = sel.strip_prefix("@page").map(str::trim).filter(|n| !n.is_empty()) {
-                pages.insert(name, PageRule::read(css));
+        let mut links = Vec::new();
+        let mut rest = plain.as_str();
+        while let Some((sel, body)) = rest.split_once('{') {
+            let mut depth = 1usize;
+            let end = body.bytes().position(|b| {
+                depth = match b {
+                    b'{' => depth + 1,
+                    b'}' => depth - 1,
+                    _ => depth,
+                };
+                depth == 0
+            });
+            let css = body.get(..end.unwrap_or(body.len())).unwrap_or("");
+            rest = end.and_then(|e| body.get(e + 1..)).unwrap_or("");
+            let sel = sel.trim().trim_start_matches("<!--").trim();
+            if let Some(name) = sel.strip_prefix("@page") {
+                pages.insert(name.trim(), PageRule::read(css));
+                continue;
+            }
+            if sel.starts_with('@') {
+                continue;
+            }
+            let page = css_value(css, "page");
+            for one in sel.split(',').map(str::trim).filter(|s| !s.contains([' ', '>', ':', '#', '[', '+', '~', '*', '\n'])) {
+                let (tag, class) = one.split_once('.').unwrap_or((one, ""));
+                let tag = tag.to_ascii_lowercase();
+                if class.is_empty() && heading(&tag).is_none() {
+                    continue;
+                }
+                if let Some(page) = page.filter(|p| !p.is_empty()) {
+                    links.push((class, page));
+                }
+                let rule = self.rules.entry(if class.is_empty() { tag } else { format!("{tag}.{class}") }).or_default();
+                rule.push_str(css);
+                rule.push(';');
             }
         }
-        if pages.is_empty() {
-            return;
-        }
-        for (sel, css) in blocks() {
-            let page = css.split(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case("page"));
-            if let Some(rule) = page.and_then(|(_, name)| pages.get(name.trim())) {
-                rules.extend(sel.split(',').filter_map(|s| s.trim().rsplit_once('.')).map(|(_, class)| (class.to_string(), *rule)));
+        for (class, page) in links {
+            if let Some(rule) = pages.get(page) {
+                self.pages.insert(class.to_string(), *rule);
             }
         }
     }
+
+    /// The declarations for an element, `style` (its own) last. Word's normal text and headings have
+    /// theirs in the document's styles ([`Sheet::looks`]).
+    fn of(&self, name: &str, class: &str, style: &str) -> String {
+        let mut css = String::new();
+        for c in class.split_whitespace().take(8).filter(|c| *c != NORMAL_CLASS) {
+            // The space between paragraphs of a style, left out for browsers: Word reads the style's.
+            let c = ["CxSpFirst", "CxSpMiddle", "CxSpLast"].iter().find_map(|s| c.strip_suffix(s)).unwrap_or(c);
+            for rule in [self.rules.get(&format!(".{c}")), self.rules.get(&format!("{name}.{c}"))].into_iter().flatten() {
+                css.push_str(rule);
+            }
+        }
+        css + style
+    }
+
+    fn looks(&self) -> model::Looks {
+        let look = |kind: Kind, css: &String| {
+            let mut l = model::Look { spacing: css_spacing(css), ..Default::default() };
+            l.fmt.bold = kind != Kind::Normal;
+            apply_style(css, &mut l.fmt, &mut l.align, &mut false, &mut false, &mut false);
+            (kind, l)
+        };
+        let normal = self.rules.get(NORMAL_RULE).map(|css| look(Kind::Normal, css));
+        let headings = (1..=6).filter_map(|n| self.rules.get(&format!("h{n}")).map(|css| look(Kind::Heading(n), css)));
+        model::Looks(normal.into_iter().chain(headings).collect())
+    }
+}
+
+/// The class of normal text in Word's files.
+const NORMAL_CLASS: &str = "MsoNormal";
+const NORMAL_RULE: &str = "p.MsoNormal";
+
+/// The level of a heading element.
+fn heading(name: &str) -> Option<u8> {
+    let n = name.strip_prefix('h')?.parse().ok()?;
+    (1..=6).contains(&n).then_some(n)
+}
+
+/// The spacing and indents `css` gives a paragraph.
+fn css_spacing(css: &str) -> model::Spacing {
+    let [before, right, after, left] = css_sides(css, "margin");
+    let mut sp = model::Spacing {
+        before: before.map(|v| v.clamp(0.0, 1584.0)),
+        after: after.map(|v| v.clamp(0.0, 1584.0)),
+        left: left.map(|v| v.clamp(-1584.0, 1584.0)),
+        right: right.map(|v| v.clamp(-1584.0, 1584.0)),
+        ..Default::default()
+    };
+    for (k, v) in css.split(';').filter_map(|d| d.split_once(':')) {
+        let v = v.trim();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "text-indent" => sp.first = css_len_pt(v).map(|v| v.clamp(-1584.0, 1584.0)),
+            "line-height" => {
+                let times = v.strip_suffix('%').and_then(|p| p.trim().parse::<f32>().ok()).map(|p| p / 100.0).or_else(|| v.parse().ok());
+                sp.line = match (times, css_len_pt(v)) {
+                    _ if v.eq_ignore_ascii_case("normal") => Some(LineSpacing::Multiple(1.0)),
+                    (Some(t), _) if (0.06..=132.0).contains(&t) => Some(LineSpacing::Multiple(t)),
+                    (None, Some(pt)) if (0.7..=1584.0).contains(&pt) => {
+                        Some(if css.contains("mso-line-height-rule:exactly") { LineSpacing::Exactly(pt) } else { LineSpacing::AtLeast(pt) })
+                    }
+                    _ => sp.line,
+                };
+            }
+            _ => {}
+        }
+    }
+    sp
 }
 
 /// Whether `css` starts a new page.
@@ -834,7 +1008,7 @@ impl<'r> Builder<'r> {
             title: None,
             notes: Vec::new(),
             file: false,
-            page_rules: HashMap::new(),
+            sheet: Sheet::default(),
             page: SectionProps::default(),
             base: SectionProps::default(),
         }
@@ -888,6 +1062,9 @@ impl<'r> Builder<'r> {
                         lists += 1;
                     }
                     _ => {}
+                }
+                if let Some(sp) = e.spacing {
+                    p.spacing = sp;
                 }
                 if p.align.is_none() && e.align.is_some() && e.kind != ElKind::Inline {
                     p.align = e.align;
@@ -1076,24 +1253,25 @@ impl<'r> Builder<'r> {
                 }
             }
             ElKind::Tr => {
-                if let Some(t) = self.tables.last_mut()
-                    && let Some(r) = t.row.take()
-                {
-                    t.rows.push(r);
+                if let Some(t) = self.tables.last_mut() {
+                    t.end_row();
                 }
             }
             ElKind::Table => {
                 if let Some(mut t) = self.tables.pop() {
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                     let borderless = !t.bordered;
                     // Keep at most MAX_ROWS rows (the model drops the rest anyway): bounds the
                     // O(rows × rowspan) work of `insert_covered` on a table of millions of `<tr>`.
-                    let rows: Vec<_> = t.rows.into_iter().filter(|r| !r.is_empty()).take(wordcraft_doc::table::MAX_ROWS).collect();
-                    let mut ft = FTable { rows, borderless, ..Default::default() };
+                    let rows: Vec<_> = t.rows.into_iter().take(wordcraft_doc::table::MAX_ROWS).collect();
+                    let mut ft = FTable { rows, borderless, heights: t.heights, indent: t.indent, align: t.align, ..Default::default() };
                     if !ft.rows.is_empty() {
                         ft.insert_covered();
+                        // A web page's table may be wider than ours: that one takes the text's width.
+                        let most = if self.sheet.pages.is_empty() { self.page.text_width() } else { self.page.page_w };
+                        if self.file && t.grid.len() == ft.cols() && t.grid.iter().sum::<f32>() <= most {
+                            ft.widths = t.grid;
+                        }
                         self.container().push(FBlock::Table(ft));
                     }
                 }
@@ -1249,9 +1427,15 @@ impl<'r> Builder<'r> {
                 let img = attr(attrs, "src")
                     .and_then(|src| if src.trim_start().starts_with("data:") { data_uri(src).map(Arc::new) } else { (self.images)(src.trim()) })
                     .and_then(|d| make_img(d, w, h, &alt));
-                // A page of the web is as wide as its window; ours isn't.
-                let img =
-                    img.map(|i| if i.w > model::FIT_WIDTH { model::Img { h: i.h * model::FIT_WIDTH / i.w, w: model::FIT_WIDTH, ..i } } else { i });
+                // A page of the web is as wide as its window; ours isn't. A file with pages has
+                // pictures made for them.
+                let img = img.map(|i| {
+                    if i.w > model::FIT_WIDTH && self.sheet.pages.is_empty() {
+                        model::Img { h: i.h * model::FIT_WIDTH / i.w, w: model::FIT_WIDTH, ..i }
+                    } else {
+                        i
+                    }
+                });
                 let f = self.fmt();
                 match img {
                     Some(im) => self.start_para().inlines.push(Inline::Image(im)),
@@ -1340,19 +1524,57 @@ impl<'r> Builder<'r> {
         if name == "center" {
             align = Some(Align::Center);
         }
-        if let Some(st) = attr(attrs, "style") {
-            apply_style(st, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after);
+        let own = attr(attrs, "style").unwrap_or("");
+        let in_cells = matches!(kind, ElKind::Table | ElKind::Tr | ElKind::Cell);
+        let css = attr(attrs, "class").filter(|_| self.file && !in_cells).map_or_else(|| own.into(), |class| self.sheet.of(name, class, own));
+        let spacing = match name {
+            _ if !self.file => None,
+            "p" if self.cells.is_empty() => Some(css_spacing(&css)),
+            // A table style would take the place of the normal style's spacing.
+            "p" => {
+                let normal = attr(attrs, "class").filter(|c| c.trim() == NORMAL_CLASS).and_then(|_| self.sheet.rules.get(NORMAL_RULE));
+                Some(css_spacing(&css).or(normal.map(|n| css_spacing(n)).unwrap_or_default()))
+            }
+            // Its indents are the list's; its space is not only between lists, as our style has it.
+            "li" if attr(attrs, "class").is_some() => {
+                Some(model::Spacing { left: None, right: None, first: None, contextual: Some(false), ..css_spacing(&css) })
+            }
+            _ => heading(name).map(|_| css_spacing(&css)),
+        };
+        if !css.is_empty() {
+            apply_style(&css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after);
         }
         if kind == ElKind::Pre {
             preserve = true;
         }
         match kind {
-            ElKind::Table => self.tables.push(TableB { rows: Vec::new(), row: None, bordered: declares_border(attrs, true) }),
+            ElKind::Table => {
+                let side = attr(attrs, "align").filter(|_| self.file).unwrap_or("").to_ascii_lowercase();
+                let align = match side.as_str() {
+                    "center" => Some(Align::Center),
+                    "right" => Some(Align::Right),
+                    _ => None,
+                };
+                // Of a table the text flows around, the margins are its distance from the text.
+                let indent = css_sides(own, "margin")[3].filter(|v| self.file && side != "left" && v.abs() <= 1584.0);
+                self.tables.push(TableB {
+                    rows: Vec::new(),
+                    row: None,
+                    bordered: declares_border(attrs, true),
+                    widths: Vec::new(),
+                    grid: Vec::new(),
+                    height: None,
+                    heights: Vec::new(),
+                    indent,
+                    align,
+                })
+            }
             ElKind::Tr => {
-                if let Some(t) = self.tables.last_mut()
-                    && let Some(r) = t.row.take()
-                {
-                    t.rows.push(r);
+                if let Some(t) = self.tables.last_mut() {
+                    t.end_row();
+                    let height = css_value(own, "height").or_else(|| attr(attrs, "height")).filter(|v| self.file && !v.contains('%'));
+                    let height = height.and_then(css_len_pt).filter(|h| *h > 0.0 && *h <= 1584.0);
+                    t.height = height.map(|h| (h, own.contains("mso-height-rule:exactly")));
                 }
             }
             ElKind::Cell => {
@@ -1364,22 +1586,40 @@ impl<'r> Builder<'r> {
                 }
                 if tb && let Some(t) = self.tables.last_mut() {
                     // A cell without a row: start one.
-                    if let Some(r) = t.row.take() {
-                        t.rows.push(r);
-                    }
+                    t.end_row();
                     t.row = Some(Vec::new());
                 }
                 let num = |k: &str| attr(attrs, k).and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 63));
                 let shading = attr(attrs, "bgcolor").and_then(parse_color).or(fmt.background);
+                let css = attr(attrs, "style").unwrap_or("");
+                let colspan = num("colspan").unwrap_or(1);
+                if let Some(t) = self.tables.last_mut() {
+                    let width = css_value(css, "width").or_else(|| attr(attrs, "width")).filter(|v| !v.contains('%')).and_then(css_len_pt);
+                    t.widths.push(width.filter(|w| colspan == 1 && *w > 1.0));
+                }
+                let pad = css_sides(css, "padding");
+                let margins = (self.file && pad.iter().any(Option::is_some)).then(|| {
+                    let side = |k: usize| pad[k].unwrap_or(0.75).clamp(0.0, 144.0);
+                    [side(0), side(3), side(2), side(1)]
+                });
+                // HTML cells are centred unless they say otherwise, in Word too.
+                let valign = self.file.then(|| {
+                    match css_value(css, "vertical-align").or_else(|| attr(attrs, "valign")).unwrap_or("").to_ascii_lowercase().as_str() {
+                        "top" | "baseline" => VAlign::Top,
+                        "bottom" => VAlign::Bottom,
+                        _ => VAlign::Center,
+                    }
+                });
                 self.cells.push(Cell {
                     blocks: Vec::new(),
-                    colspan: num("colspan").unwrap_or(1),
+                    colspan,
                     rowspan: attr(attrs, "rowspan").and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 1000)).unwrap_or(1),
                     covered: false,
                     header: name == "th",
                     shading,
                     borders: None,
-                    ..Default::default()
+                    valign,
+                    margins,
                 });
                 fmt.background = None;
                 self.containers.push(Vec::new());
@@ -1388,7 +1628,7 @@ impl<'r> Builder<'r> {
         }
         if name == "div"
             && let Some(class) = attr(attrs, "class")
-            && let Some(rule) = self.page_rules.get(class.trim())
+            && let Some(rule) = self.sheet.pages.get(class.trim())
         {
             self.page = rule.on(&self.base);
         }
@@ -1396,7 +1636,7 @@ impl<'r> Builder<'r> {
         let note = attr(attrs, "id")
             .filter(|id| name == "div" && self.containers.len() <= 1 && model::note_anchor(&format!("_{id}")).is_some())
             .map(|id| (format!("_{id}"), self.container().len()));
-        self.stack.push(El { name: name.to_string(), kind, fmt, align, preserve, page_break, page_break_after, used: false, note });
+        self.stack.push(El { name: name.to_string(), kind, fmt, align, preserve, page_break, page_break_after, used: false, note, spacing });
     }
 
     fn end(&mut self, name: &str) {
@@ -1435,7 +1675,7 @@ impl<'r> Builder<'r> {
         if let Some(t) = self.title.take() {
             self.meta.title = t;
         }
-        (Flow { blocks, meta: self.meta, ..Default::default() }, self.page)
+        (Flow { blocks, meta: self.meta, looks: self.sheet.looks(), ..Default::default() }, self.page)
     }
 }
 
@@ -1482,7 +1722,7 @@ fn read(s: &str, images: ImageLoader, page: Option<&SectionProps>) -> (Flow, Sec
                         && b.file
                         && let Some(css) = s.get(from..lx.pos)
                     {
-                        PageRule::of_sheet(css, &mut b.page_rules);
+                        b.sheet.add(css);
                     }
                     continue;
                 }

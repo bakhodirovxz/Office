@@ -1213,7 +1213,83 @@ fn html_files_keep_their_pages() {
     assert_eq!(pages(one), [a]);
     assert_eq!(pages(&format!("{one}<br clear=all style='page-break-before:always'>{two}")), [b]);
     assert_eq!(pages(&format!("{one}<br clear=all style='page-break-before:always;mso-break-type:section-break'>{two}")), [a, b]);
+    // A picture wider than a web page's place for it stays as it is on a page of the file's own.
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    let width = |css: &str| {
+        let html = format!("<html><head>{css}</head><body><div class=B><p><img width=1000 height=100 src=\"{png}\"></p></div></body></html>");
+        let d = import("html", html.as_bytes()).unwrap().unwrap();
+        let p = d.body[0].as_para().unwrap();
+        if let Some(InlineObject::Image { w, .. }) = p.objects.first() { *w } else { 0.0 }
+    };
+    assert_eq!((width(""), width(css)), (468.0, 750.0));
     assert_eq!(pages("<div class=C><p>x</p></div>"), [[def[0][0], def[0][1], 36.0, 36.0, 36.0, 36.0]]);
+}
+
+/// Column widths, cell padding and vertical alignment of an HTML file's table. Percentages, and
+/// tables wider than the page, keep the text's width; so does what is pasted.
+#[test]
+fn html_files_keep_their_table_measures() {
+    let table = |rows: &str| format!("<table border=1>{rows}</table>");
+    let of = |d: &Document| {
+        let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
+        (t.grid.clone(), t.rows[0].cells[0].props.margins, t.rows[0].cells[0].props.valign)
+    };
+    let read = |html: &str| of(&import("html", html.as_bytes()).unwrap().unwrap());
+    let merged = table(
+        "<tr><td colspan=2 valign=bottom style='width:3in;padding:1pt 2pt 3pt 4pt'>x</td></tr><tr><td width=100>a</td><td style='width:50pt'>b</td></tr>",
+    );
+    assert_eq!(read(&merged), (vec![75.0, 50.0], Some([1.0, 4.0, 3.0, 2.0]), Some(wordcraft_doc::props::VAlign::Bottom)));
+    let even = |html: &str| {
+        let g = read(html).0;
+        g.len() == 2 && (g[0] - g[1]).abs() < 0.01 && g[0] > 150.0
+    };
+    assert!(even(&table("<tr><td width=\"20%\">a</td><td width=\"80%\">b</td></tr>")));
+    assert!(even(&table("<tr><td width=2000>a</td><td width=100>b</td></tr>")));
+    assert_eq!(of(&crate::html::import(&merged)).1, None);
+    let html = "<table border=1 align=center style='margin-left:-7pt'><tr></tr><tr style='height:30pt'><td>a</td></tr><tr height=40><td>b</td></tr><tr><td>c</td></tr></table>";
+    let d = import("html", html.as_bytes()).unwrap().unwrap();
+    let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
+    assert_eq!((t.props.indent, t.props.align), (Some(-7.0), Some(Align::Center)));
+    assert_eq!(t.rows.iter().map(|r| r.props.height).collect::<Vec<_>>(), [Some(30.0), Some(30.0), None]);
+}
+
+/// The classes and heading rules of an HTML file's style sheet: Word's normal text and headings
+/// become the document's styles, other classes the paragraph's own formatting.
+#[test]
+fn html_files_keep_their_style_sheet() {
+    use wordcraft_doc::props::LineSpacing;
+    let css = "<style><!-- /* Style Definitions */\n p.MsoNormal, li.MsoNormal\n\t{margin-top:0cm; margin-bottom:8.0pt; line-height:107%; font-size:11.0pt; font-family:\"Calibri\",sans-serif;}\nh1\n\t{margin-top:12.0pt; font-size:16.0pt; font-weight:normal;}\n.a3 {margin:0cm 1pt 2pt 36pt; font-size:9pt; text-indent:-18.0pt;}\n@media print { p.a3 {font-size:30pt;} } div p.a3 {font-size:40pt;} span.r {color:red;} --></style>";
+    let html = format!(
+        "<html><head>{css}</head><body><p class=MsoNormal>n</p><h1>h</h1><p class=a3 style='line-height:14pt'>a<span class=r>r</span></p></body></html>"
+    );
+    let d = import("html", html.as_bytes()).unwrap().unwrap();
+    let paras: Vec<&Paragraph> = d.body.iter().filter_map(|b| b.as_para()).collect();
+    let resolved = |p: &Paragraph| {
+        let (rp, rc) = (d.styles.resolve_para(&p.props), d.styles.resolve_char(p.props.style.as_deref(), &p.runs[0].props));
+        (rp, rc)
+    };
+    let (n, nc) = resolved(paras[0]);
+    assert_eq!((n.space_after, n.line_spacing, nc.size, nc.font.as_str()), (8.0, LineSpacing::Multiple(1.07), 11.0, "Calibri"));
+    assert_eq!(paras[0].runs[0].props, CharProps::default());
+    let (h, hc) = resolved(paras[1]);
+    assert_eq!((h.space_before, hc.size, hc.bold), (12.0, 16.0, false));
+    let (a, ac) = resolved(paras[2]);
+    assert_eq!((a.space_after, a.indent_left, a.indent_first, a.line_spacing, ac.size), (2.0, 36.0, -18.0, LineSpacing::AtLeast(14.0), 9.0));
+    assert!(paras[2].runs[1].props.color.is_some());
+    assert_eq!(crate::html::import(&html).styles, crate::html::import("<p>x</p>").styles);
+    let html = "<style>p.L{margin-bottom:8pt} p.LCxSpFirst{margin-bottom:0}</style><p class=LCxSpFirst>a<span style='font:bold 7.0pt \"Times New Roman\"'>b</span></p>";
+    let p = import("html", html.as_bytes()).unwrap().unwrap().body[0].as_para().unwrap().clone();
+    let b = &p.runs[1].props;
+    assert_eq!((p.props.space_after, b.size, b.font.as_deref(), b.bold), (Some(8.0), Some(7.0), Some("Times New Roman"), Some(true)));
+    // In a table and a list too.
+    let html = format!(
+        "<html><head>{css}</head><body><table border=1><tr><td><p class=MsoNormal>c</p></td></tr></table><ol><li class=MsoNormal>l</li></ol></body></html>"
+    );
+    let d = import("html", html.as_bytes()).unwrap().unwrap();
+    let cell = d.body.iter().find_map(|b| b.as_table()).unwrap().rows[0].cells[0].blocks[0].as_para().unwrap().clone();
+    assert_eq!((cell.props.space_after, cell.props.line_spacing), (Some(8.0), Some(LineSpacing::Multiple(1.07))));
+    let item = d.body.iter().filter_map(|b| b.as_para()).find(|p| p.plain_text() == "l").unwrap();
+    assert_eq!((item.props.contextual_spacing, item.props.indent_left), (Some(false), None));
 }
 
 /// A picture with parts cut off, in the text and beside it, keeps them hidden; `.html` gets what shows.
