@@ -22,6 +22,21 @@ def _zip_text(z, pat):
     return "".join(z.read(n).decode("utf-8", "replace") for n in z.namelist() if re.fullmatch(pat, n))
 
 
+def _docx_images(z):
+    """Pictures of a DOCX, without those that only an `mc:Fallback` copy for Word 2007 uses."""
+    names = z.namelist(); media = {n for n in names if n.startswith("word/media/")}; used, spare = set(), set()
+    for rels in (n for n in names if re.fullmatch(r"word/_rels/[^/]+\.rels", n)):
+        part = "word/" + rels[len("word/_rels/"):-len(".rels")]
+        s = z.read(part).decode("utf-8", "replace") if part in names else ""
+        main = re.sub(r"(?s)<mc:Fallback\b.*?</mc:Fallback>", "", s)
+        for rel in re.findall(r"<Relationship [^>]*>", z.read(rels).decode("utf-8", "replace")):
+            rid, target = re.search(r'\bId="([^"]*)"', rel), re.search(r'\bTarget="([^"]*)"', rel)
+            if rid and target:
+                ref = f'"{rid.group(1)}"'
+                (spare if ref in s and ref not in main else used).add("word/" + target.group(1))
+    return len(media - (spare - used))
+
+
 def _rtf_tables(t):
     """Tables of an RTF. A table starts at the first paragraph marked `\\intbl` (or the first `\\trowd`) and ends at the first
     ordinary paragraph (one with no `\\intbl`) after it: Word writes a row definition before some rows and not before others."""
@@ -85,7 +100,7 @@ def structure(path):
                 body = z.read("word/document.xml").decode("utf-8", "replace")
                 names = z.namelist()
                 d["paragraphs"] = _n(r"<w:p[ >]", body); d["tables"] = _n(r"<w:tbl>", body)
-                d["images"] = len([n for n in names if n.startswith("word/media/")])
+                d["images"] = _docx_images(z)
                 d["comments"] = _n(r"<w:comment ", _zip_text(z, r"word/comments\.xml"))
                 d["revisions"] = _n(r"<w:(?:ins|del) ", body)
                 d["footnotes"] = _n(r"<w:footnote (?![^>]*w:type=)", _zip_text(z, r"word/footnotes\.xml"))

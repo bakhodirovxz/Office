@@ -152,6 +152,18 @@ Stop-Process -Id $child.Id -Force
             with zipfile.ZipFile(f, "w") as z: z.writestr("word/document.xml", xml)
             self.assertEqual(S.structure(f)["merged"], 2)
 
+    def test_docx_pictures_of_a_fallback_copy_do_not_count(self):
+        import tempfile, zipfile
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "a.docx"
+            with zipfile.ZipFile(f, "w") as z:
+                z.writestr("word/document.xml", '<w:p><a:blip r:embed="r1"/><mc:Fallback><v:imagedata r:id="r2"/><v:imagedata r:id="r1"/></mc:Fallback></w:p>')
+                z.writestr("word/_rels/document.xml.rels", "".join(
+                    f'<Relationship Id="r{i}" Target="media/{i}.png"/>' for i in (1, 2, 3)))
+                for i in (1, 2, 3):
+                    z.writestr(f"word/media/{i}.png", "x")
+            self.assertEqual(S.structure(f)["images"], 2)    # not 2.png; 3.png, used by nothing seen here, still counts
+
     def test_text_loss_needs_missing_words_and_translit_pages_have_a_tolerance(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("fid_run", Path(__file__).resolve().parent / "run.py")
