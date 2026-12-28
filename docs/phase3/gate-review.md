@@ -423,7 +423,7 @@ No product code was changed in the close-out. The evidence that is not in the re
 | m6 | still open (latent) | - | `crates/uz-translit/src/engine.rs:309-316` still hard-codes 1995 for `auto` to Latin | No effect while `DEFAULT_LATIN_ALPHABET` is 1995 (`lib.rs:59`). It must be fixed before O13 flips the default. Carried (10.6) |
 | m7 | fixed | `827eced` | `docs/UPSTREAM.md:137-140`: the XDFU commands and tools; `--cmd` is `id={params}` | read |
 | m8 | fixed | `73d8e67` | `ui/app.js:99-113`, `:283-284` (`download()` in both modes, so a 404 is shown); `:371-397` (a catalog load failure is shown); `:119` (`#token=` only for https or loopback) | `converter.spec.ts:71`, `:271` |
-| m9 | deferred to Phase 8 | - | `scan.rs:53` counts only `xl/charts/chart*.xml`, so an ods with charts converted to pdf under ru loses the `pdf_en_us` note | fidelity item |
+| m9 | deferred to Phase 8 | - | `scan.rs:53` counts only `xl/charts/chart*.xml`, so an ods with charts converted to pdf under ru loses the `pdf_en_us` note | fixed 2026-12-28 (Phase 8): the ODF manifest names the charts |
 | m10 | deferred to the Phase 4 sync | - | `exec.rs:287-330`: still one CSV probe; the PDF path is not probed | re-check when the synced sheets-cli is probed |
 | m11 | fixed | `827eced` | `text.rs:59`: lossy UTF-8 when nearly all high bytes form valid sequences | `text.rs:178` |
 | m12 | fixed | `827eced`, `4b9adf6` | `audit.rs:187-215`: `<log>.lock`, `create_new`, and a stale lock is taken over by rename. `:303-311`: the `copy` line is written only after the mark is produced | `audit.rs:509` |

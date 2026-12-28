@@ -133,6 +133,7 @@ fn wants_content(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n == "word/document.xml"
         || n == "content.xml"
+        || n == "meta-inf/manifest.xml"
         || n == "styles.xml"
         || ((n.starts_with("word/header") || n.starts_with("word/footer")) && n.ends_with(".xml"))
 }
@@ -234,6 +235,12 @@ fn content_features(scan: &mut Scan, kept: &[(String, Vec<u8>, bool)]) {
                 );
                 add(scan, "images", c(&[b"<draw:image"]));
             }
+            // an ODF chart is an object folder with any name; the manifest gives its type
+            "meta-inf/manifest.xml" => add(
+                scan,
+                "charts",
+                c(&[b"\"application/vnd.oasis.opendocument.chart\""]),
+            ),
             "styles.xml" => add(
                 scan,
                 "headers_footers",
@@ -804,6 +811,11 @@ mod tests {
                     "styles.xml",
                     "<office:styles><style:header-style/><style:header><text:p/></style:header><style:footer-left/></office:styles>",
                 ),
+                (
+                    "META-INF/manifest.xml",
+                    "<manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/>\
+                     <manifest:file-entry manifest:full-path=\"Object 1/\" manifest:media-type=\"application/vnd.oasis.opendocument.chart\"/>",
+                ),
             ],
         );
         let s = scan(&odt).unwrap();
@@ -811,6 +823,7 @@ mod tests {
         assert_eq!(
             feats(&s),
             [
+                ("charts", 1),
                 ("comments", 1),
                 ("footnotes", 1),
                 ("headers_footers", 1),
