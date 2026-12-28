@@ -391,13 +391,7 @@ fn the_wp9_loss_rows_warn_through_convert_only_when_the_feature_is_there() {
     let r = s.convert(&odt, Target::Html);
     let mut got = codes(&r);
     got.sort();
-    assert_eq!(
-        got,
-        [
-            "comments_dropped",
-            "headers_footers_dropped"
-        ]
-    );
+    assert_eq!(got, ["comments_dropped", "headers_footers_dropped"]);
     // rtf: a scanned file only gets the rows it has features for; and a real one with a comment says so
     let rtf = s.file("a.rtf", b"{\\rtf1\\ansi {\\*\\annotation c} text\\par}");
     assert_eq!(codes(&s.convert(&rtf, Target::Html)), ["comments_dropped"]);
