@@ -1825,11 +1825,50 @@ fn flow_paras_in(ctx: &FlowCtx<'_>, p: &Paragraph, table: Option<&CellText>) -> 
     done
 }
 
+/// The text of the shapes in `p`, and the pictures grouped with them, for the formats that can't draw
+/// them: after the paragraph, in order. Word leaves them out of plain text.
+fn drawn_blocks(ctx: &FlowCtx<'_>, p: &Paragraph, depth: usize, out: &mut Vec<FBlock>) {
+    fn walk(ctx: &FlowCtx<'_>, obj: &InlineObject, member: bool, depth: usize, out: &mut Vec<FBlock>) {
+        match obj {
+            InlineObject::Shape { story: Some(id), .. } => {
+                let Some(part) = ctx.doc.parts.get(id) else { return };
+                let text = flow_blocks(ctx, &part.blocks, depth + 1, None);
+                if !text.iter().all(|b| matches!(b, FBlock::Para(p) if p.inlines.is_empty())) {
+                    out.extend(text);
+                }
+            }
+            InlineObject::Image { media, w, h, alt, .. } if member => {
+                if let Some(data) = ctx.doc.media.get(media) {
+                    let img = Img { data: data.clone(), ext: media_ext(media, data), w: *w, h: *h, alt: alt.clone() };
+                    out.push(FBlock::Para(Para { inlines: vec![Inline::Image(img)], ..Default::default() }));
+                }
+            }
+            InlineObject::Group { children, .. } => children.iter().for_each(|c| walk(ctx, &c.obj, true, depth, out)),
+            _ => {}
+        }
+    }
+    let mut objects = p.objects.iter();
+    for (range, props) in p.run_ranges() {
+        let gone = props.hidden.unwrap_or(false) || props.del.is_some();
+        for _ in p.text.get(range).unwrap_or_default().chars().filter(|c| *c == OBJ) {
+            let Some(o) = objects.next() else { return };
+            if !gone && !o.frame().is_some_and(|(_, _, f)| f.hidden) {
+                walk(ctx, o, false, depth, out);
+            }
+        }
+    }
+}
+
 fn flow_blocks(ctx: &FlowCtx<'_>, bl: &Blocks, depth: usize, cell: Option<&CellText>) -> Vec<FBlock> {
     let mut out = Vec::new();
     for b in bl {
         match &**b {
-            Block::Para(p) => out.extend(flow_paras_in(ctx, p, cell).into_iter().map(FBlock::Para)),
+            Block::Para(p) => {
+                out.extend(flow_paras_in(ctx, p, cell).into_iter().map(FBlock::Para));
+                if ctx.looks.is_none() && depth < MAX_DEPTH {
+                    drawn_blocks(ctx, p, depth, &mut out);
+                }
+            }
             Block::Table(t) if depth < MAX_DEPTH => out.push(FBlock::Table(flow_table(ctx, t, depth))),
             Block::Table(t) => {
                 for r in &t.rows {

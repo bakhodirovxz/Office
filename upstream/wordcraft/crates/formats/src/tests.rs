@@ -1047,6 +1047,18 @@ fn drawings_are_read_back() {
     }
     let want = all(&doc);
     assert_eq!(want.len(), 6);
+    // Formats that can't draw keep the text, after the paragraph.
+    let mut hidden = doc.clone();
+    if let wordcraft_doc::Block::Para(p) = std::sync::Arc::make_mut(&mut hidden.body[0]) {
+        p.objects.iter_mut().filter_map(|o| o.float_mut()).for_each(|f| f.hidden = true);
+    }
+    assert_eq!(String::from_utf8(crate::txt::export(&hidden)).unwrap(), "body\r\n");
+    let plain = String::from_utf8(crate::txt::export(&doc)).unwrap();
+    assert!(plain.starts_with("body\r\n") && plain.contains("Ўзбек\r\n") && plain.contains("two\r\n") && plain.lines().count() == 3, "{plain:?}");
+    for ext in ["html", "md", "tex"] {
+        let file = String::from_utf8(crate::export(ext, &doc).unwrap().unwrap()).unwrap();
+        assert!(file.contains("Ўзбек") && file.contains("two"), "{ext}: {file}");
+    }
     for ext in ["rtf", "odt"] {
         let mut d = doc.clone();
         for round in 1..=2 {
