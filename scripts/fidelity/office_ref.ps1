@@ -76,6 +76,7 @@ try {
         }
         $r.ms = $sw.ElapsedMilliseconds
         [void]$results.Add($r)
+        if ($Progress) { [IO.File]::AppendAllText($Progress, (ConvertTo-Json -InputObject $r -Compress) + "`n", (New-Object Text.UTF8Encoding $false)) }
     }
 } finally {
     Stop-Mine $oa $mypid
