@@ -6,8 +6,8 @@ no internet connection, and has Uzbek built in: a Latin <-> Cyrillic translitera
 (ö ğ ş ç), and a user interface in Uzbek Latin, Uzbek Cyrillic, Russian and English. An add-in brings the same transliteration to
 Microsoft Word, Excel and PowerPoint.
 
-Open source under MIT OR Apache-2.0. **Status: stable, version 1.0.1.** What is not available or not proven yet is
-listed in the release notes ([1.0.1](docs/release/1.0.1.md), [1.0.0](docs/release/1.0.0.md)) and under [Project status](#project-status-and-roadmap).
+Open source under MIT OR Apache-2.0. **Status: stable, version 1.0.2.** What is not available or not proven yet is
+listed in the release notes ([1.0.2](docs/release/1.0.2.md), [1.0.1](docs/release/1.0.1.md), [1.0.0](docs/release/1.0.0.md)) and under [Project status](#project-status-and-roadmap).
 
 **[Code signing policy](CODE-SIGNING-POLICY.md)**: releases are not code-signed yet; verify downloads against `SHA256SUMS`.
 
@@ -131,13 +131,13 @@ Authoring and administration guide: [docs/plugins.md](docs/plugins.md).
 
 | What | Version | Download | Size |
 |---|---|---|---|
-| Desktop suite (Windows 10/11, x64) | 1.0.1 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-1.0.1-setup.exe), [MSI](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-1.0.1-x64.msi) | 224 MB, 223 MB |
-| Document server (Docker image, x64) | 1.0.1 | [hoshiya-docserver-1.0.1.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-docserver-1.0.1.tar.gz) | 236 MB |
-| Converter service (Docker image, x64) | 1.0.1 | [hoshiya-converter-1.0.1.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.1/hoshiya-converter-1.0.1.tar.gz) | 89 MB |
+| Desktop suite (Windows 10/11, x64) | 1.0.2 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-1.0.2-setup.exe), [MSI](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-1.0.2-x64.msi) | 224 MB, 223 MB |
+| Document server (Docker image, x64) | 1.0.2 | [hoshiya-docserver-1.0.2.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-docserver-1.0.2.tar.gz) | 236 MB |
+| Converter service (Docker image, x64) | 1.0.2 | [hoshiya-converter-1.0.2.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-converter-1.0.2.tar.gz) | 89 MB |
 | Office add-in (Word, Excel, PowerPoint 2010+) | 0.2.2 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-setup.exe), [MSI](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-x64.msi) | 1.4 MB, 724 KB |
 | Windows keyboard for the 2026 Uzbek Latin alphabet (sh → ş, ch → ç, o' → ö, g' → ğ as you type) | 0.4.1 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-setup.exe), [MSI x64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-x64.msi), [MSI ARM64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-arm64.msi) | 1.5 MB, 332 KB, 460 KB |
 
-Release notes and checksums: [suite 1.0.1](https://github.com/bakhodirovxz/Office/releases/tag/v1.0.1),
+Release notes and checksums: [suite 1.0.2](https://github.com/bakhodirovxz/Office/releases/tag/v1.0.2),
 [add-in 0.2.2](https://github.com/bakhodirovxz/Office/releases/tag/addin-v0.2.2),
 [keyboard 0.4.1](https://github.com/bakhodirovxz/Office/releases/tag/keyboard-v0.4.1) (each has a `SHA256SUMS` file). The images are loaded with
 `docker load`; they are not in a registry yet. Server installation: [docs/ops/install.md](docs/ops/install.md). The Android app is not a public download.
@@ -179,7 +179,7 @@ Hoshiya is built in phases, each ending with a review gate. Current state, from 
 | 7 | Plugins (Docs, Sheets, Slides) | done (gate passed 2026-12-12) |
 | 8 | Fidelity with Microsoft Office files | continuous, alongside the other phases |
 | 9 | Real-time co-editing (Docs, through the document server) | done (gate passed 2026-12-18) |
-| 10 | Release and operations: images, installer, operator guide, security review, release notes | done on virtual machines (gate passed 2026-12-26, [report](docs/phase10/gate-review.md)); 1.0.0 released, 1.0.1 fixes a text loss in co-editing |
+| 10 | Release and operations: images, installer, operator guide, security review, release notes | done on virtual machines (gate passed 2026-12-26, [report](docs/phase10/gate-review.md)); 1.0.0 released, 1.0.1 fixes a text loss in co-editing, 1.0.2 is closer to Office files |
 
 Not available yet: macOS, Linux and iOS desktop apps; co-editing in Sheets and Slides; signed installers; an Android app for the public;
 PDF plugins; a plugin administration page (administrators control plugins by configuration file). Priorities are fidelity with Microsoft Office files first, then mobile, then co-editing. Fidelity is checked
