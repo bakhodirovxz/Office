@@ -1276,8 +1276,12 @@ impl<'r> Builder<'r> {
             }
         }
         if p.inlines.len() == 1 && p.text() == "\u{00A0}" {
-            // `<p>&nbsp;</p>`: an empty paragraph on purpose.
-            p.inlines.clear();
+            // `<p>&nbsp;</p>`: an empty paragraph on purpose, as tall as the space would be.
+            if let Some(Inline::Text(_, f)) = p.inlines.pop()
+                && f != Fmt::default()
+            {
+                p.mark = Some(Box::new(f));
+            }
             self.para_cont = false;
             self.container().push(FBlock::Para(p));
             return;
@@ -2457,6 +2461,13 @@ mod tests {
         assert_eq!(kern(""), Some(0.0));
         assert_eq!(kern("p.MsoNormal{font-size:11pt}"), Some(0.0));
         assert_eq!(kern("p.MsoNormal{font-size:11pt;mso-font-kerning:1.0pt}"), Some(1.0));
+    }
+
+    #[test]
+    fn an_empty_paragraph_keeps_the_size_of_its_space() {
+        let doc = import("<p>a</p><p><span style='font-size:14pt;font-family:Arial'>&nbsp;</span></p><p>b</p>");
+        let p = doc.body[1].as_para().unwrap();
+        assert_eq!((p.text.to_string().as_str(), p.mark.size, p.mark.font.as_deref()), ("", Some(14.0), Some("Arial")));
     }
 
     #[test]
