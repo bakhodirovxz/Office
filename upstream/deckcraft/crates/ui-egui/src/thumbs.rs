@@ -238,7 +238,7 @@ pub fn slide_menu(app: &mut SlideApp, ui: &mut Ui, i: usize) {
         let _ = app.run("section.add", json!({"at": i}));
         ui.close();
     }
-    ui.menu_button("Layout", |ui| {
+    ui.menu_button(crate::i18n::t("Layout"), |ui| {
         let layouts: Vec<(String, u32)> = app
             .session
             .active()
