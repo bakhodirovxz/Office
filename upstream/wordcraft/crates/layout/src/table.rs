@@ -566,7 +566,8 @@ pub fn layout_table(ctx: &mut Ctx, story: StoryRef, t: &Table, path: &[u32], ava
             // border): the border's width sits on top of the cell margin.
             let band = |b: Option<Border>| b.filter(Border::is_visible).map_or(0.0, |b| b.width.clamp(0.0, 12.0));
             let (band_t, band_b) = (band(borders.top), if ri + 1 == nrows { band(borders.bottom) } else { 0.0 });
-            // A shared edge painted by the row above still clears this cell's text and minimum.
+            // A shared edge painted by the row above still clears this cell's text and minimum, but
+            // takes the room of the top margin first (Word 2007 to 365).
             let band_t = if band_t > 0.0 || cell.props.vmerge == VMerge::Continue {
                 band_t
             } else {
@@ -580,7 +581,7 @@ pub fn layout_table(ctx: &mut Ctx, story: StoryRef, t: &Table, path: &[u32], ava
                                 t.grid_col(ri, ci) == above.g && row.cells.get(ci).is_some_and(|c| c.props.vmerge == VMerge::Continue)
                             })
                     })
-                    .map(|above| band(above.borders.bottom))
+                    .map(|above| band(above.borders.bottom) - margins[0])
                     .fold(0.0, f32::max)
             };
             let insets = margins[0] + margins[2] + band_t + band_b;

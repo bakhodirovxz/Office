@@ -3872,6 +3872,30 @@ fn at_least_rows_add_cell_margins_and_border_bands() {
     assert!((tops[0] - (72.0 + 0.5 + 5.0)).abs() < 0.01, "first cell text at {}", tops[0]);
 }
 
+/// Word: a border only the row above draws takes the room of the top margin below it first; one
+/// the cell names itself sits on top of the margin.
+#[test]
+fn the_border_of_the_row_above_uses_up_the_top_margin() {
+    let pitch = |margin: f32, own_top: bool| {
+        let mut d = Document::from_text("");
+        let mut t = Table::new(2, 1, 200.0);
+        t.props.style = None;
+        t.props.cell_margins = Some([margin, 5.4, 0.0, 5.4]);
+        let line = Some(wordcraft_doc::props::Border::single(3.0));
+        for (r, text) in t.rows.iter_mut().zip(["one", "two"]) {
+            r.cells[0].props.borders = Some(Borders { top: line.filter(|_| own_top), bottom: line, ..Default::default() });
+            r.cells[0].blocks = vec![wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(text, Default::default()))];
+        }
+        d.body = vec![std::sync::Arc::new(wordcraft_doc::Block::Table(t))];
+        let tops = line_tops(&lay(&d));
+        tops[1] - tops[0]
+    };
+    let line = pitch(0.0, false) - 3.0;
+    for (margin, own, extra) in [(1.0, false, 3.0), (4.0, false, 4.0), (0.0, true, 3.0), (4.0, true, 7.0)] {
+        assert!((pitch(margin, own) - line - extra).abs() < 0.01, "margin {margin}, own top {own}: {}", pitch(margin, own) - line);
+    }
+}
+
 /// Word gives every cell in a row the row's largest top and bottom margins: a cell without its
 /// own lines up with a neighbour that has them, and the row is as tall as if all had them.
 #[test]
