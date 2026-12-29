@@ -39,6 +39,20 @@ fn page(h: &egui_kittest::Harness<'static, SheetApp>) -> Option<&'static str> {
     h.state().backstage.as_ref().map(|b| b.page.id())
 }
 
+/// It opened a window that grew with the list, past both ends of the screen and out of reach.
+#[test]
+fn the_home_button_opens_the_home_page_however_many_recent_workbooks() {
+    let mut h = harness(Services::default());
+    h.state_mut().ui.recent = (0..20).map(|i| format!("C:\\Users\\User\\Downloads\\A rather long name of a workbook {i}.xlsx")).collect();
+    h.run_steps(2);
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Home").min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(page(&h), Some("home"));
+    let blank = h.get_by_role_and_label(egui::accesskit::Role::Button, "Blank workbook").rect();
+    assert!(blank.top() >= 0.0 && blank.bottom() <= 800.0, "{blank:?}");
+}
+
 #[test]
 fn new_and_open_from_the_file_tab_keep_the_ribbon_as_it_was() {
     let opened = Arc::new(Mutex::new(0));
@@ -106,6 +120,20 @@ fn save_actions_include_the_cell_draft_and_close_keeps_the_unsaved_prompt() {
     assert_eq!(h.state().session.documents().len(), 1);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveChanges"));
     assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(123.0));
+}
+
+#[test]
+fn the_save_question_and_find_are_in_the_language_of_the_interface() {
+    let mut h = harness(Services::default());
+    h.state_mut().ui.language = gridcraft_ui_egui::i18n::Language::PtBr;
+    h.state_mut().open_dialog("saveChanges", serde_json::json!({"title": "Book1"}));
+    h.run_steps(3);
+    h.get_by_label("Deseja salvar as alterações feitas em Book1?");
+    h.get_by_label("Não Salvar");
+    h.state_mut().dialog = None;
+    h.state_mut().open_dialog("find", serde_json::json!({}));
+    h.run_steps(3);
+    assert!(h.query_by_label("Find Next").is_none());
 }
 
 #[test]

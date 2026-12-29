@@ -37,8 +37,8 @@ fn count(h: &Harness, label: &str) -> usize {
 }
 
 fn tap_tab(h: &mut Harness, tab: &str) {
-    // The tab row is drawn first: its button comes before any of the card's with the same name.
-    h.query_all_by_role_and_label(egui::accesskit::Role::Button, tab).next().expect("the tab").click();
+    // The tab row is drawn first: its button comes before any of the card's with the same name, and after the title bar's Home button.
+    h.query_all_by_role_and_label(egui::accesskit::Role::Button, tab).nth(usize::from(tab == "Home")).expect("the tab").click();
     h.run_steps(3);
 }
 
