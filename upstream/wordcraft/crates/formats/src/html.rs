@@ -748,6 +748,7 @@ fn apply_style(css: &str, f: &mut Fmt, align: &mut Option<Align>, preserve: &mut
                     f.size = Some(p);
                 }
             }
+            "mso-font-kerning" => f.metrics.kern = css_len_pt(v).map(|k| k.clamp(0.0, 1638.0)).or(f.metrics.kern),
             // `italic bold 12pt/15pt Arial, sans-serif`
             "font" => {
                 let mut rest = v;
@@ -1064,7 +1065,7 @@ impl Sheet {
         if self.is_web() {
             // What Word gives a web page that says nothing of it.
             let rule = |name: &str| self.rules.get(name).map_or("", String::as_str);
-            let (_, mut text) = look(Kind::Normal, &format!("font-family:Times New Roman;font-size:12pt;line-height:1;{}", rule("body")));
+            let (_, mut text) = look(Kind::Normal, &format!("font-family:Times New Roman;font-size:12pt;line-height:1;{NO_KERNING}{}", rule("body")));
             text.spacing = model::Spacing { before: Some(0.0), after: Some(0.0), line: text.spacing.line, ..Default::default() };
             let headings = (1..=6u8).zip(["24", "18", "13.5", "12", "10", "7.5"]).map(|(n, size)| {
                 let css = format!("font-size:{size}pt;{}", rule(&format!("h{n}")));
@@ -1088,7 +1089,7 @@ impl Sheet {
             return model::Looks(all);
         }
         // Word names no line spacing when it is single.
-        let normal = self.rules.get(NORMAL_RULE).map(|css| look(Kind::Normal, &format!("line-height:1;{css}")));
+        let normal = self.rules.get(NORMAL_RULE).map(|css| look(Kind::Normal, &format!("line-height:1;{NO_KERNING}{css}")));
         let headings = (1..=6).filter_map(|n| self.rules.get(&format!("h{n}")).map(|css| look(Kind::Heading(n), css)));
         model::Looks(normal.into_iter().chain(headings).collect())
     }
@@ -1097,6 +1098,8 @@ impl Sheet {
 /// The class of normal text in Word's files.
 const NORMAL_CLASS: &str = "MsoNormal";
 const NORMAL_RULE: &str = "p.MsoNormal";
+/// Word kerns the text of a file only when the file asks for it; our new documents are kerned.
+const NO_KERNING: &str = "mso-font-kerning:0pt;";
 
 /// The level of a heading element.
 fn heading(name: &str) -> Option<u8> {
@@ -2442,6 +2445,18 @@ mod tests {
         );
         let [top, right, ..] = sides("border-top:3pt double blue", line).unwrap_or_default();
         assert_eq!((top, right), (Some((Double, 1.0, true)), Some((Single, 0.75, false))));
+    }
+
+    #[test]
+    fn a_files_text_is_kerned_only_when_it_asks() {
+        let kern = |head: &str| {
+            let html = format!("<html><head><style>{head}</style></head><body><p class=MsoNormal>a</p></body></html>");
+            let doc = import_on(&html, &|_| None, &SectionProps::default());
+            doc.styles.default_chr.kern
+        };
+        assert_eq!(kern(""), Some(0.0));
+        assert_eq!(kern("p.MsoNormal{font-size:11pt}"), Some(0.0));
+        assert_eq!(kern("p.MsoNormal{font-size:11pt;mso-font-kerning:1.0pt}"), Some(1.0));
     }
 
     #[test]
