@@ -345,10 +345,27 @@ the format list once and does not ask again, so one lost answer would look like 
 upgrade, 11 of 11 user values kept at every step, 0.7.0 over 1.0.1 refused. `msi-test.ps1 -NoAlways`: 0 failed checks.
 Not repeated: Windows 10, the fresh-server VM of section 15, the ten-minute run with three editors. No APK: 1.0.0 stays.
 
+## 18. The 1.0.2 candidate (2026-12-29, `phase-10` cbc43ae1)
+
+Everything was rebuilt from cbc43ae1 (later commits change documents only). Images `950576ac933e` (docserver) and `1d6f7299392a`
+(converter); MSI SHA-256 `22d390c6...7b4e82`, setup EXE `23b19aad...248579`.
+
+**Images, Docker on the host:** `rehearse-generic.sh` 9 of 9 on https, http and behind nginx; `rehearse-dropin.sh` behind Traefik 67 of 67;
+upgrade 1.0.1 to 1.0.2 under two people passed. Trivy: 0 High or Critical with a fix available in either image.
+
+**CI jobs on this PC:** all 32 steps passed at the first run (four web builds, MSI, images, tests, lints, deny, notices, fidelity, sizes,
+co-edit, shell, document server, plugins, web-smoke). Engine tests: Docs 3,590, Sheets 1,847, Slides 1,787 passed, 0 failed; 8 tests that fail
+upstream are quarantined as before. The PDF engine tests were not run: the PDF engine did not change. Smallest web size reserve: Sheets, 6,543 B.
+
+**Windows 11 VM:** 1.0.1, then 1.0.2 over it: exit 0. Published 0.7.0, 1.0.2 over it, back to 0.7.0: 0 of 7 settings files changed by the
+upgrade, 11 of 11 user values kept at every step, 0.7.0 over 1.0.2 refused. `msi-test.ps1 -NoAlways`: 0 failed checks. Setup EXE: over the
+1.0.1 MSI, over its own MSI, over itself and alone exit 0; 54 tries to write or move the unpacked MSI, 0 succeeded; nothing left in `%TEMP%`.
+Not repeated: Windows 10, the fresh-server VM of section 15, the policy test of section 16. No APK: 1.0.0 stays.
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
-- An upgrade under people editing, other than two people in one docx (0.9.1 to 0.9.2, section 12; 0.9.2 to 1.0.0, section 15; 1.0.0 to 1.0.1, section 17).
+- An upgrade under people editing, other than two people in one docx (0.9.1 to 0.9.2, section 12; 0.9.2 to 1.0.0, section 15; 1.0.0 to 1.0.1, section 17; 1.0.1 to 1.0.2, section 18).
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).

@@ -131,8 +131,8 @@ Authoring and administration guide: [docs/plugins.md](docs/plugins.md).
 
 | What | Version | Download | Size |
 |---|---|---|---|
-| Desktop suite (Windows 10/11, x64) | 1.0.2 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-1.0.2-setup.exe), [MSI](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-1.0.2-x64.msi) | 224 MB, 223 MB |
-| Document server (Docker image, x64) | 1.0.2 | [hoshiya-docserver-1.0.2.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-docserver-1.0.2.tar.gz) | 236 MB |
+| Desktop suite (Windows 10/11, x64) | 1.0.2 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-1.0.2-setup.exe), [MSI](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-1.0.2-x64.msi) | 224 MB, 224 MB |
+| Document server (Docker image, x64) | 1.0.2 | [hoshiya-docserver-1.0.2.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-docserver-1.0.2.tar.gz) | 234 MB |
 | Converter service (Docker image, x64) | 1.0.2 | [hoshiya-converter-1.0.2.tar.gz](https://github.com/bakhodirovxz/Office/releases/download/v1.0.2/hoshiya-converter-1.0.2.tar.gz) | 89 MB |
 | Office add-in (Word, Excel, PowerPoint 2010+) | 0.2.2 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-setup.exe), [MSI](https://github.com/bakhodirovxz/Office/releases/download/addin-v0.2.2/hoshiya-office-addin-0.2.2-x64.msi) | 1.4 MB, 724 KB |
 | Windows keyboard for the 2026 Uzbek Latin alphabet (sh → ş, ch → ç, o' → ö, g' → ğ as you type) | 0.4.1 | [setup EXE](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-setup.exe), [MSI x64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-x64.msi), [MSI ARM64](https://github.com/bakhodirovxz/Office/releases/download/keyboard-v0.4.1/hoshiya-keyboard-0.4.1-arm64.msi) | 1.5 MB, 332 KB, 460 KB |
