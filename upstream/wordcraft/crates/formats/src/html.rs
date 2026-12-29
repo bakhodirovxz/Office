@@ -530,6 +530,8 @@ struct TableB {
     /// The border around the table, and the one its `border` attribute gives each cell.
     borders: Option<Borders>,
     cell_border: Option<Border>,
+    /// Half the space between the cells, points.
+    spacing: Option<f32>,
 }
 
 impl TableB {
@@ -1445,6 +1447,7 @@ impl<'r> Builder<'r> {
                             // Its borders are its own, not a table style's.
                             ft.borderless = true;
                             ft.borders = t.borders;
+                            ft.cell_spacing = t.spacing;
                             ft.margins = Some([t.padding; 4]);
                             ft.width = t.width.filter(|w| !matches!(w, Width::Points(w) if *w > most));
                             ft.fit = t.grid.len() != ft.cols();
@@ -1763,7 +1766,10 @@ impl<'r> Builder<'r> {
                 let float = if self.file { table_float(&side, own) } else { None };
                 // Of a table the text flows around, the margins are its distance from the text.
                 let indent = css_sides(own, "margin")[3].filter(|v| self.file && float.is_none() && v.abs() <= 1584.0);
-                let ruled = attr(attrs, "border").is_some_and(|b| b.trim().parse::<f32>().map_or(b.trim().is_empty(), |n| n > 0.0));
+                let css = self.sheet.of_web(name, attr(attrs, "class").unwrap_or(""), own);
+                let collapse = css_value(&css, "border-collapse").is_some_and(|v| v.eq_ignore_ascii_case("collapse"));
+                let pixels = attr(attrs, "border").and_then(|b| if b.trim().is_empty() { Some(1.0) } else { b.trim().parse::<f32>().ok() });
+                let ruled = pixels.filter(|_| self.file).filter(|n| *n > 0.0);
                 self.tables.push(TableB {
                     rows: Vec::new(),
                     row: None,
@@ -1777,8 +1783,12 @@ impl<'r> Builder<'r> {
                     float,
                     width: css_width(attrs).filter(|_| self.file),
                     padding: attr(attrs, "cellpadding").and_then(css_len_pt).map_or(0.75, |v| v.clamp(0.0, 144.0)),
-                    borders: css_borders(own, None).filter(|_| self.file),
-                    cell_border: (self.file && ruled).then(|| Border::single(0.75)),
+                    // Cells that share their borders draw the attribute's; spaced ones have the table's around them.
+                    borders: css_borders(own, ruled.filter(|_| !collapse).map(|n| Border::single((n * 0.75).min(12.0)))).filter(|_| self.file),
+                    cell_border: ruled.map(|_| Border::single(0.75)),
+                    // Two pixels when it doesn't say, as in browsers; Word knows no `border-spacing`.
+                    spacing: (self.file && !collapse)
+                        .then(|| attr(attrs, "cellspacing").and_then(css_len_pt).map_or(0.75, |v| v.clamp(0.0, 144.0) / 2.0)),
                 })
             }
             ElKind::Tr => {
@@ -2450,6 +2460,28 @@ mod tests {
         );
         let [top, right, ..] = sides("border-top:3pt double blue", line).unwrap_or_default();
         assert_eq!((top, right), (Some((Double, 1.0, true)), Some((Single, 0.75, false))));
+    }
+
+    #[test]
+    fn a_files_table_has_spaced_cells_unless_its_borders_collapse() {
+        let spacing = |head: &str, table: &str| {
+            let html = format!("<html><head><style>{head}</style></head><body><table {table}><tr><td>a</td></tr></table></body></html>");
+            let doc = import_on(&html, &|_| None, &SectionProps::default());
+            doc.body.iter().find_map(|b| b.as_table()).unwrap().props.cell_spacing
+        };
+        let around = |table: &str| {
+            let html = format!("<html><body><table {table}><tr><td>a</td></tr></table></body></html>");
+            let doc = import_on(&html, &|_| None, &SectionProps::default());
+            doc.body.iter().find_map(|b| b.as_table()).unwrap().props.borders.and_then(|b| b.top).map(|b| b.width)
+        };
+        assert_eq!((around("border=4"), around("border"), around("")), (Some(3.0), Some(0.75), None));
+        assert_eq!((around("border=4 style='border:1pt solid red'"), around("border=4 style='border-collapse:collapse'")), (Some(1.0), None));
+        assert_eq!(spacing("", ""), Some(0.75));
+        assert_eq!(spacing("", "cellspacing=8"), Some(3.0));
+        assert_eq!(spacing("", "cellspacing=0"), Some(0.0));
+        assert_eq!(spacing("", "cellspacing=8 style='border-collapse:collapse'"), None);
+        assert_eq!(spacing("table{border-collapse:collapse}", ""), None);
+        assert_eq!(spacing("table.MsoNormalTable{border-collapse:collapse}", "class=MsoNormalTable"), None);
     }
 
     #[test]

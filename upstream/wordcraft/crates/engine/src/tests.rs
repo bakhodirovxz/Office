@@ -5556,7 +5556,8 @@ fn html_table_columns_are_settled_on_opening() {
         <td><table><tr><td>a</td><td>nested words</td></tr></table></td></tr></table>";
     let d = crate::io::open_bytes("a.html", html).unwrap();
     let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
-    assert!((t.grid.iter().sum::<f32>() - 300.0).abs() < 0.1 && t.grid[1] > 3.0 * t.grid[0], "{:?}", t.grid);
+    // The table's 300pt, less the 1.5pt beside each column.
+    assert!((t.grid.iter().sum::<f32>() - 295.5).abs() < 0.1 && t.grid[1] > 3.0 * t.grid[0], "{:?}", t.grid);
     let nested = t.rows[1].cells[1].blocks.iter().find_map(|b| b.as_table()).unwrap();
     assert!(nested.grid[1] > 3.0 * nested.grid[0] && nested.grid.iter().sum::<f32>() < t.grid[1], "{:?}", nested.grid);
 }

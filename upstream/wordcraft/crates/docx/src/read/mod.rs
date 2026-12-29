@@ -192,6 +192,8 @@ pub(crate) fn read_opened(pkg: &Package) -> Result<Document, DocxError> {
     } else {
         r.doc.styles.default_chr = r.word_chr_defaults();
         r.doc.styles.default_para = word_para_defaults();
+        // No table style either: Word gives such a file's tables no cell margins of its own.
+        r.doc.styles.styles.retain(|s| s.kind != StyleKind::Table);
     }
     if let Some(p) = part(rt::NUMBERING) {
         lenient("numbering", r.read_numbering(&p));

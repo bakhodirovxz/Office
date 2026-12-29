@@ -9762,3 +9762,60 @@ fn caret_height_ignores_line_spacing() {
         assert!((single - wide).abs() < 0.01, "{spacing:?}: single {single}, wide {wide}");
     }
 }
+
+/// Spaced cells as Word places them: the spaces come out of the table's width, or on top of its
+/// columns when it has none, and each cell has its own borders inside the table's.
+#[test]
+fn spaced_cells_have_their_own_borders() {
+    let laid = |spacing: Option<f32>, width: Option<f32>| {
+        let mut t = Table::new(2, 2, 175.0);
+        t.props.style = None;
+        t.grid = vec![75.0, 100.0];
+        t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| c.props.width = None);
+        t.props.fixed = true;
+        t.props.width = width;
+        t.props.cell_spacing = spacing;
+        t.props.cell_margins = Some([2.0, 4.0, 2.0, 4.0]);
+        let line = Some(Border::single(1.0));
+        t.props.borders = Some(Borders { between: line, inside_v: line, ..Borders::all(Border::single(1.0)) });
+        let mut d = Document::new();
+        d.body = vec![std::sync::Arc::new(Block::Table(t)), wordcraft_doc::para_block(wordcraft_doc::Paragraph::default())];
+        let l = lay(&d);
+        let (mut cells, mut upright) = (Vec::new(), Vec::new());
+        for it in &l.pages[0].items {
+            match it {
+                Placed::Cell { rect, .. } => cells.push(*rect),
+                Placed::Rule { x0, x1, .. } if x0 == x1 => upright.push(*x0),
+                _ => {}
+            }
+        }
+        upright.sort_by(f32::total_cmp);
+        upright.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        let after = l.caret(&Pos::body(1, 0)).unwrap().top;
+        (cells, upright, after)
+    };
+    let near = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02);
+    let (tight, shared, below) = laid(None, Some(175.0));
+    assert_eq!(shared.len(), 3);
+    let (cells, own, after) = laid(Some(5.0), Some(175.0));
+    let left = own[0];
+    let at: Vec<f32> = own.iter().map(|x| x - left).collect();
+    assert!(near(&at, &[0.0, 10.5, 71.64, 82.64, 164.5, 175.0]), "{at:?}");
+    // Between the rows the space and both cells' borders; around them the table's border too.
+    let line = tight[2].y - tight[0].y - 5.0;
+    assert!(near(&[cells[2].y - cells[0].y], &[line + 4.0 + 2.0 + 10.0]), "{cells:?}");
+    assert!(near(&[after - below], &[30.0 + 2.0 + 4.0 - 3.0]), "{after} {below}");
+    let (_, own, _) = laid(Some(5.0), None);
+    assert!(near(&[own[5] - own[0], own[2] - own[1]], &[205.0, 74.0]), "{own:?}");
+    // Growing for the spaces ends at the text's width.
+    let room = wordcraft_doc::section::SectionProps::default().text_width();
+    let mut t = Table::new(1, 2, room);
+    t.props.cell_spacing = Some(5.0);
+    let mut d = Document::new();
+    d.body = vec![std::sync::Arc::new(Block::Table(t)), wordcraft_doc::para_block(wordcraft_doc::Paragraph::default())];
+    let laid_out = lay(&d);
+    let cells = laid_out.pages[0].items.iter().filter_map(|it| if let Placed::Cell { rect, .. } = it { Some(rect.w) } else { None });
+    assert!((cells.sum::<f32>() - (room - 30.0)).abs() < 0.1);
+    // No space at all still means two borders side by side.
+    assert_eq!(laid(Some(0.0), Some(175.0)).1.len(), 6);
+}

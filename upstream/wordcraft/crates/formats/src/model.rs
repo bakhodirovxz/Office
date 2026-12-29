@@ -617,6 +617,8 @@ pub struct FTable {
     pub borderless: bool,
     /// The table's own borders.
     pub borders: Option<wordcraft_doc::props::Borders>,
+    /// Half the space between its cells, points; `None` for cells that share their borders.
+    pub cell_spacing: Option<f32>,
     /// The table's left edge from the margin, points.
     pub indent: Option<f32>,
     pub align: Option<Align>,
@@ -1216,6 +1218,7 @@ impl<'a> Builder<'a> {
             tb.grid = t.widths.iter().map(|w| w.clamp(6.0, 1584.0)).collect();
         }
         tb.props.borders = t.borders;
+        tb.props.cell_spacing = t.cell_spacing;
         tb.props.indent = t.indent;
         tb.props.align = t.align;
         tb.props.cell_margins = t.margins;

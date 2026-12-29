@@ -76,7 +76,8 @@ fn table_cell_spacing_round_trips() {
 #[test]
 fn partial_exception_cell_margins_keep_the_other_sides() {
     let ex = r#"<w:tblPrEx><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPrEx>"#;
-    let body = format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{}</w:tbl><w:p/>"#, row(ex, "A"));
+    let own = r#"<w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>"#;
+    let body = format!(r#"<w:tbl><w:tblPr>{own}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{}</w:tbl><w:p/>"#, row(ex, "A"));
     let d = wordcraft_docx::read(&docx(&body)).unwrap();
     let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
     assert_eq!(t.rows[0].props.exceptions.as_ref().and_then(|x| x.cell_margins), Some([0.0, 5.4, 0.0, 5.4]));

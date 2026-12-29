@@ -70,3 +70,18 @@ fn margins_nothing_names_come_from_the_default_table_style() {
     assert_eq!(margins(normal, left), Some([0.0, 2.0, 0.0, 5.4]));
     assert_eq!(margins("", left), Some([0.0, 2.0, 0.0, 0.0]));
 }
+
+/// A file without a styles part has no default table style either, and its tables no margins.
+#[test]
+fn a_file_without_styles_has_no_cell_margins() {
+    let doc = wordcraft_docx::read(&fixture()).unwrap();
+    assert!(doc.styles.table_style("TableNormal").is_none());
+    let bare = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/></w:body></w:document>"#;
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(bare.as_bytes()).unwrap();
+    let doc = wordcraft_docx::read(&zip.finish().unwrap().into_inner()).unwrap();
+    assert_eq!(doc.body[0].as_table().unwrap().props.cell_margins, Some([0.0; 4]));
+    let again = wordcraft_docx::read(&wordcraft_docx::write(&doc).unwrap()).unwrap();
+    assert_eq!(again.body[0].as_table().unwrap().props.cell_margins, Some([0.0; 4]));
+}
