@@ -349,6 +349,8 @@ pub struct ListInfo {
 pub struct Spacing {
     pub before: Option<f32>,
     pub after: Option<f32>,
+    /// The space before and after is a web page's: none at the top of a page or cell.
+    pub auto: [Option<bool>; 2],
     pub line: Option<LineSpacing>,
     pub left: Option<f32>,
     pub right: Option<f32>,
@@ -368,6 +370,7 @@ impl Spacing {
         Spacing {
             before: self.before.or(base.before),
             after: self.after.or(base.after),
+            auto: [self.auto[0].or(base.auto[0]), self.auto[1].or(base.auto[1])],
             line: self.line.or(base.line),
             left: self.left.or(base.left),
             right: self.right.or(base.right),
@@ -383,6 +386,7 @@ impl Spacing {
         Spacing {
             before: self.before.filter(|_| self.before != base.before),
             after: self.after.filter(|_| self.after != base.after),
+            auto: [0, 1].map(|k| self.auto[k].filter(|_| self.auto[k] != base.auto[k])),
             line: self.line.filter(|_| self.line != base.line),
             left: self.left.filter(|_| self.left != base.left),
             right: self.right.filter(|_| self.right != base.right),
@@ -575,7 +579,18 @@ impl Width {
 
 impl Default for Cell {
     fn default() -> Self {
-        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None, margins: None, width: None }
+        Cell {
+            blocks: Vec::new(),
+            colspan: 1,
+            rowspan: 1,
+            covered: false,
+            header: false,
+            shading: None,
+            borders: None,
+            valign: None,
+            margins: None,
+            width: None,
+        }
     }
 }
 
@@ -810,6 +825,7 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
     let sp = p.spacing;
     out.space_before = sp.before;
     out.space_after = sp.after;
+    [out.space_before_auto, out.space_after_auto] = sp.auto;
     out.line_spacing = sp.line;
     out.indent_left = sp.left;
     out.indent_right = sp.right;
@@ -1309,6 +1325,8 @@ fn apply_look(doc: &mut Document, kind: Kind, look: &Look) {
         align: look.align,
         space_before: sp.before,
         space_after: sp.after,
+        space_before_auto: sp.auto[0],
+        space_after_auto: sp.auto[1],
         line_spacing: sp.line,
         indent_left: sp.left,
         indent_right: sp.right,
@@ -1574,6 +1592,7 @@ fn full_spacing(rp: &ResolvedPara) -> Spacing {
     Spacing {
         before: Some(rp.space_before),
         after: Some(rp.space_after),
+        auto: [None; 2],
         line: Some(rp.line_spacing),
         left: Some(rp.indent_left),
         right: Some(rp.indent_right),

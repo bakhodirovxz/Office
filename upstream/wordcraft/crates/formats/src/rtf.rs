@@ -3971,6 +3971,7 @@ fn spacing(st: &St) -> Spacing {
     Spacing {
         before: gap(st.sb),
         after: gap(st.sa),
+        auto: [None; 2],
         line: (st.sl != 0).then(|| line_spacing(st.sl, st.slmult)),
         left: st.li.map(pt),
         right: st.ri.map(pt),

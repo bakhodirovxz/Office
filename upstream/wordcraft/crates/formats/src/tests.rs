@@ -1257,6 +1257,46 @@ fn html_files_keep_their_table_measures() {
     assert_eq!(t.rows.iter().map(|r| r.props.height).collect::<Vec<_>>(), [Some(30.0), Some(30.0), None]);
 }
 
+/// A web page without Word's style sheet looks as Word shows one: Times New Roman in single
+/// lines, space around its paragraphs and headings, and what its own style sheet says of elements.
+#[test]
+fn web_pages_look_as_in_word() {
+    use wordcraft_doc::props::LineSpacing;
+    let looks = |html: &str| {
+        let d = import("html", html.as_bytes()).unwrap().unwrap();
+        let look = |p: &Paragraph| {
+            let (rp, rc) = (d.styles.resolve_para(&p.props), d.styles.resolve_char(p.props.style.as_deref(), &p.runs[0].props));
+            (rc.font, rc.size, rc.bold, rp.space_before, rp.space_after, rp.line_spacing)
+        };
+        d.body.iter().filter_map(|b| b.as_para()).filter(|p| !p.runs.is_empty()).map(look).collect::<Vec<_>>()
+    };
+    let one = LineSpacing::Multiple(1.0);
+    let times = || "Times New Roman".to_string();
+    let plain = looks("<h1>h</h1><p>p</p><div>d</div><p style='margin:0 0 3pt'>q</p><ul><li>i</li></ul>");
+    let want = [
+        (times(), 24.0, true, 14.0, 14.0, one),
+        (times(), 12.0, false, 14.0, 14.0, one),
+        (times(), 12.0, false, 0.0, 0.0, one),
+        (times(), 12.0, false, 0.0, 3.0, one),
+        (times(), 12.0, false, 0.0, 0.0, one),
+    ];
+    assert_eq!(plain, want);
+    let css =
+        "<style>body{font-family:Arial;font-size:10pt} p, td{margin:2pt 0;font-weight:bold} h1{font-size:20pt;margin:0} .big{font-size:30pt}</style>";
+    let styled = looks(&format!("{css}<h1>h</h1><p>p</p><p class=big>b</p>"));
+    let arial = || "Arial".to_string();
+    let want = [(arial(), 20.0, true, 0.0, 0.0, one), (arial(), 10.0, true, 2.0, 2.0, one), (arial(), 30.0, true, 2.0, 2.0, one)];
+    assert_eq!(styled, want);
+    let d = import("html", b"<blockquote>q</blockquote>").unwrap().unwrap();
+    let quote = d.styles.resolve_para(&d.body[0].as_para().unwrap().props);
+    assert_eq!((quote.indent_left, quote.indent_right, quote.align), (36.0, 36.0, Align::Left));
+    // The rules reach the cells and their widths.
+    let html = "<style>td{width:50pt;padding:2pt}.w{width:90pt}</style><table><tr><td>a</td><td class=w>b</td></tr></table>";
+    let d = import("html", html.as_bytes()).unwrap().unwrap();
+    let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
+    assert_eq!((&t.grid[..], t.rows[0].cells[0].props.margins), (&[50.0, 90.0][..], Some([2.0; 4])));
+}
+
 /// A table the text flows around in an HTML file stands where Word puts it.
 #[test]
 fn html_files_keep_their_floating_tables() {

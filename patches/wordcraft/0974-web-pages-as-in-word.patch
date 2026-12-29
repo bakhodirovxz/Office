@@ -1,0 +1,327 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] HTML files not made by Word look as Word shows a web page
+
+Without Word's own style sheet: Times New Roman 12 in single lines, automatic space around paragraphs and headings, Word's heading sizes, quotes and definitions indented, code and small text 10 pt; rules of the file's style sheet for element names (p, td, table, body...) are read, and the last of two declarations wins.
+---
+
+diff --git a/crates/formats/src/html.rs b/crates/formats/src/html.rs
+index b818b480..be4f869a 100644
+--- a/crates/formats/src/html.rs
++++ b/crates/formats/src/html.rs
+@@ -793,7 +793,7 @@ fn apply_style(css: &str, f: &mut Fmt, align: &mut Option<Align>, preserve: &mut
+ 
+ /// What `css` gives as `name`.
+ fn css_value<'a>(css: &'a str, name: &str) -> Option<&'a str> {
+-    css.split(';').filter_map(|d| d.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
++    css.split(';').filter_map(|d| d.split_once(':')).rfind(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim())
+ }
+ 
+ /// The width an element's style or its `width` attribute gives.
+@@ -946,10 +946,7 @@ impl Sheet {
+             for one in sel.split(',').map(str::trim).filter(|s| !s.contains([' ', '>', ':', '#', '[', '+', '~', '*', '\n'])) {
+                 let (tag, class) = one.split_once('.').unwrap_or((one, ""));
+                 let tag = tag.to_ascii_lowercase();
+-                if class.is_empty() && heading(&tag).is_none() {
+-                    continue;
+-                }
+-                if let Some(page) = page.filter(|p| !p.is_empty()) {
++                if let Some(page) = page.filter(|p| !p.is_empty() && !class.is_empty()) {
+                     links.push((class, page));
+                 }
+                 let rule = self.rules.entry(if class.is_empty() { tag } else { format!("{tag}.{class}") }).or_default();
+@@ -978,6 +975,18 @@ impl Sheet {
+         css + style
+     }
+ 
++    /// Whether the file is not one Word made: a web page, or a report of some program.
++    fn is_web(&self) -> bool {
++        !self.rules.contains_key(NORMAL_RULE)
++    }
++
++    /// [`Sheet::of`] for a web page: with the rules for the element's name, but not those of
++    /// headings and of the whole page, which are in the styles.
++    fn of_web(&self, name: &str, class: &str, style: &str) -> String {
++        let named = self.rules.get(name).filter(|_| name != "body" && heading(name).is_none());
++        named.map_or(String::new(), String::clone) + &self.of(name, class, style)
++    }
++
+     fn looks(&self) -> model::Looks {
+         let look = |kind: Kind, css: &String| {
+             let mut l = model::Look { spacing: css_spacing(css), ..Default::default() };
+@@ -985,6 +994,32 @@ impl Sheet {
+             apply_style(css, &mut l.fmt, &mut l.align, &mut false, &mut false, &mut false);
+             (kind, l)
+         };
++        if self.is_web() {
++            // What Word gives a web page that says nothing of it.
++            let rule = |name: &str| self.rules.get(name).map_or("", String::as_str);
++            let (_, mut text) = look(Kind::Normal, &format!("font-family:Times New Roman;font-size:12pt;line-height:1;{}", rule("body")));
++            text.spacing = model::Spacing { before: Some(0.0), after: Some(0.0), line: text.spacing.line, ..Default::default() };
++            let headings = (1..=6u8).zip(["24", "18", "13.5", "12", "10", "7.5"]).map(|(n, size)| {
++                let css = format!("font-size:{size}pt;{}", rule(&format!("h{n}")));
++                let (kind, mut l) = look(Kind::Heading(n), &css);
++                l.spacing = web_spacing(&css);
++                (kind, l)
++            });
++            let quote = {
++                let css = format!("margin:5pt 36pt;{}", rule("blockquote"));
++                let (_, mut l) = look(Kind::Normal, &css);
++                l.spacing = css_spacing(&css);
++                l.align = l.align.or(Some(Align::Left));
++                (Kind::Quote, l)
++            };
++            let mut all: Vec<_> = headings.chain([quote]).collect();
++            for (_, l) in &mut all {
++                l.fmt.font = l.fmt.font.take().or(text.fmt.font.clone());
++                l.fmt.color = l.fmt.color.or(text.fmt.color);
++            }
++            all.insert(0, (Kind::Normal, text));
++            return model::Looks(all);
++        }
+         let normal = self.rules.get(NORMAL_RULE).map(|css| look(Kind::Normal, css));
+         let headings = (1..=6).filter_map(|n| self.rules.get(&format!("h{n}")).map(|css| look(Kind::Heading(n), css)));
+         model::Looks(normal.into_iter().chain(headings).collect())
+@@ -1001,12 +1036,19 @@ fn heading(name: &str) -> Option<u8> {
+     (1..=6).contains(&n).then_some(n)
+ }
+ 
++/// [`css_spacing`] of a paragraph or heading of a web page, which has space around it unless told.
++fn web_spacing(css: &str) -> model::Spacing {
++    let sp = css_spacing(css);
++    model::Spacing { auto: sp.auto.map(|a| a.or(Some(true))), ..sp }
++}
++
+ /// The spacing and indents `css` gives a paragraph.
+ fn css_spacing(css: &str) -> model::Spacing {
+     let [before, right, after, left] = css_sides(css, "margin");
+     let mut sp = model::Spacing {
+         before: before.map(|v| v.clamp(0.0, 1584.0)),
+         after: after.map(|v| v.clamp(0.0, 1584.0)),
++        auto: [before.map(|_| false), after.map(|_| false)],
+         left: left.map(|v| v.clamp(-1584.0, 1584.0)),
+         right: right.map(|v| v.clamp(-1584.0, 1584.0)),
+         ..Default::default()
+@@ -1014,6 +1056,8 @@ fn css_spacing(css: &str) -> model::Spacing {
+     for (k, v) in css.split(';').filter_map(|d| d.split_once(':')) {
+         let v = v.trim();
+         match k.trim().to_ascii_lowercase().as_str() {
++            "mso-margin-top-alt" if v.eq_ignore_ascii_case("auto") => sp.auto[0] = Some(true),
++            "mso-margin-bottom-alt" if v.eq_ignore_ascii_case("auto") => sp.auto[1] = Some(true),
+             "text-indent" => sp.first = css_len_pt(v).map(|v| v.clamp(-1584.0, 1584.0)),
+             "line-height" => {
+                 let times = v.strip_suffix('%').and_then(|p| p.trim().parse::<f32>().ok()).map(|p| p / 100.0).or_else(|| v.parse().ok());
+@@ -1510,6 +1554,17 @@ impl<'r> Builder<'r> {
+         if self.stack.len() >= MAX_STACK {
+             return;
+         }
++        let web = self.file && self.sheet.is_web();
++        let mut own_attrs = Vec::new();
++        let attrs = if web && !self.sheet.rules.is_empty() {
++            // From here on the element says all that the style sheet says of it.
++            let css = self.sheet.of_web(name, attr(attrs, "class").unwrap_or(""), attr(attrs, "style").unwrap_or(""));
++            own_attrs.push(("style".to_string(), css));
++            own_attrs.extend(attrs.iter().filter(|(k, _)| k != "style").cloned());
++            &own_attrs[..]
++        } else {
++            attrs
++        };
+         let mut kind = block_kind(name).unwrap_or(ElKind::Inline);
+         if matches!(kind, ElKind::Table | ElKind::Tr | ElKind::Cell) && !in_table {
+             kind = ElKind::Block;
+@@ -1531,7 +1586,12 @@ impl<'r> Builder<'r> {
+             "i" | "em" | "cite" | "var" | "dfn" | "address" => fmt.italic = true,
+             "u" | "ins" => fmt.underline = true,
+             "s" | "strike" | "del" => fmt.strike = true,
+-            "code" | "kbd" | "tt" | "samp" => fmt.code = true,
++            "code" | "kbd" | "tt" | "samp" => {
++                fmt.code = true;
++                fmt.size = fmt.size.or(web.then_some(10.0));
++            }
++            "small" if web => fmt.size = Some(10.0),
++            "big" if web => fmt.size = Some(13.5),
+             "sup" => fmt.sup = true,
+             "sub" => fmt.sub = true,
+             "mark" => fmt.background = Some(wordcraft_doc::Rgb(255, 255, 0)),
+@@ -1584,9 +1644,22 @@ impl<'r> Builder<'r> {
+         }
+         let own = attr(attrs, "style").unwrap_or("");
+         let in_cells = matches!(kind, ElKind::Table | ElKind::Tr | ElKind::Cell);
+-        let css = attr(attrs, "class").filter(|_| self.file && !in_cells).map_or_else(|| own.into(), |class| self.sheet.of(name, class, own));
++        let css = attr(attrs, "class").filter(|_| self.file && !web && !in_cells).map_or_else(|| own.into(), |class| self.sheet.of(name, class, own));
+         let spacing = match name {
+             _ if !self.file => None,
++            "p" if web => Some(web_spacing(&css)),
++            "dd" if web => Some(model::Spacing { left: Some(36.0), ..Default::default() }.or(css_spacing(&css))),
++            "li" if web => {
++                let sp = css_spacing(&css);
++                let space = |v: Option<f32>| Some(v.unwrap_or(0.0));
++                Some(model::Spacing {
++                    before: space(sp.before),
++                    after: space(sp.after),
++                    line: sp.line,
++                    contextual: Some(false),
++                    ..Default::default()
++                })
++            }
+             "p" if self.cells.is_empty() => Some(css_spacing(&css)),
+             // A table style would take the place of the normal style's spacing.
+             "p" => {
+diff --git a/crates/formats/src/model.rs b/crates/formats/src/model.rs
+index eb8003ae..2ecfeef1 100644
+--- a/crates/formats/src/model.rs
++++ b/crates/formats/src/model.rs
+@@ -349,6 +349,8 @@ pub struct ListInfo {
+ pub struct Spacing {
+     pub before: Option<f32>,
+     pub after: Option<f32>,
++    /// The space before and after is a web page's: none at the top of a page or cell.
++    pub auto: [Option<bool>; 2],
+     pub line: Option<LineSpacing>,
+     pub left: Option<f32>,
+     pub right: Option<f32>,
+@@ -368,6 +370,7 @@ impl Spacing {
+         Spacing {
+             before: self.before.or(base.before),
+             after: self.after.or(base.after),
++            auto: [self.auto[0].or(base.auto[0]), self.auto[1].or(base.auto[1])],
+             line: self.line.or(base.line),
+             left: self.left.or(base.left),
+             right: self.right.or(base.right),
+@@ -383,6 +386,7 @@ impl Spacing {
+         Spacing {
+             before: self.before.filter(|_| self.before != base.before),
+             after: self.after.filter(|_| self.after != base.after),
++            auto: [0, 1].map(|k| self.auto[k].filter(|_| self.auto[k] != base.auto[k])),
+             line: self.line.filter(|_| self.line != base.line),
+             left: self.left.filter(|_| self.left != base.left),
+             right: self.right.filter(|_| self.right != base.right),
+@@ -575,7 +579,18 @@ impl Width {
+ 
+ impl Default for Cell {
+     fn default() -> Self {
+-        Cell { blocks: Vec::new(), colspan: 1, rowspan: 1, covered: false, header: false, shading: None, borders: None, valign: None, margins: None, width: None }
++        Cell {
++            blocks: Vec::new(),
++            colspan: 1,
++            rowspan: 1,
++            covered: false,
++            header: false,
++            shading: None,
++            borders: None,
++            valign: None,
++            margins: None,
++            width: None,
++        }
+     }
+ }
+ 
+@@ -810,6 +825,7 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
+     let sp = p.spacing;
+     out.space_before = sp.before;
+     out.space_after = sp.after;
++    [out.space_before_auto, out.space_after_auto] = sp.auto;
+     out.line_spacing = sp.line;
+     out.indent_left = sp.left;
+     out.indent_right = sp.right;
+@@ -1309,6 +1325,8 @@ fn apply_look(doc: &mut Document, kind: Kind, look: &Look) {
+         align: look.align,
+         space_before: sp.before,
+         space_after: sp.after,
++        space_before_auto: sp.auto[0],
++        space_after_auto: sp.auto[1],
+         line_spacing: sp.line,
+         indent_left: sp.left,
+         indent_right: sp.right,
+@@ -1574,6 +1592,7 @@ fn full_spacing(rp: &ResolvedPara) -> Spacing {
+     Spacing {
+         before: Some(rp.space_before),
+         after: Some(rp.space_after),
++        auto: [None; 2],
+         line: Some(rp.line_spacing),
+         left: Some(rp.indent_left),
+         right: Some(rp.indent_right),
+diff --git a/crates/formats/src/odt.rs b/crates/formats/src/odt.rs
+index 42a60d45..54f142a5 100644
+--- a/crates/formats/src/odt.rs
++++ b/crates/formats/src/odt.rs
+@@ -1875,6 +1875,7 @@ impl StyleInfo {
+         let len = |k: &str, min: f32| get(a, k).and_then(length).map(|v| v.clamp(min, 1584.0));
+         let own = Spacing {
+             before: len("fo:margin-top", 0.0).or_else(|| len("fo:margin", 0.0)),
++            auto: [None; 2],
+             after: len("fo:margin-bottom", 0.0).or_else(|| len("fo:margin", 0.0)),
+             left: len("fo:margin-left", -1584.0).or_else(|| len("fo:margin", 0.0)),
+             right: len("fo:margin-right", -1584.0).or_else(|| len("fo:margin", 0.0)),
+@@ -2428,6 +2429,7 @@ impl Styles {
+ const UNSET: Spacing = Spacing {
+     before: Some(0.0),
+     after: Some(0.0),
++    auto: [None; 2],
+     line: Some(LineSpacing::Multiple(1.0)),
+     left: Some(0.0),
+     right: Some(0.0),
+diff --git a/crates/formats/src/rtf.rs b/crates/formats/src/rtf.rs
+index 6d121098..03cc59e3 100644
+--- a/crates/formats/src/rtf.rs
++++ b/crates/formats/src/rtf.rs
+@@ -3971,6 +3971,7 @@ fn spacing(st: &St) -> Spacing {
+     Spacing {
+         before: gap(st.sb),
+         after: gap(st.sa),
++        auto: [None; 2],
+         line: (st.sl != 0).then(|| line_spacing(st.sl, st.slmult)),
+         left: st.li.map(pt),
+         right: st.ri.map(pt),
+diff --git a/crates/formats/src/tests.rs b/crates/formats/src/tests.rs
+index dadbdeed..7dff95b5 100644
+--- a/crates/formats/src/tests.rs
++++ b/crates/formats/src/tests.rs
+@@ -1257,6 +1257,46 @@ fn html_files_keep_their_table_measures() {
+     assert_eq!(t.rows.iter().map(|r| r.props.height).collect::<Vec<_>>(), [Some(30.0), Some(30.0), None]);
+ }
+ 
++/// A web page without Word's style sheet looks as Word shows one: Times New Roman in single
++/// lines, space around its paragraphs and headings, and what its own style sheet says of elements.
++#[test]
++fn web_pages_look_as_in_word() {
++    use wordcraft_doc::props::LineSpacing;
++    let looks = |html: &str| {
++        let d = import("html", html.as_bytes()).unwrap().unwrap();
++        let look = |p: &Paragraph| {
++            let (rp, rc) = (d.styles.resolve_para(&p.props), d.styles.resolve_char(p.props.style.as_deref(), &p.runs[0].props));
++            (rc.font, rc.size, rc.bold, rp.space_before, rp.space_after, rp.line_spacing)
++        };
++        d.body.iter().filter_map(|b| b.as_para()).filter(|p| !p.runs.is_empty()).map(look).collect::<Vec<_>>()
++    };
++    let one = LineSpacing::Multiple(1.0);
++    let times = || "Times New Roman".to_string();
++    let plain = looks("<h1>h</h1><p>p</p><div>d</div><p style='margin:0 0 3pt'>q</p><ul><li>i</li></ul>");
++    let want = [
++        (times(), 24.0, true, 14.0, 14.0, one),
++        (times(), 12.0, false, 14.0, 14.0, one),
++        (times(), 12.0, false, 0.0, 0.0, one),
++        (times(), 12.0, false, 0.0, 3.0, one),
++        (times(), 12.0, false, 0.0, 0.0, one),
++    ];
++    assert_eq!(plain, want);
++    let css =
++        "<style>body{font-family:Arial;font-size:10pt} p, td{margin:2pt 0;font-weight:bold} h1{font-size:20pt;margin:0} .big{font-size:30pt}</style>";
++    let styled = looks(&format!("{css}<h1>h</h1><p>p</p><p class=big>b</p>"));
++    let arial = || "Arial".to_string();
++    let want = [(arial(), 20.0, true, 0.0, 0.0, one), (arial(), 10.0, true, 2.0, 2.0, one), (arial(), 30.0, true, 2.0, 2.0, one)];
++    assert_eq!(styled, want);
++    let d = import("html", b"<blockquote>q</blockquote>").unwrap().unwrap();
++    let quote = d.styles.resolve_para(&d.body[0].as_para().unwrap().props);
++    assert_eq!((quote.indent_left, quote.indent_right, quote.align), (36.0, 36.0, Align::Left));
++    // The rules reach the cells and their widths.
++    let html = "<style>td{width:50pt;padding:2pt}.w{width:90pt}</style><table><tr><td>a</td><td class=w>b</td></tr></table>";
++    let d = import("html", html.as_bytes()).unwrap().unwrap();
++    let t = d.body.iter().find_map(|b| b.as_table()).unwrap();
++    assert_eq!((&t.grid[..], t.rows[0].cells[0].props.margins), (&[50.0, 90.0][..], Some([2.0; 4])));
++}
++
+ /// A table the text flows around in an HTML file stands where Word puts it.
+ #[test]
+ fn html_files_keep_their_floating_tables() {

@@ -1875,6 +1875,7 @@ impl StyleInfo {
         let len = |k: &str, min: f32| get(a, k).and_then(length).map(|v| v.clamp(min, 1584.0));
         let own = Spacing {
             before: len("fo:margin-top", 0.0).or_else(|| len("fo:margin", 0.0)),
+            auto: [None; 2],
             after: len("fo:margin-bottom", 0.0).or_else(|| len("fo:margin", 0.0)),
             left: len("fo:margin-left", -1584.0).or_else(|| len("fo:margin", 0.0)),
             right: len("fo:margin-right", -1584.0).or_else(|| len("fo:margin", 0.0)),
@@ -2428,6 +2429,7 @@ impl Styles {
 const UNSET: Spacing = Spacing {
     before: Some(0.0),
     after: Some(0.0),
+    auto: [None; 2],
     line: Some(LineSpacing::Multiple(1.0)),
     left: Some(0.0),
     right: Some(0.0),
