@@ -703,6 +703,8 @@ impl StyleSheet {
             id: "TableGrid".into(),
             name: "Table Grid".into(),
             kind: StyleKind::Table,
+            // Without it Word gives the cells no margins.
+            based_on: Some("TableNormal".into()),
             para: ParaProps { space_after: Some(0.0), line_spacing: Some(LineSpacing::Multiple(1.0)), ..para() },
             priority: Some(59),
             builtin: true,
@@ -774,6 +776,26 @@ impl StyleSheet {
         out.para.style = None;
         out.chr.style = None;
         Some(out)
+    }
+    /// Make sure table style `id` is here: a built-in one the document lacks (Word writes only the
+    /// styles in use) is added on the document's default table style, unless the document has it
+    /// under another id, which `id` becomes.
+    pub fn adopt_table_style(&mut self, id: &mut String) {
+        if self.get(id).is_some() {
+            return;
+        }
+        let Some(mut st) = StyleSheet::builtin().get(id).filter(|s| s.kind == StyleKind::Table).cloned() else { return };
+        if let Some(same) = self.styles.iter().find(|s| s.kind == StyleKind::Table && s.name.eq_ignore_ascii_case(&st.name)) {
+            *id = same.id.clone();
+            return;
+        }
+        let default = self.styles.iter().find(|s| s.kind == StyleKind::Table && (s.default || s.id == "TableNormal"));
+        if let Some(d) = default {
+            st.based_on = Some(d.id.clone());
+        } else if let Some(d) = StyleSheet::builtin().get("TableNormal") {
+            self.styles.push(d.clone());
+        }
+        self.styles.push(st);
     }
     /// Add or replace a style.
     pub fn upsert(&mut self, st: Style) {
@@ -1012,6 +1034,26 @@ mod tests {
             g.based_on = Some("RedGrid".into());
         }
         assert!(s.table_style("RedGrid").is_some());
+    }
+
+    #[test]
+    fn a_missing_built_in_table_style_is_adopted() {
+        let table = |id: &str, name: &str, default| Style { id: id.into(), name: name.into(), kind: StyleKind::Table, default, ..Default::default() };
+        let adopt = |styles: Vec<Style>| {
+            let mut s = StyleSheet { styles, ..StyleSheet::empty() };
+            let mut id = "TableGrid".to_string();
+            s.adopt_table_style(&mut id);
+            let base = s.get(&id).and_then(|s| s.based_on.clone());
+            (id, base.filter(|b| s.get(b).is_some()), s.styles.len())
+        };
+        // A document of Word's without a table, in Russian; one with a table; one of a program.
+        assert_eq!(adopt(vec![table("a1", "Normal Table", true)]), ("TableGrid".into(), Some("a1".into()), 2));
+        assert_eq!(adopt(vec![table("a1", "Normal Table", true), table("a3", "Table Grid", false)]), ("a3".into(), None, 2));
+        assert_eq!(adopt(Vec::new()), ("TableGrid".into(), Some("TableNormal".into()), 2));
+        let mut own = "Mine".to_string();
+        let mut s = StyleSheet::empty();
+        s.adopt_table_style(&mut own);
+        assert_eq!((own.as_str(), s.styles.len()), ("Mine", 0), "not one of ours");
     }
 
     #[test]

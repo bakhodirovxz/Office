@@ -8558,3 +8558,17 @@ fn an_empty_document_opens_in_times_new_roman_without_being_dirty() {
     let kept = crate::io::open_bytes("full.docx", &bytes).unwrap();
     assert_eq!(kept.styles.default_chr.font.as_deref(), Some("Cambria"));
 }
+
+/// Word writes only the styles in use: in a document without tables there is no Table Grid, and a
+/// table inserted there had no lines.
+#[test]
+fn a_table_inserted_where_table_grid_is_missing_brings_it() {
+    let mut s = s();
+    s.doc.styles.styles.retain(|x| x.kind != wordcraft_doc::StyleKind::Table);
+    run(&mut s, "insert.table", json!({"rows": 2, "cols": 2}));
+    let t = s.doc.body.iter().find_map(|b| b.as_table()).expect("a table");
+    let style = t.props.style.as_deref().and_then(|id| s.doc.styles.table_style(id)).expect("its style is in the document");
+    assert!(style.parts.borders.is_some_and(|b| b.any_visible()), "it has lines");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.body.iter().all(|b| b.as_table().is_none()));
+}

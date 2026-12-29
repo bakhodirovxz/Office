@@ -1821,28 +1821,40 @@ impl Reader<'_> {
 
     // ---- tables ----
 
+    /// The cell margins of a table of `style`: that style's, else those of the default table style
+    /// (Word's own when it names none). Without either there are none.
+    fn style_margins(&self, style: Option<&str>) -> [f32; 4] {
+        use wordcraft_doc::styles::StyleKind;
+        let sheet = &self.doc.styles;
+        let is_default = |s: &wordcraft_doc::Style| s.kind == StyleKind::Table && (s.default || s.id == "TableNormal");
+        let own = style.and_then(|id| sheet.get(id)).filter(|s| s.kind == StyleKind::Table);
+        let Some(id) = own.or_else(|| sheet.styles.iter().find(|s| is_default(s))).map(|s| s.id.as_str()) else { return [0.0; 4] };
+        let rest = if sheet.chain(id).into_iter().any(is_default) { super::props::WORD_CELL_MARGINS } else { [0.0; 4] };
+        sheet.table_style(id).and_then(|s| s.parts.cell_margins).unwrap_or(rest)
+    }
+
     fn read_table(&mut self, sc: &mut StoryCtx, t: &El, rels: &Rels, depth: usize) -> Option<Table> {
         let mut table = Table::default();
         // A w:tblCellMar (table or row exception) changes only the sides it names; the others keep
         // the table's (for an exception), else its style's, else Word's. Word writes `w:tblPrEx`
         // margins with top and bottom only: read as 0, a save turned the left and right ones off.
-        let style_margins = |props: &wordcraft_doc::props::TableProps, doc: &wordcraft_doc::Document| {
-            props
-                .style
-                .as_deref()
-                .and_then(|id| doc.styles.table_style(id))
-                .and_then(|s| s.parts.cell_margins)
-                .unwrap_or(super::props::WORD_CELL_MARGINS)
-        };
+        let mut margins = self.style_margins(None);
         if let Some(p) = t.child("w:tblPr") {
             table.props = self.pc.tblpr(p);
+            margins = self.style_margins(table.props.style.as_deref());
             if let Some(m) = p.child("w:tblCellMar") {
-                table.props.cell_margins = Some(super::props::margins_over(m, style_margins(&table.props, &self.doc)));
+                margins = super::props::margins_over(m, margins);
+                table.props.cell_margins = Some(margins);
             }
             if let Some(ch) = p.child("w:tblPrChange") {
                 let old = ch.child("w:tblPr").map(|o| self.pc.tblpr(o)).unwrap_or_default();
                 table.props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
             }
+        }
+        // What the table would have here without saying so.
+        let shown = table.props.style.as_deref().and_then(|id| self.doc.styles.table_style(id)).and_then(|s| s.parts.cell_margins);
+        if table.props.cell_margins.is_none() && margins != shown.unwrap_or(super::props::WORD_CELL_MARGINS) {
+            table.props.cell_margins = Some(margins);
         }
         if let Some(g) = t.child("w:tblGrid") {
             table.grid = g
@@ -1858,8 +1870,7 @@ impl Reader<'_> {
             row.props.exceptions = tr.child("w:tblPrEx").map(|e| {
                 let mut x = self.pc.tblpr(e);
                 if let Some(m) = e.child("w:tblCellMar") {
-                    let base = table.props.cell_margins.unwrap_or_else(|| style_margins(&table.props, &self.doc));
-                    x.cell_margins = Some(super::props::margins_over(m, base));
+                    x.cell_margins = Some(super::props::margins_over(m, margins));
                 }
                 Box::new(x)
             });

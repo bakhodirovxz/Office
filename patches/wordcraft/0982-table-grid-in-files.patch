@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] tables of our documents keep their cell margins in Word, and a table inserted where Table Grid is missing has lines
+
+Word takes its 5.4 pt cell margins only from the default table style. Our Table Grid was not based on it, so tables of our documents had none in Word; now it is, also in files we wrote before once they are read. When reading, a table whose style does not lead to the default table style has no cell margins, as in Word. Word writes only the styles in use, so a table inserted into a document without one named a style that was not there and had no lines: inserting a table now brings its built-in style, or takes the document's own of that name.
+---
+
+diff --git a/crates/doc/src/edit.rs b/crates/doc/src/edit.rs
+index db0098c3..b301ea18 100644
+--- a/crates/doc/src/edit.rs
++++ b/crates/doc/src/edit.rs
+@@ -361,8 +361,14 @@ impl Document {
+         Ok(Pos { story: pos.story, path: pos.path.with_last(i + 1), off: 0 })
+     }
+ 
+-    /// Insert a block before the block at `path` (same container).
+-    pub fn insert_block(&mut self, story: crate::StoryRef, path: &Path, block: Block) -> Result<()> {
++    /// Insert a block before the block at `path` (same container). A table of a built-in style the
++    /// document does not have brings it.
++    pub fn insert_block(&mut self, story: crate::StoryRef, path: &Path, mut block: Block) -> Result<()> {
++        if let Block::Table(t) = &mut block
++            && let Some(id) = &mut t.props.style
++        {
++            self.styles.adopt_table_style(id);
++        }
+         let i = path.last();
+         let bl = self.container_mut(story, path)?;
+         if i > bl.len() {
+diff --git a/crates/doc/src/styles.rs b/crates/doc/src/styles.rs
+index 59416ef9..9e2e827e 100644
+--- a/crates/doc/src/styles.rs
++++ b/crates/doc/src/styles.rs
+@@ -703,6 +703,8 @@ impl StyleSheet {
+             id: "TableGrid".into(),
+             name: "Table Grid".into(),
+             kind: StyleKind::Table,
++            // Without it Word gives the cells no margins.
++            based_on: Some("TableNormal".into()),
+             para: ParaProps { space_after: Some(0.0), line_spacing: Some(LineSpacing::Multiple(1.0)), ..para() },
+             priority: Some(59),
+             builtin: true,
+@@ -775,6 +777,26 @@ impl StyleSheet {
+         out.chr.style = None;
+         Some(out)
+     }
++    /// Make sure table style `id` is here: a built-in one the document lacks (Word writes only the
++    /// styles in use) is added on the document's default table style, unless the document has it
++    /// under another id, which `id` becomes.
++    pub fn adopt_table_style(&mut self, id: &mut String) {
++        if self.get(id).is_some() {
++            return;
++        }
++        let Some(mut st) = StyleSheet::builtin().get(id).filter(|s| s.kind == StyleKind::Table).cloned() else { return };
++        if let Some(same) = self.styles.iter().find(|s| s.kind == StyleKind::Table && s.name.eq_ignore_ascii_case(&st.name)) {
++            *id = same.id.clone();
++            return;
++        }
++        let default = self.styles.iter().find(|s| s.kind == StyleKind::Table && (s.default || s.id == "TableNormal"));
++        if let Some(d) = default {
++            st.based_on = Some(d.id.clone());
++        } else if let Some(d) = StyleSheet::builtin().get("TableNormal") {
++            self.styles.push(d.clone());
++        }
++        self.styles.push(st);
++    }
+     /// Add or replace a style.
+     pub fn upsert(&mut self, st: Style) {
+         match self.styles.iter_mut().find(|s| s.id == st.id) {
+@@ -1014,6 +1036,26 @@ mod tests {
+         assert!(s.table_style("RedGrid").is_some());
+     }
+ 
++    #[test]
++    fn a_missing_built_in_table_style_is_adopted() {
++        let table = |id: &str, name: &str, default| Style { id: id.into(), name: name.into(), kind: StyleKind::Table, default, ..Default::default() };
++        let adopt = |styles: Vec<Style>| {
++            let mut s = StyleSheet { styles, ..StyleSheet::empty() };
++            let mut id = "TableGrid".to_string();
++            s.adopt_table_style(&mut id);
++            let base = s.get(&id).and_then(|s| s.based_on.clone());
++            (id, base.filter(|b| s.get(b).is_some()), s.styles.len())
++        };
++        // A document of Word's without a table, in Russian; one with a table; one of a program.
++        assert_eq!(adopt(vec![table("a1", "Normal Table", true)]), ("TableGrid".into(), Some("a1".into()), 2));
++        assert_eq!(adopt(vec![table("a1", "Normal Table", true), table("a3", "Table Grid", false)]), ("a3".into(), None, 2));
++        assert_eq!(adopt(Vec::new()), ("TableGrid".into(), Some("TableNormal".into()), 2));
++        let mut own = "Mine".to_string();
++        let mut s = StyleSheet::empty();
++        s.adopt_table_style(&mut own);
++        assert_eq!((own.as_str(), s.styles.len()), ("Mine", 0), "not one of ours");
++    }
++
+     #[test]
+     fn new_ids_unique() {
+         let s = StyleSheet::builtin();
+diff --git a/crates/docx/src/read/mod.rs b/crates/docx/src/read/mod.rs
+index 40062d37..186299b2 100644
+--- a/crates/docx/src/read/mod.rs
++++ b/crates/docx/src/read/mod.rs
+@@ -867,6 +867,10 @@ impl Reader<'_> {
+                 let parts = self.table_style_parts(s, &mut st);
+                 st.table = (parts != TableStyleParts::default()).then_some(parts);
+             }
++            // Files we wrote before had a Table Grid based on nothing, which has no cell margins.
++            if kind == StyleKind::Table && id == "TableGrid" && st.priority == Some(59) && st.based_on.is_none() {
++                st.based_on = Some("TableNormal".into());
++            }
+             // A style defined twice (some generators write their own Heading 1 after a
+             // placeholder one) is the last definition, whole: Word drops the earlier one rather
+             // than merging the two (observed with synthetic documents).
+diff --git a/crates/docx/src/read/story.rs b/crates/docx/src/read/story.rs
+index 60fb0292..0e8318cb 100644
+--- a/crates/docx/src/read/story.rs
++++ b/crates/docx/src/read/story.rs
+@@ -1821,29 +1821,41 @@ impl Reader<'_> {
+ 
+     // ---- tables ----
+ 
++    /// The cell margins of a table of `style`: that style's, else those of the default table style
++    /// (Word's own when it names none). Without either there are none.
++    fn style_margins(&self, style: Option<&str>) -> [f32; 4] {
++        use wordcraft_doc::styles::StyleKind;
++        let sheet = &self.doc.styles;
++        let is_default = |s: &wordcraft_doc::Style| s.kind == StyleKind::Table && (s.default || s.id == "TableNormal");
++        let own = style.and_then(|id| sheet.get(id)).filter(|s| s.kind == StyleKind::Table);
++        let Some(id) = own.or_else(|| sheet.styles.iter().find(|s| is_default(s))).map(|s| s.id.as_str()) else { return [0.0; 4] };
++        let rest = if sheet.chain(id).into_iter().any(is_default) { super::props::WORD_CELL_MARGINS } else { [0.0; 4] };
++        sheet.table_style(id).and_then(|s| s.parts.cell_margins).unwrap_or(rest)
++    }
++
+     fn read_table(&mut self, sc: &mut StoryCtx, t: &El, rels: &Rels, depth: usize) -> Option<Table> {
+         let mut table = Table::default();
+         // A w:tblCellMar (table or row exception) changes only the sides it names; the others keep
+         // the table's (for an exception), else its style's, else Word's. Word writes `w:tblPrEx`
+         // margins with top and bottom only: read as 0, a save turned the left and right ones off.
+-        let style_margins = |props: &wordcraft_doc::props::TableProps, doc: &wordcraft_doc::Document| {
+-            props
+-                .style
+-                .as_deref()
+-                .and_then(|id| doc.styles.table_style(id))
+-                .and_then(|s| s.parts.cell_margins)
+-                .unwrap_or(super::props::WORD_CELL_MARGINS)
+-        };
++        let mut margins = self.style_margins(None);
+         if let Some(p) = t.child("w:tblPr") {
+             table.props = self.pc.tblpr(p);
++            margins = self.style_margins(table.props.style.as_deref());
+             if let Some(m) = p.child("w:tblCellMar") {
+-                table.props.cell_margins = Some(super::props::margins_over(m, style_margins(&table.props, &self.doc)));
++                margins = super::props::margins_over(m, margins);
++                table.props.cell_margins = Some(margins);
+             }
+             if let Some(ch) = p.child("w:tblPrChange") {
+                 let old = ch.child("w:tblPr").map(|o| self.pc.tblpr(o)).unwrap_or_default();
+                 table.props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
+             }
+         }
++        // What the table would have here without saying so.
++        let shown = table.props.style.as_deref().and_then(|id| self.doc.styles.table_style(id)).and_then(|s| s.parts.cell_margins);
++        if table.props.cell_margins.is_none() && margins != shown.unwrap_or(super::props::WORD_CELL_MARGINS) {
++            table.props.cell_margins = Some(margins);
++        }
+         if let Some(g) = t.child("w:tblGrid") {
+             table.grid = g
+                 .children("w:gridCol")
+@@ -1858,8 +1870,7 @@ impl Reader<'_> {
+             row.props.exceptions = tr.child("w:tblPrEx").map(|e| {
+                 let mut x = self.pc.tblpr(e);
+                 if let Some(m) = e.child("w:tblCellMar") {
+-                    let base = table.props.cell_margins.unwrap_or_else(|| style_margins(&table.props, &self.doc));
+-                    x.cell_margins = Some(super::props::margins_over(m, base));
++                    x.cell_margins = Some(super::props::margins_over(m, margins));
+                 }
+                 Box::new(x)
+             });
+diff --git a/crates/docx/tests/cell_margin_inheritance.rs b/crates/docx/tests/cell_margin_inheritance.rs
+index 8a726d81..a2387919 100644
+--- a/crates/docx/tests/cell_margin_inheritance.rs
++++ b/crates/docx/tests/cell_margin_inheritance.rs
+@@ -28,3 +28,45 @@ fn partial_margin_stays_partial() {
+     assert!(!margins.contains("<w:bottom"));
+     assert!(!margins.contains("<w:right"));
+ }
++
++/// Word takes its own 108 twips only from the default table style: a table whose style is not based
++/// on that one, or one in a file without it, has no cell margins.
++#[test]
++fn margins_nothing_names_come_from_the_default_table_style() {
++    let margins = |styles: &str, table: &str| {
++        let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
++        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/"#;
++        let parts = [
++            ("_rels/.rels", format!(r#"{rels}officeDocument" Target="word/document.xml"/></Relationships>"#)),
++            ("word/_rels/document.xml.rels", format!(r#"{rels}styles" Target="styles.xml"/></Relationships>"#)),
++            ("word/styles.xml", format!("<w:styles {w}>{styles}</w:styles>")),
++            (
++                "word/document.xml",
++                format!(
++                    r#"<w:document {w}><w:body><w:tbl><w:tblPr>{table}</w:tblPr><w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/></w:body></w:document>"#
++                ),
++            ),
++        ];
++        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
++        for (name, xml) in parts {
++            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
++            zip.write_all(xml.as_bytes()).unwrap();
++        }
++        let doc = wordcraft_docx::read(&zip.finish().unwrap().into_inner()).unwrap();
++        doc.body[0].as_table().unwrap().props.cell_margins
++    };
++    let normal = r#"<w:style w:type="table" w:default="1" w:styleId="a1"><w:name w:val="Normal Table"/></w:style>"#;
++    let own = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/></w:style>"#;
++    let based = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:basedOn w:val="a1"/></w:style>"#;
++    let styled = r#"<w:tblStyle w:val="T"/>"#;
++    let left = r#"<w:tblCellMar><w:left w:w="40" w:type="dxa"/></w:tblCellMar>"#;
++    assert_eq!(margins(normal, ""), None);
++    assert_eq!(margins(&format!("{normal}{based}"), styled), None);
++    assert_eq!(margins("", ""), Some([0.0; 4]));
++    assert_eq!(margins(&format!("{normal}{own}"), styled), Some([0.0; 4]));
++    // The Table Grid of files we wrote ourselves, without the style it is based on.
++    let ours = r#"<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:uiPriority w:val="59"/></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>"#;
++    assert_eq!(margins(ours, r#"<w:tblStyle w:val="TableGrid"/>"#), None);
++    assert_eq!(margins(normal, left), Some([0.0, 2.0, 0.0, 5.4]));
++    assert_eq!(margins("", left), Some([0.0, 2.0, 0.0, 0.0]));
++}
+diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
+index 9647ca78..23db2231 100644
+--- a/crates/engine/src/tests.rs
++++ b/crates/engine/src/tests.rs
+@@ -8558,3 +8558,17 @@ fn an_empty_document_opens_in_times_new_roman_without_being_dirty() {
+     let kept = crate::io::open_bytes("full.docx", &bytes).unwrap();
+     assert_eq!(kept.styles.default_chr.font.as_deref(), Some("Cambria"));
+ }
++
++/// Word writes only the styles in use: in a document without tables there is no Table Grid, and a
++/// table inserted there had no lines.
++#[test]
++fn a_table_inserted_where_table_grid_is_missing_brings_it() {
++    let mut s = s();
++    s.doc.styles.styles.retain(|x| x.kind != wordcraft_doc::StyleKind::Table);
++    run(&mut s, "insert.table", json!({"rows": 2, "cols": 2}));
++    let t = s.doc.body.iter().find_map(|b| b.as_table()).expect("a table");
++    let style = t.props.style.as_deref().and_then(|id| s.doc.styles.table_style(id)).expect("its style is in the document");
++    assert!(style.parts.borders.is_some_and(|b| b.any_visible()), "it has lines");
++    run(&mut s, "edit.undo", json!({}));
++    assert!(s.doc.body.iter().all(|b| b.as_table().is_none()));
++}

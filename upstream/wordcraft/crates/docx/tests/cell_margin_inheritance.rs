@@ -28,3 +28,45 @@ fn partial_margin_stays_partial() {
     assert!(!margins.contains("<w:bottom"));
     assert!(!margins.contains("<w:right"));
 }
+
+/// Word takes its own 108 twips only from the default table style: a table whose style is not based
+/// on that one, or one in a file without it, has no cell margins.
+#[test]
+fn margins_nothing_names_come_from_the_default_table_style() {
+    let margins = |styles: &str, table: &str| {
+        let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+        let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/"#;
+        let parts = [
+            ("_rels/.rels", format!(r#"{rels}officeDocument" Target="word/document.xml"/></Relationships>"#)),
+            ("word/_rels/document.xml.rels", format!(r#"{rels}styles" Target="styles.xml"/></Relationships>"#)),
+            ("word/styles.xml", format!("<w:styles {w}>{styles}</w:styles>")),
+            (
+                "word/document.xml",
+                format!(
+                    r#"<w:document {w}><w:body><w:tbl><w:tblPr>{table}</w:tblPr><w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/></w:body></w:document>"#
+                ),
+            ),
+        ];
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, xml) in parts {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+        }
+        let doc = wordcraft_docx::read(&zip.finish().unwrap().into_inner()).unwrap();
+        doc.body[0].as_table().unwrap().props.cell_margins
+    };
+    let normal = r#"<w:style w:type="table" w:default="1" w:styleId="a1"><w:name w:val="Normal Table"/></w:style>"#;
+    let own = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/></w:style>"#;
+    let based = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:basedOn w:val="a1"/></w:style>"#;
+    let styled = r#"<w:tblStyle w:val="T"/>"#;
+    let left = r#"<w:tblCellMar><w:left w:w="40" w:type="dxa"/></w:tblCellMar>"#;
+    assert_eq!(margins(normal, ""), None);
+    assert_eq!(margins(&format!("{normal}{based}"), styled), None);
+    assert_eq!(margins("", ""), Some([0.0; 4]));
+    assert_eq!(margins(&format!("{normal}{own}"), styled), Some([0.0; 4]));
+    // The Table Grid of files we wrote ourselves, without the style it is based on.
+    let ours = r#"<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:uiPriority w:val="59"/></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>"#;
+    assert_eq!(margins(ours, r#"<w:tblStyle w:val="TableGrid"/>"#), None);
+    assert_eq!(margins(normal, left), Some([0.0, 2.0, 0.0, 5.4]));
+    assert_eq!(margins("", left), Some([0.0, 2.0, 0.0, 0.0]));
+}

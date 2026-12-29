@@ -867,6 +867,10 @@ impl Reader<'_> {
                 let parts = self.table_style_parts(s, &mut st);
                 st.table = (parts != TableStyleParts::default()).then_some(parts);
             }
+            // Files we wrote before had a Table Grid based on nothing, which has no cell margins.
+            if kind == StyleKind::Table && id == "TableGrid" && st.priority == Some(59) && st.based_on.is_none() {
+                st.based_on = Some("TableNormal".into());
+            }
             // A style defined twice (some generators write their own Heading 1 after a
             // placeholder one) is the last definition, whole: Word drops the earlier one rather
             // than merging the two (observed with synthetic documents).

@@ -361,8 +361,14 @@ impl Document {
         Ok(Pos { story: pos.story, path: pos.path.with_last(i + 1), off: 0 })
     }
 
-    /// Insert a block before the block at `path` (same container).
-    pub fn insert_block(&mut self, story: crate::StoryRef, path: &Path, block: Block) -> Result<()> {
+    /// Insert a block before the block at `path` (same container). A table of a built-in style the
+    /// document does not have brings it.
+    pub fn insert_block(&mut self, story: crate::StoryRef, path: &Path, mut block: Block) -> Result<()> {
+        if let Block::Table(t) = &mut block
+            && let Some(id) = &mut t.props.style
+        {
+            self.styles.adopt_table_style(id);
+        }
         let i = path.last();
         let bl = self.container_mut(story, path)?;
         if i > bl.len() {
