@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] the rows of a table's head in an HTML file repeat on every page
+
+Rows in thead are header rows, as Word reads and writes them, whether their cells are th or td.
+---
+
+diff --git a/crates/formats/src/html.rs b/crates/formats/src/html.rs
+index 85fb3996..8e424920 100644
+--- a/crates/formats/src/html.rs
++++ b/crates/formats/src/html.rs
+@@ -1827,12 +1827,13 @@ impl<'r> Builder<'r> {
+                     }
+                 });
+                 let line = self.tables.last().and_then(|t| t.cell_border);
++                let in_head = self.find_open(|e| e.name == "thead", |e| e.kind == ElKind::Table).is_some();
+                 self.cells.push(Cell {
+                     blocks: Vec::new(),
+                     colspan,
+                     rowspan: attr(attrs, "rowspan").and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 1000)).unwrap_or(1),
+                     covered: false,
+-                    header: name == "th",
++                    header: name == "th" || in_head,
+                     shading,
+                     borders: css_borders(css, line).filter(|_| self.file),
+                     valign,
+@@ -2470,6 +2471,13 @@ mod tests {
+         assert_eq!((p.text.to_string().as_str(), p.mark.size, p.mark.font.as_deref()), ("", Some(14.0), Some("Arial")));
+     }
+ 
++    #[test]
++    fn the_rows_of_a_table_head_repeat() {
++        let doc = import("<table><thead><tr><td>h</td></tr></thead><tbody><tr><td>a</td></tr></tbody></table>");
++        let Some(wordcraft_doc::Block::Table(t)) = doc.body.first().map(|b| &**b) else { panic!("no table") };
++        assert_eq!(t.rows.iter().map(|r| r.props.header).collect::<Vec<_>>(), [true, false]);
++    }
++
+     #[test]
+     fn borderless_tables_get_no_grid_style() {
+         assert_eq!(table_style("<table><tr><td>a<td>b</table>").as_deref(), Some(""));

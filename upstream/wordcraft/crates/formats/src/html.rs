@@ -1827,12 +1827,13 @@ impl<'r> Builder<'r> {
                     }
                 });
                 let line = self.tables.last().and_then(|t| t.cell_border);
+                let in_head = self.find_open(|e| e.name == "thead", |e| e.kind == ElKind::Table).is_some();
                 self.cells.push(Cell {
                     blocks: Vec::new(),
                     colspan,
                     rowspan: attr(attrs, "rowspan").and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.clamp(1, 1000)).unwrap_or(1),
                     covered: false,
-                    header: name == "th",
+                    header: name == "th" || in_head,
                     shading,
                     borders: css_borders(css, line).filter(|_| self.file),
                     valign,
@@ -2468,6 +2469,13 @@ mod tests {
         let doc = import("<p>a</p><p><span style='font-size:14pt;font-family:Arial'>&nbsp;</span></p><p>b</p>");
         let p = doc.body[1].as_para().unwrap();
         assert_eq!((p.text.to_string().as_str(), p.mark.size, p.mark.font.as_deref()), ("", Some(14.0), Some("Arial")));
+    }
+
+    #[test]
+    fn the_rows_of_a_table_head_repeat() {
+        let doc = import("<table><thead><tr><td>h</td></tr></thead><tbody><tr><td>a</td></tr></tbody></table>");
+        let Some(wordcraft_doc::Block::Table(t)) = doc.body.first().map(|b| &**b) else { panic!("no table") };
+        assert_eq!(t.rows.iter().map(|r| r.props.header).collect::<Vec<_>>(), [true, false]);
     }
 
     #[test]
