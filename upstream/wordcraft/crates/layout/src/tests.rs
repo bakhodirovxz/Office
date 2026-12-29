@@ -3872,6 +3872,34 @@ fn at_least_rows_add_cell_margins_and_border_bands() {
     assert!((tops[0] - (72.0 + 0.5 + 5.0)).abs() < 0.01, "first cell text at {}", tops[0]);
 }
 
+/// Word: only a width in points of its own makes a nested table widen the cell it is in; a
+/// percentage of the cell, or the widths of its cells, do not.
+#[test]
+fn a_nested_table_widens_its_cell_only_by_a_width_of_its_own() {
+    let outer_width = |width: Option<f32>, pct: Option<f32>, cell: Option<f32>| {
+        let text = |s: &str| wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(s, Default::default()));
+        let mut nested = Table::new(1, 1, 400.0);
+        (nested.props.width, nested.props.width_pct) = (width, pct);
+        nested.rows[0].cells[0].props.width = cell;
+        nested.rows[0].cells[0].blocks = vec![text("in")];
+        let mut t = Table::new(1, 1, 210.0);
+        t.rows[0].cells[0].props.width = Some(210.0);
+        t.rows[0].cells[0].blocks = vec![std::sync::Arc::new(wordcraft_doc::Block::Table(nested)), text("x")];
+        let mut d = Document::from_text("");
+        d.body = vec![std::sync::Arc::new(wordcraft_doc::Block::Table(t))];
+        let l = lay(&d);
+        let widths = l.pages[0].items.iter().filter_map(|it| match it {
+            Placed::Cell { rect, table, .. } if table.0.len() == 1 => Some(rect.w),
+            _ => None,
+        });
+        widths.fold(0.0, f32::max)
+    };
+    assert!((outer_width(None, Some(100.0), None) - 210.0).abs() < 0.1);
+    assert!((outer_width(None, Some(100.0), Some(400.0)) - 210.0).abs() < 0.1);
+    assert!((outer_width(None, None, Some(400.0)) - 210.0).abs() < 0.1);
+    assert!(outer_width(Some(400.0), None, Some(400.0)) > 400.0);
+}
+
 /// Word: a border only the row above draws takes the room of the top margin below it first; one
 /// the cell names itself sits on top of the margin.
 #[test]

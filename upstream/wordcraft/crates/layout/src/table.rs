@@ -1197,18 +1197,21 @@ fn blocks_content(ctx: &mut Ctx, blocks: &Blocks, text: Option<&CellText>, depth
                 let label = list_level(ctx, p).map(|l| (String::new(), l));
                 ctx.para_measured(p, UNBOUNDED, text, label, para_content)
             }
-            // A nested table: its fixed width, else its columns' but at least its preferred width
-            // (its own, else its grid's when it has preferred widths at all).
+            // A nested table: its fixed width, else its columns' but at least its own width. The
+            // widths of its cells it asks for, but does without them; a percentage is of the room
+            // the cell has (as in Word).
             Block::Table(nt) if depth < 8 => {
-                let grid = if is_automatic(nt) { 0.0 } else { nt.grid.iter().filter(|w| w.is_finite()).map(|w| w.max(0.0)).sum() };
-                let width = nt.props.width.filter(|w| w.is_finite()).unwrap_or(grid).clamp(0.0, UNBOUNDED);
+                let grid = || nt.grid.iter().filter(|w| w.is_finite()).map(|w| w.max(0.0)).sum::<f32>().min(UNBOUNDED);
+                let own = nt.props.width.filter(|w| w.is_finite()).map(|w| w.clamp(0.0, UNBOUNDED));
+                let width = own.unwrap_or_else(|| if is_automatic(nt) { 0.0 } else { grid() });
                 if nt.props.fixed && width > 0.0 {
                     (width, width)
                 } else {
                     let style = table_style(ctx, nt);
                     let cols = column_content(ctx, nt, style.as_ref(), depth + 1, Some(&nt.grid)).unwrap_or_default();
                     let (l, h) = cols.iter().fold((0.0, 0.0), |(l, h), c| (l + c.0, h + c.1));
-                    (width.max(l), width.max(h))
+                    let sized = nt.rows.iter().any(|r| r.cells.iter().any(|c| c.props.width.is_some()));
+                    (own.unwrap_or(0.0).max(l), own.unwrap_or_else(|| if sized { grid() } else { 0.0 }).max(h))
                 }
             }
             Block::Table(_) => (0.0, 0.0),
@@ -1273,7 +1276,7 @@ fn is_automatic(t: &Table) -> bool {
 /// content (it does so with any grid; one it wrote itself is the better measure).
 fn is_unmeasured(t: &Table, grid: &[f32]) -> bool {
     !t.props.fixed
-        && grid.len() > 1
+        && (grid.len() > 1 || t.props.width_pct.is_some())
         && grid.iter().all(|w| (w - grid[0]).abs() < 0.1)
         && !is_automatic(t)
         && t.rows.iter().any(|r| r.cells.iter().any(|c| c.span() == 1 && (c.props.width.is_none() || c.props.width_pct.is_some())))

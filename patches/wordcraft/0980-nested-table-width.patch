@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] a nested table widens its cell only by a width of its own
+
+A cell is widened by a table in it only when that table has a width in points itself (w:tblW), or by its longest word. We took its grid too, so a table of 100 % or with only cell widths made the cell around it as wide as a stale grid said.
+---
+
+diff --git a/crates/layout/src/table.rs b/crates/layout/src/table.rs
+index ad18d49c..769da004 100644
+--- a/crates/layout/src/table.rs
++++ b/crates/layout/src/table.rs
+@@ -1197,18 +1197,21 @@ fn blocks_content(ctx: &mut Ctx, blocks: &Blocks, text: Option<&CellText>, depth
+                 let label = list_level(ctx, p).map(|l| (String::new(), l));
+                 ctx.para_measured(p, UNBOUNDED, text, label, para_content)
+             }
+-            // A nested table: its fixed width, else its columns' but at least its preferred width
+-            // (its own, else its grid's when it has preferred widths at all).
++            // A nested table: its fixed width, else its columns' but at least its own width. The
++            // widths of its cells it asks for, but does without them; a percentage is of the room
++            // the cell has (as in Word).
+             Block::Table(nt) if depth < 8 => {
+-                let grid = if is_automatic(nt) { 0.0 } else { nt.grid.iter().filter(|w| w.is_finite()).map(|w| w.max(0.0)).sum() };
+-                let width = nt.props.width.filter(|w| w.is_finite()).unwrap_or(grid).clamp(0.0, UNBOUNDED);
++                let grid = || nt.grid.iter().filter(|w| w.is_finite()).map(|w| w.max(0.0)).sum::<f32>().min(UNBOUNDED);
++                let own = nt.props.width.filter(|w| w.is_finite()).map(|w| w.clamp(0.0, UNBOUNDED));
++                let width = own.unwrap_or_else(|| if is_automatic(nt) { 0.0 } else { grid() });
+                 if nt.props.fixed && width > 0.0 {
+                     (width, width)
+                 } else {
+                     let style = table_style(ctx, nt);
+                     let cols = column_content(ctx, nt, style.as_ref(), depth + 1, Some(&nt.grid)).unwrap_or_default();
+                     let (l, h) = cols.iter().fold((0.0, 0.0), |(l, h), c| (l + c.0, h + c.1));
+-                    (width.max(l), width.max(h))
++                    let sized = nt.rows.iter().any(|r| r.cells.iter().any(|c| c.props.width.is_some()));
++                    (own.unwrap_or(0.0).max(l), own.unwrap_or_else(|| if sized { grid() } else { 0.0 }).max(h))
+                 }
+             }
+             Block::Table(_) => (0.0, 0.0),
+@@ -1273,7 +1276,7 @@ fn is_automatic(t: &Table) -> bool {
+ /// content (it does so with any grid; one it wrote itself is the better measure).
+ fn is_unmeasured(t: &Table, grid: &[f32]) -> bool {
+     !t.props.fixed
+-        && grid.len() > 1
++        && (grid.len() > 1 || t.props.width_pct.is_some())
+         && grid.iter().all(|w| (w - grid[0]).abs() < 0.1)
+         && !is_automatic(t)
+         && t.rows.iter().any(|r| r.cells.iter().any(|c| c.span() == 1 && (c.props.width.is_none() || c.props.width_pct.is_some())))
+diff --git a/crates/layout/src/tests.rs b/crates/layout/src/tests.rs
+index 5abac3c1..4e3667e8 100644
+--- a/crates/layout/src/tests.rs
++++ b/crates/layout/src/tests.rs
+@@ -3872,6 +3872,34 @@ fn at_least_rows_add_cell_margins_and_border_bands() {
+     assert!((tops[0] - (72.0 + 0.5 + 5.0)).abs() < 0.01, "first cell text at {}", tops[0]);
+ }
+ 
++/// Word: only a width in points of its own makes a nested table widen the cell it is in; a
++/// percentage of the cell, or the widths of its cells, do not.
++#[test]
++fn a_nested_table_widens_its_cell_only_by_a_width_of_its_own() {
++    let outer_width = |width: Option<f32>, pct: Option<f32>, cell: Option<f32>| {
++        let text = |s: &str| wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(s, Default::default()));
++        let mut nested = Table::new(1, 1, 400.0);
++        (nested.props.width, nested.props.width_pct) = (width, pct);
++        nested.rows[0].cells[0].props.width = cell;
++        nested.rows[0].cells[0].blocks = vec![text("in")];
++        let mut t = Table::new(1, 1, 210.0);
++        t.rows[0].cells[0].props.width = Some(210.0);
++        t.rows[0].cells[0].blocks = vec![std::sync::Arc::new(wordcraft_doc::Block::Table(nested)), text("x")];
++        let mut d = Document::from_text("");
++        d.body = vec![std::sync::Arc::new(wordcraft_doc::Block::Table(t))];
++        let l = lay(&d);
++        let widths = l.pages[0].items.iter().filter_map(|it| match it {
++            Placed::Cell { rect, table, .. } if table.0.len() == 1 => Some(rect.w),
++            _ => None,
++        });
++        widths.fold(0.0, f32::max)
++    };
++    assert!((outer_width(None, Some(100.0), None) - 210.0).abs() < 0.1);
++    assert!((outer_width(None, Some(100.0), Some(400.0)) - 210.0).abs() < 0.1);
++    assert!((outer_width(None, None, Some(400.0)) - 210.0).abs() < 0.1);
++    assert!(outer_width(Some(400.0), None, Some(400.0)) > 400.0);
++}
++
+ /// Word: a border only the row above draws takes the room of the top margin below it first; one
+ /// the cell names itself sits on top of the margin.
+ #[test]
