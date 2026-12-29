@@ -615,6 +615,8 @@ pub struct FTable {
     pub widths: Vec<f32>,
     /// The source table had no borders (HTML default); the document table gets no grid style.
     pub borderless: bool,
+    /// The table's own borders.
+    pub borders: Option<wordcraft_doc::props::Borders>,
     /// The table's left edge from the margin, points.
     pub indent: Option<f32>,
     pub align: Option<Align>,
@@ -1213,6 +1215,7 @@ impl<'a> Builder<'a> {
         if t.widths.len() == cols && t.widths.iter().all(|w| w.is_finite() && *w > 1.0) {
             tb.grid = t.widths.iter().map(|w| w.clamp(6.0, 1584.0)).collect();
         }
+        tb.props.borders = t.borders;
         tb.props.indent = t.indent;
         tb.props.align = t.align;
         tb.props.cell_margins = t.margins;

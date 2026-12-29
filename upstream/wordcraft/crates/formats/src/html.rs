@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use wordcraft_doc::para::{Anchor, FloatAlign};
-use wordcraft_doc::props::{LineSpacing, TableFloat, VAlign};
+use wordcraft_doc::props::{Border, BorderStyle, Borders, LineSpacing, TableFloat, VAlign};
 use wordcraft_doc::{Align, Document, SectionProps};
 
 use crate::model::{
@@ -527,6 +527,9 @@ struct TableB {
     width: Option<Width>,
     /// The margins of cells that give none, points.
     padding: f32,
+    /// The border around the table, and the one its `border` attribute gives each cell.
+    borders: Option<Borders>,
+    cell_border: Option<Border>,
 }
 
 impl TableB {
@@ -829,6 +832,70 @@ fn css_sides(css: &str, name: &str) -> [Option<f32>; 4] {
     out
 }
 
+/// The borders `css` declares, side by side, over `base`; what Word means by them
+/// (`mso-border-alt`, `mso-border-top-alt`…) counts more. `None` when there is no border on any side
+/// and none is taken away.
+fn css_borders(css: &str, base: Option<Border>) -> Option<Borders> {
+    type Side = (BorderStyle, Option<f32>, Option<wordcraft_doc::Rgb>, bool);
+    const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
+    let mut sides: [Option<Side>; 4] = [base.map(|b| (b.style, Some(b.width), b.color, false)); 4];
+    let decls = || css.split(';').filter_map(|d| d.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase()));
+    let plain = decls().filter_map(|(k, v)| Some((k.strip_prefix("border")?.to_string(), v)));
+    let word = decls().filter_map(|(k, v)| Some((k.strip_prefix("mso-border")?.strip_suffix("-alt")?.to_string(), v)));
+    for (name, value) in plain.chain(word) {
+        let name = name.trim_start_matches('-');
+        let (side, what) = match SIDES.iter().position(|s| name.starts_with(s)) {
+            Some(k) => (Some(k), name[SIDES[k].len()..].trim_start_matches('-')),
+            None => (None, name),
+        };
+        if !matches!(what, "" | "style" | "width" | "color") {
+            continue;
+        }
+        // A colour with spaces in it is one word.
+        let value = value.replace(", ", ",");
+        let words: Vec<&str> = value.split_whitespace().take(4).collect();
+        for k in (0..4).filter(|k| side.is_none_or(|s| s == *k)) {
+            let new = || (BorderStyle::None, None, None, false);
+            let at = sides[k].get_or_insert_with(new);
+            if what.is_empty() {
+                *at = new();
+            }
+            // One to four values: top, right, bottom, left.
+            let nth = if k < words.len() { k } else { k.saturating_sub(2).min(words.len().saturating_sub(1)) };
+            for w in words.iter().enumerate().filter(|(i, _)| what.is_empty() || side.is_some() || *i == nth).map(|(_, w)| *w) {
+                match w {
+                    "none" | "hidden" => at.0 = BorderStyle::None,
+                    "solid" | "inset" | "outset" => at.0 = BorderStyle::Single,
+                    "groove" | "ridge" => (at.0, at.1) = (BorderStyle::Single, Some(0.75)),
+                    "double" => (at.0, at.3) = (BorderStyle::Double, true),
+                    "dotted" => at.0 = BorderStyle::Dotted,
+                    "dashed" => at.0 = BorderStyle::Dashed,
+                    "thin" => at.1 = Some(0.75),
+                    "medium" => at.1 = Some(3.0),
+                    "thick" => at.1 = Some(4.5),
+                    _ if what != "color" && css_len_pt(w).is_some() => at.1 = css_len_pt(w),
+                    _ => at.2 = parse_color(w),
+                }
+            }
+        }
+    }
+    let [top, right, bottom, left] = sides.map(|s| {
+        s.map(|(style, width, color, double)| {
+            // The width of a double border is that of its two lines and the space between them.
+            let width = width.unwrap_or(3.0).clamp(0.0, 6.0) / if double { 3.0 } else { 1.0 };
+            Border { style: if width > 0.0 { style } else { BorderStyle::None }, width, color, space: 0.0 }
+        })
+    });
+    (top.is_some() || right.is_some() || bottom.is_some() || left.is_some()).then_some(Borders {
+        top,
+        left,
+        bottom,
+        right,
+        between: None,
+        inside_v: None,
+    })
+}
+
 /// Where a table the text flows around stands: `align` left or right, or where Word's own properties
 /// put it (`mso-table-left:center`, `mso-table-anchor-vertical:page`…).
 fn table_float(side: &str, css: &str) -> Option<TableFloat> {
@@ -1020,7 +1087,8 @@ impl Sheet {
             all.insert(0, (Kind::Normal, text));
             return model::Looks(all);
         }
-        let normal = self.rules.get(NORMAL_RULE).map(|css| look(Kind::Normal, css));
+        // Word names no line spacing when it is single.
+        let normal = self.rules.get(NORMAL_RULE).map(|css| look(Kind::Normal, &format!("line-height:1;{css}")));
         let headings = (1..=6).filter_map(|n| self.rules.get(&format!("h{n}")).map(|css| look(Kind::Heading(n), css)));
         model::Looks(normal.into_iter().chain(headings).collect())
     }
@@ -1367,6 +1435,9 @@ impl<'r> Builder<'r> {
                         // A web page's table may be wider than ours: that one takes the text's width.
                         let most = if self.sheet.pages.is_empty() { self.page.text_width() } else { self.page.page_w };
                         if self.file {
+                            // Its borders are its own, not a table style's.
+                            ft.borderless = true;
+                            ft.borders = t.borders;
                             ft.margins = Some([t.padding; 4]);
                             ft.width = t.width.filter(|w| !matches!(w, Width::Points(w) if *w > most));
                             ft.fit = t.grid.len() != ft.cols();
@@ -1685,6 +1756,7 @@ impl<'r> Builder<'r> {
                 let float = if self.file { table_float(&side, own) } else { None };
                 // Of a table the text flows around, the margins are its distance from the text.
                 let indent = css_sides(own, "margin")[3].filter(|v| self.file && float.is_none() && v.abs() <= 1584.0);
+                let ruled = attr(attrs, "border").is_some_and(|b| b.trim().parse::<f32>().map_or(b.trim().is_empty(), |n| n > 0.0));
                 self.tables.push(TableB {
                     rows: Vec::new(),
                     row: None,
@@ -1698,6 +1770,8 @@ impl<'r> Builder<'r> {
                     float,
                     width: css_width(attrs).filter(|_| self.file),
                     padding: attr(attrs, "cellpadding").and_then(css_len_pt).map_or(0.75, |v| v.clamp(0.0, 144.0)),
+                    borders: css_borders(own, None).filter(|_| self.file),
+                    cell_border: (self.file && ruled).then(|| Border::single(0.75)),
                 })
             }
             ElKind::Tr => {
@@ -1745,6 +1819,7 @@ impl<'r> Builder<'r> {
                         _ => VAlign::Center,
                     }
                 });
+                let line = self.tables.last().and_then(|t| t.cell_border);
                 self.cells.push(Cell {
                     blocks: Vec::new(),
                     colspan,
@@ -1752,7 +1827,7 @@ impl<'r> Builder<'r> {
                     covered: false,
                     header: name == "th",
                     shading,
-                    borders: None,
+                    borders: css_borders(css, line).filter(|_| self.file),
                     valign,
                     margins,
                     width,
@@ -2341,6 +2416,32 @@ mod tests {
             wordcraft_doc::Block::Table(t) => Some(t.props.style.clone().unwrap_or_default()),
             _ => None,
         })
+    }
+
+    #[test]
+    fn a_files_borders_are_read_side_by_side() {
+        use wordcraft_doc::props::BorderStyle::{Double, None as No, Single};
+        let line = Some(Border::single(0.75));
+        let sides = |css: &str, base| {
+            css_borders(css, base).map(|b| [b.top, b.right, b.bottom, b.left].map(|b| b.map(|b| (b.style, b.width, b.color.is_some()))))
+        };
+        assert_eq!(sides("width:3pt;border-collapse:collapse;border-spacing:0", None), None);
+        assert_eq!(sides("", line), Some([Some((Single, 0.75, false)); 4]));
+        assert_eq!(
+            sides("border:solid windowtext 1.0pt;border-left:none", None),
+            Some([Some((Single, 1.0, false)), Some((Single, 1.0, false)), Some((Single, 1.0, false)), Some((No, 3.0, false))])
+        );
+        // What Word means counts more than what a browser is told.
+        assert_eq!(
+            sides("mso-border-alt:solid windowtext .5pt;border:solid windowtext 1.0pt;border-left:none", None),
+            Some([Some((Single, 0.5, false)); 4])
+        );
+        assert_eq!(
+            sides("border-style:solid;border-width:1px 2px 3px;border-color:rgb(1, 2, 3)", None),
+            Some([Some((Single, 0.75, true)), Some((Single, 1.5, true)), Some((Single, 2.25, true)), Some((Single, 1.5, true))])
+        );
+        let [top, right, ..] = sides("border-top:3pt double blue", line).unwrap_or_default();
+        assert_eq!((top, right), (Some((Double, 1.0, true)), Some((Single, 0.75, false))));
     }
 
     #[test]
