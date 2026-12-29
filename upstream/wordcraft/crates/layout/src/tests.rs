@@ -4584,6 +4584,39 @@ fn a_floating_table_taller_than_a_page_runs_across_pages() {
     assert_eq!(rows, 80);
 }
 
+/// Word starts a floating table in the text where it stands, goes on with it on the next page, and
+/// puts the text after it beside its last part.
+#[test]
+fn a_floating_table_that_runs_off_the_page_goes_on_on_the_next() {
+    use wordcraft_doc::para::Anchor;
+    use wordcraft_doc::props::TableFloat;
+    let mut d = Document::from_text("Before the table.\nAfter the table.");
+    let mut t = Table::new(21, 1, 200.0);
+    for (i, r) in t.rows.iter_mut().enumerate() {
+        r.props.height = Some(30.0);
+        r.props.height_rule = HeightRule::AtLeast;
+        r.cells[0].blocks = vec![wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(&format!("Row {i}"), Default::default()))];
+    }
+    t.props.float = Some(TableFloat { v_rel: Anchor::Paragraph, ..Default::default() });
+    d.insert_block(StoryRef::Body, &Path::top(1), wordcraft_doc::Block::Table(t)).unwrap();
+    let l = lay(&d);
+    let lines = |page: usize, row: bool| -> Vec<(f32, f32)> {
+        l.pages[page]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Placed::Lines { x, y, path, para, l0, .. } if (path.0.len() > 1) == row => Some((*x + para.lines[*l0].left, *y)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(l.pages.len(), 2);
+    assert_eq!((lines(0, true).len(), lines(1, true).len()), (20, 1), "20 rows of 30pt have room below the first line");
+    assert_eq!((lines(0, false).len(), lines(1, false).len()), (1, 1), "the text after the table is where the table ends");
+    let ((x, y), (_, row_y)) = (lines(1, false)[0], lines(1, true)[0]);
+    assert!(x > 271.9 && (y - row_y).abs() < 5.0, "beside the last row: {x}, {y} and {row_y}");
+}
+
 /// #534: a table placed on the page (`w:tblpPr w:vertAnchor="page"`) whose anchor comes after a
 /// page full of text goes to the next page with it, like Word, instead of covering that text.
 #[test]

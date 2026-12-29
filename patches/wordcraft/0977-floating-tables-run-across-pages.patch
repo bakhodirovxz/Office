@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0500
+Subject: [PATCH] a floating table in the text that runs off the page goes on on the next one
+
+Word starts a floating table placed in the text where it stands, goes on with it row by row on the next page and puts the text after it beside its last part. We moved the whole table to the next page. The text after a floating table too tall for a page also went below its last part, not beside it.
+---
+
+diff --git a/crates/layout/src/lib.rs b/crates/layout/src/lib.rs
+index 0b02d258..30f3be10 100644
+--- a/crates/layout/src/lib.rs
++++ b/crates/layout/src/lib.rs
+@@ -4124,18 +4124,28 @@ fn place_table(ctx: &mut Ctx, pb: &mut PageBuilder, t: &wordcraft_doc::Table, bl
+     pb.prev = None;
+     let width = pb.col_w();
+     let mut tl = table::layout_table(ctx, StoryRef::Body, t, &[block as u32], width, 1);
++    // Where a floating table that runs across pages starts: the page, the column and the height.
++    let mut floats_from = None;
+     if let Some(f) = t.props.float.filter(|_| !pb.web) {
+         // Before Word 2013 layout (compatibility mode 15) an offset places the first cell's text,
+         // so the edge sits a cell margin further out.
+         let legacy = if ctx.doc.settings.compat_mode < 15 { table::first_cell_left_margin(ctx, t) } else { 0.0 };
+         let h: f32 = tl.rows.iter().map(|r| r.height).sum();
+-        if h <= pb.uncapped_bottom() - pb.top + 0.01 {
++        let r = float_table_rect(ctx, pb, &tl, &f, legacy);
++        // Its first row has room below the text before it.
++        let starts = r.y >= pb.y - 0.01 && tl.rows.first().is_some_and(|row| r.y + row.height <= pb.bottom + 0.01);
++        let runs_on = f.v_rel == Anchor::Paragraph && starts && r.bottom() > pb.bottom + 0.01;
++        if !runs_on && h <= pb.uncapped_bottom() - pb.top + 0.01 {
+             place_floating_table(ctx, pb, &tl, &f, legacy, block, body_top);
+             return;
+         }
+-        // Too tall for a page: Word lets it run across pages like a table in the text, from its
+-        // own left edge.
++        // Word lets a table in the text that runs off the page, and any too tall for a page, go on
++        // on the next ones like a table in the text flow, from its own left edge.
+         tl.x = float_table_x(pb, tl.width, &f, legacy, ctx.mirror) - pb.col_x();
++        if starts {
++            pb.y = r.y;
++        }
++        floats_from = Some((pb.pages.len(), pb.col, pb.y, f.dist_from_text()));
+     }
+     // A table in the text flow starts below the floating objects in its way.
+     below_floats(ctx, pb, pb.col_x() + tl.x, pb.col_x() + tl.x + tl.width);
+@@ -4262,6 +4272,14 @@ fn place_table(ctx: &mut Ctx, pb: &mut PageBuilder, t: &wordcraft_doc::Table, bl
+         place(pb, last);
+         table_notes(ctx, pb, &last.items);
+     }
++    // The text after a floating table goes beside its last part.
++    if let Some((page, col, y, [dl, dt, dr, db])) = floats_from {
++        let top = if (pb.pages.len(), pb.col) == (page, col) { y } else { pb.top };
++        let area = Rect::new(pb.col_x() + tl.x, top, tl.width.max(1.0), (pb.y - top).max(0.0)).inset(-dl, -dt, -dr, -db);
++        pb.excl.push((area, false, None, WrapText::BothSides));
++        pb.float_tables.push(area);
++        pb.y = top;
++    }
+ }
+ 
+ /// Footnotes referenced in the cell lines of a placed table row (or part of one) go to the
+@@ -4347,34 +4365,39 @@ fn header_table_areas(ctx: &mut Ctx, pb: &PageBuilder) -> Vec<Rect> {
+     areas
+ }
+ 
++/// Where floating table `tl` (`w:tblpPr`) stands on the page `pb` is filling.
++fn float_table_rect(ctx: &mut Ctx, pb: &PageBuilder, tl: &table::TableLayout, f: &TableFloat, legacy: f32) -> Rect {
++    let h: f32 = tl.rows.iter().map(|r| r.height).sum::<f32>().clamp(0.0, 100_000.0);
++    let w = tl.width.clamp(1.0, 100_000.0);
++    let s = pb.sect;
++    let h_area = float_table_h_area(pb, f, ctx.mirror);
++    // The text a table anchored to it stands in: where the next paragraph starts.
++    let (v_area, v_align) = match f.v_rel {
++        Anchor::Page => ((0.0, s.page_h), f.v_align),
++        Anchor::Margin => ((s.margin_top, s.text_height()), f.v_align),
++        // A table that stands in the text is not aligned to it.
++        _ => ((pb.y, 0.0), None),
++    };
++    let x = float_table_x(pb, w, f, legacy, ctx.mirror);
++    let mut obstacles = if f.overlap { Vec::new() } else { header_table_areas(ctx, pb) };
++    obstacles.extend_from_slice(&pb.float_tables);
++    clear_of_float_tables(Rect::new(x, align_in(v_area, f.y, h, v_align), w, h), f, legacy, h_area.0, &obstacles)
++}
++
+ /// Place floating table `tl` (`w:tblpPr`): at its own position, which takes no room in the text
+ /// flow; the text after it wraps around it.
+ fn place_floating_table(ctx: &mut Ctx, pb: &mut PageBuilder, tl: &table::TableLayout, f: &TableFloat, legacy: f32, block: usize, body_top: f32) {
+-    let h: f32 = tl.rows.iter().map(|r| r.height).sum::<f32>().clamp(0.0, 100_000.0);
+-    let w = tl.width.clamp(1.0, 100_000.0);
+     let [dl, dt, dr, db] = f.dist_from_text();
+     for attempt in 0..2 {
+-        let s = pb.sect;
+-        let h_area = float_table_h_area(pb, f, ctx.mirror);
+-        // The text a table anchored to it stands in: where the next paragraph starts.
+-        let (v_area, v_align) = match f.v_rel {
+-            Anchor::Page => ((0.0, s.page_h), f.v_align),
+-            Anchor::Margin => ((s.margin_top, s.text_height()), f.v_align),
+-            // A table that stands in the text is not aligned to it.
+-            _ => ((pb.y, 0.0), None),
+-        };
+-        let x = float_table_x(pb, w, f, legacy, ctx.mirror);
+-        let mut obstacles = if f.overlap { Vec::new() } else { header_table_areas(ctx, pb) };
+-        obstacles.extend_from_slice(&pb.float_tables);
+-        let r = clear_of_float_tables(Rect::new(x, align_in(v_area, f.y, h, v_align), w, h), f, legacy, h_area.0, &obstacles);
++        let r = float_table_rect(ctx, pb, tl, f, legacy);
+         // Like Word, a table that doesn't fit below the text before it moves to the next page with
+-        // its anchor: one placed relative to the paragraph when it would run off the page, one
++        // its anchor: one placed relative to the paragraph when its first row has no room, one
+         // placed on the page or margin when it would also cover the text already on the page.
+         let moves = if f.v_rel == Anchor::Paragraph {
+             r.bottom() > pb.bottom + 0.01
+         } else {
+             let covers_text = pb.page().is_some_and(|page| page.items.iter().any(|item| placed_intersects(item, &r)));
+-            covers_text && pb.y + h > pb.bottom + 0.01
++            covers_text && pb.y + r.h > pb.bottom + 0.01
+         };
+         if attempt == 0 && moves && !pb.at_top() {
+             pb.advance(block, body_top);
+diff --git a/crates/layout/src/tests.rs b/crates/layout/src/tests.rs
+index f197b8b5..5abac3c1 100644
+--- a/crates/layout/src/tests.rs
++++ b/crates/layout/src/tests.rs
+@@ -4584,6 +4584,39 @@ fn a_floating_table_taller_than_a_page_runs_across_pages() {
+     assert_eq!(rows, 80);
+ }
+ 
++/// Word starts a floating table in the text where it stands, goes on with it on the next page, and
++/// puts the text after it beside its last part.
++#[test]
++fn a_floating_table_that_runs_off_the_page_goes_on_on_the_next() {
++    use wordcraft_doc::para::Anchor;
++    use wordcraft_doc::props::TableFloat;
++    let mut d = Document::from_text("Before the table.\nAfter the table.");
++    let mut t = Table::new(21, 1, 200.0);
++    for (i, r) in t.rows.iter_mut().enumerate() {
++        r.props.height = Some(30.0);
++        r.props.height_rule = HeightRule::AtLeast;
++        r.cells[0].blocks = vec![wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(&format!("Row {i}"), Default::default()))];
++    }
++    t.props.float = Some(TableFloat { v_rel: Anchor::Paragraph, ..Default::default() });
++    d.insert_block(StoryRef::Body, &Path::top(1), wordcraft_doc::Block::Table(t)).unwrap();
++    let l = lay(&d);
++    let lines = |page: usize, row: bool| -> Vec<(f32, f32)> {
++        l.pages[page]
++            .items
++            .iter()
++            .filter_map(|it| match it {
++                Placed::Lines { x, y, path, para, l0, .. } if (path.0.len() > 1) == row => Some((*x + para.lines[*l0].left, *y)),
++                _ => None,
++            })
++            .collect()
++    };
++    assert_eq!(l.pages.len(), 2);
++    assert_eq!((lines(0, true).len(), lines(1, true).len()), (20, 1), "20 rows of 30pt have room below the first line");
++    assert_eq!((lines(0, false).len(), lines(1, false).len()), (1, 1), "the text after the table is where the table ends");
++    let ((x, y), (_, row_y)) = (lines(1, false)[0], lines(1, true)[0]);
++    assert!(x > 271.9 && (y - row_y).abs() < 5.0, "beside the last row: {x}, {y} and {row_y}");
++}
++
+ /// #534: a table placed on the page (`w:tblpPr w:vertAnchor="page"`) whose anchor comes after a
+ /// page full of text goes to the next page with it, like Word, instead of covering that text.
+ #[test]
