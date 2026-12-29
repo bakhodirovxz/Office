@@ -42,7 +42,7 @@ def rasterise(pdf, png_dir, tag):
     out = []
     for p in range(1, min(n, MAX_PAGES) + 1):
         f = png_dir / ("%s-p%02d.png" % (tag, p))
-        if not f.exists():
+        if not f.exists() or f.stat().st_mtime < Path(pdf).stat().st_mtime:   # a kept image of an older PDF
             run([CLI["pdf"], "render", pdf, "--page", p, "--dpi", DPI, "--out", f], 60)
         out.append(f if f.exists() else None)
     return n, out

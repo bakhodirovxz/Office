@@ -58,7 +58,6 @@
  "cell_spacing": {
   "pages": 1,
   "vertical_pt": [ 84.8, 88.1, 238.5, 241.5, 393.8, 397.5, 549.0, 552.4 ],
-  "horizontal_pt": [ 70.5, 73.5, 87.8, 91.5, 119.2, 123.0, 136.9, 140.2, 168.4, 171.8 ],
-  "known_gap": "tblCellSpacing is kept on save but not laid out (cells drawn without the spacing)"
+  "horizontal_pt": [ 70.5, 73.5, 87.8, 91.5, 119.2, 123.0, 136.9, 140.2, 168.4, 171.8 ]
  }
 }
