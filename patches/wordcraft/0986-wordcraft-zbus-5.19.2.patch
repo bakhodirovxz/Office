@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Tue, 29 Dec 2026 12:00:00 +0500
+Subject: [PATCH] wordcraft: zbus 5.19.2 (RUSTSEC-2026-0740, RUSTSEC-2026-0741)
+
+RUSTSEC-2026-0740 and RUSTSEC-2026-0741: one D-Bus message can end a connection, use up memory or cause a panic; fixed in zbus 5.19.2, zvariant 5.15.2. Linux only. The same dependency set.
+---
+
+diff --git a/Cargo.lock b/Cargo.lock
+index aae09d2f..60eef9a6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -5784,9 +5784,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "zbus"
+-version = "5.19.0"
++version = "5.19.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
++checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
+ dependencies = [
+  "async-broadcast",
+  "async-executor",
+@@ -5843,9 +5843,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "zbus_macros"
+-version = "5.19.0"
++version = "5.19.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
++checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
+ dependencies = [
+  "proc-macro-crate",
+  "proc-macro2",
+@@ -6030,9 +6030,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "zvariant"
+-version = "5.15.0"
++version = "5.15.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c1d34c27cc6cdd1f458427519dd6b8612f7b7e3f7b9a0b2355d041dda9869147"
++checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
+ dependencies = [
+  "endi",
+  "enumflags2",
+@@ -6058,9 +6058,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "zvariant_utils"
+-version = "4.2.0"
++version = "4.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
++checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+diff --git a/crates/ui-egui/Cargo.toml b/crates/ui-egui/Cargo.toml
+index ecf10cf9..f16f945e 100644
+--- a/crates/ui-egui/Cargo.toml
++++ b/crates/ui-egui/Cargo.toml
+@@ -34,7 +34,7 @@ local-stamp = { path = "../../../../crates/local-stamp" }
+ # `desktop_theme.rs`). Already in the tree, with these features, through egui's own accessibility
+ # bus; pinned to one version so nothing is built twice.
+ [target.'cfg(target_os = "linux")'.dependencies]
+-zbus = "=5.19.0"
++zbus = "=5.19.2"
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ # office overlay (patches/wordcraft/0126): the shared settings.toml (the `lang` setting); the web has no file
