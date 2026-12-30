@@ -775,7 +775,7 @@ impl Dialog {
             }
             "pickList" => Dialog::custom("pickList", "Pick From List", json!({})),
             "saveCopy" => Dialog::custom("saveCopy", "Save a Copy", json!({"format": p("format")})),
-            "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title")})),
+            "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
             "comments" => {
                 app.grid.pane = None;
                 app.run_or_alert("review.showComments", json!({"on": true}));
@@ -1185,8 +1185,14 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     let title = d.values.get("title").and_then(Json::as_str).unwrap_or_else(|| lang.tr("this workbook"));
                     ui.label(lang.tr("Do you want to save the changes you made to {title}?").replace("{title}", title));
                     ui.horizontal(|ui| {
+                        // office overlay (gridcraft/0953): asked because the window is closing.
+                        let quit = d.values.get("quit").and_then(Json::as_bool) == Some(true);
                         if ui.button(lang.tr("Don't Save")).clicked() {
-                            app.run_or_alert("file.close", json!({"force": true}));
+                            if quit {
+                                app.quit_answered(ui.ctx(), true);
+                            } else {
+                                app.run_or_alert("file.close", json!({"force": true}));
+                            }
                             open = false;
                         }
                         if ui.button(lang.tr("Cancel")).clicked() {
@@ -1196,7 +1202,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         if ui.button(lang.tr("Save")).clicked() && app.commit_edit(0, 0, false, false) {
                             app.run_or_alert("file.save", json!({}));
                             if app.session.active().is_some_and(|x| !x.is_dirty()) {
-                                app.run_or_alert("file.close", json!({"force": true}));
+                                if quit {
+                                    app.quit_answered(ui.ctx(), false);
+                                } else {
+                                    app.run_or_alert("file.close", json!({"force": true}));
+                                }
                             }
                             open = false;
                         }

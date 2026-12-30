@@ -49,6 +49,7 @@ pub mod panes;
 pub mod paper_view;
 pub mod pivot_pane;
 pub mod printing;
+mod quit;
 pub mod ribbon;
 pub mod selection_glide;
 pub mod tabs;
@@ -262,6 +263,7 @@ pub struct SheetApp {
     keys_ahead: Vec<egui::Event>,
     pub text_box_editor: Option<text_box::EditState>,
     pub dialog: Option<dialogs::Dialog>,
+    pub(crate) quit: quit::Quit,
     /// The File tab's Backstage view, when open (UI-only; replaces the ribbon, grid and tabs).
     pub backstage: Option<backstage::Backstage>,
     pub message: Option<(String, String)>,
@@ -326,6 +328,7 @@ impl SheetApp {
             keys_ahead: Vec::new(),
             text_box_editor: None,
             dialog: None,
+            quit: Default::default(),
             backstage: None,
             message: None,
             toast: None,
@@ -1105,6 +1108,7 @@ impl SheetApp {
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
         // anything that never reached a control (collapsed ribbon, tab switch) is dropped.
         self.ui.keytip_invoke = None;
+        self.watch_close(ctx);
         if self.fonts_han.is_some_and(|han| han != theme::HanOrder::of(self.ui.language)) {
             self.fonts_ready = false;
             self.fonts_set = false;

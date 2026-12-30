@@ -377,6 +377,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         }
         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),
         "app.quit" => {
+            app.quit.confirmed = true; // office overlay (gridcraft/0953): a program asks nothing
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Json::Null)
         }

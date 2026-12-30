@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Tue, 29 Dec 2026 12:00:00 +0500
+Subject: [PATCH] closing the window asks about workbooks with unsaved changes
+
+The close button and Alt+F4 ended the program and dropped every unsaved change without a word. Now each unsaved workbook is asked about, a cell still being typed included.
+---
+
+diff --git a/crates/ui-egui/src/control.rs b/crates/ui-egui/src/control.rs
+index 2ea5cfae..c896e274 100644
+--- a/crates/ui-egui/src/control.rs
++++ b/crates/ui-egui/src/control.rs
+@@ -377,6 +377,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
+         }
+         "app.save" => wrap(app.run("file.save", json!({"path": s("path")}))),
+         "app.quit" => {
++            app.quit.confirmed = true; // office overlay (gridcraft/0953): a program asks nothing
+             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+             ok(Json::Null)
+         }
+diff --git a/crates/ui-egui/src/dialogs.rs b/crates/ui-egui/src/dialogs.rs
+index a173509a..df8b9df6 100644
+--- a/crates/ui-egui/src/dialogs.rs
++++ b/crates/ui-egui/src/dialogs.rs
+@@ -775,7 +775,7 @@ impl Dialog {
+             }
+             "pickList" => Dialog::custom("pickList", "Pick From List", json!({})),
+             "saveCopy" => Dialog::custom("saveCopy", "Save a Copy", json!({"format": p("format")})),
+-            "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title")})),
++            "saveChanges" => Dialog::custom("saveChanges", "Save Changes?", json!({"title": p("title"), "quit": p("quit")})),
+             "comments" => {
+                 app.grid.pane = None;
+                 app.run_or_alert("review.showComments", json!({"on": true}));
+@@ -1185,8 +1185,14 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+                     let title = d.values.get("title").and_then(Json::as_str).unwrap_or_else(|| lang.tr("this workbook"));
+                     ui.label(lang.tr("Do you want to save the changes you made to {title}?").replace("{title}", title));
+                     ui.horizontal(|ui| {
++                        // office overlay (gridcraft/0953): asked because the window is closing.
++                        let quit = d.values.get("quit").and_then(Json::as_bool) == Some(true);
+                         if ui.button(lang.tr("Don't Save")).clicked() {
+-                            app.run_or_alert("file.close", json!({"force": true}));
++                            if quit {
++                                app.quit_answered(ui.ctx(), true);
++                            } else {
++                                app.run_or_alert("file.close", json!({"force": true}));
++                            }
+                             open = false;
+                         }
+                         if ui.button(lang.tr("Cancel")).clicked() {
+@@ -1196,7 +1202,11 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+                         if ui.button(lang.tr("Save")).clicked() && app.commit_edit(0, 0, false, false) {
+                             app.run_or_alert("file.save", json!({}));
+                             if app.session.active().is_some_and(|x| !x.is_dirty()) {
+-                                app.run_or_alert("file.close", json!({"force": true}));
++                                if quit {
++                                    app.quit_answered(ui.ctx(), false);
++                                } else {
++                                    app.run_or_alert("file.close", json!({"force": true}));
++                                }
+                             }
+                             open = false;
+                         }
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 1f710583..81a3ea32 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -49,6 +49,7 @@ pub mod panes;
+ pub mod paper_view;
+ pub mod pivot_pane;
+ pub mod printing;
++mod quit;
+ pub mod ribbon;
+ pub mod selection_glide;
+ pub mod tabs;
+@@ -262,6 +263,7 @@ pub struct SheetApp {
+     keys_ahead: Vec<egui::Event>,
+     pub text_box_editor: Option<text_box::EditState>,
+     pub dialog: Option<dialogs::Dialog>,
++    pub(crate) quit: quit::Quit,
+     /// The File tab's Backstage view, when open (UI-only; replaces the ribbon, grid and tabs).
+     pub backstage: Option<backstage::Backstage>,
+     pub message: Option<(String, String)>,
+@@ -326,6 +328,7 @@ impl SheetApp {
+             keys_ahead: Vec::new(),
+             text_box_editor: None,
+             dialog: None,
++            quit: Default::default(),
+             backstage: None,
+             message: None,
+             toast: None,
+@@ -1105,6 +1108,7 @@ impl SheetApp {
+         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
+         // anything that never reached a control (collapsed ribbon, tab switch) is dropped.
+         self.ui.keytip_invoke = None;
++        self.watch_close(ctx);
+         if self.fonts_han.is_some_and(|han| han != theme::HanOrder::of(self.ui.language)) {
+             self.fonts_ready = false;
+             self.fonts_set = false;
+diff --git a/crates/ui-egui/src/quit.rs b/crates/ui-egui/src/quit.rs
+new file mode 100644
+index 00000000..5072cd3f
+--- /dev/null
++++ b/crates/ui-egui/src/quit.rs
+@@ -0,0 +1,55 @@
++//! office overlay (gridcraft/0953): closing the window asks about each workbook with unsaved changes first.
++
++use egui::ViewportCommand;
++use serde_json::json;
++
++use crate::SheetApp;
++
++#[derive(Default)]
++pub(crate) struct Quit {
++    /// Workbooks (uid) the user chose not to save.
++    discarded: Vec<u64>,
++    /// Every question is answered: the next close goes ahead.
++    pub(crate) confirmed: bool,
++}
++
++impl SheetApp {
++    /// Every frame: the window's close button, Alt+F4 and the like.
++    pub(crate) fn watch_close(&mut self, ctx: &egui::Context) {
++        if ctx.input(|i| i.viewport().close_requested()) && !std::mem::take(&mut self.quit.confirmed) {
++            self.quit.discarded.clear();
++            if !self.nothing_unsaved() {
++                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
++            }
++        }
++    }
++
++    /// The question about the active workbook is answered (`discard`: without saving): ask about the next one, or close the window.
++    pub(crate) fn quit_answered(&mut self, ctx: &egui::Context, discard: bool) {
++        if discard {
++            self.quit.discarded.extend(self.session.active().map(|d| d.uid));
++        }
++        if self.nothing_unsaved() {
++            self.quit.confirmed = true;
++            ctx.send_viewport_cmd(ViewportCommand::Close);
++        }
++    }
++
++    /// False: a cell that can't be entered stays open, or the question about an unsaved workbook is on the screen.
++    fn nothing_unsaved(&mut self) -> bool {
++        if !self.commit_edit(0, 0, false, false) {
++            return false;
++        }
++        if let Err(e) = self.commit_text_box_edit() {
++            self.message = Some(("Text Box".into(), crate::clean_error(&e)));
++            return false;
++        }
++        let unsaved = |d: &gridcraft_engine::DocState| d.is_dirty() && !self.quit.discarded.contains(&d.uid);
++        let Some(i) = self.session.documents().iter().position(unsaved) else { return true };
++        self.session.set_active(i);
++        self.backstage = None;
++        let title = self.session.active().map(|d| d.display_title());
++        self.open_dialog("saveChanges", json!({"title": title, "quit": true}));
++        false
++    }
++}
+diff --git a/crates/ui-egui/tests/quit.rs b/crates/ui-egui/tests/quit.rs
+new file mode 100644
+index 00000000..8ce8651a
+--- /dev/null
++++ b/crates/ui-egui/tests/quit.rs
+@@ -0,0 +1,121 @@
++//! Closing the window with unsaved workbooks asks about each of them (gridcraft/0953); it closed without a word before.
++
++use std::sync::{Arc, Mutex};
++
++use egui::{ViewportCommand, ViewportEvent, ViewportId, accesskit::Role};
++use egui_kittest::kittest::Queryable as _;
++use gridcraft_engine::Session;
++use gridcraft_ui_egui::{Services, SheetApp};
++use serde_json::json;
++
++type Harness = egui_kittest::Harness<'static, SheetApp>;
++
++fn harness(services: Services) -> Harness {
++    let mut session = Session::new();
++    session.new_workbook();
++    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
++        |ui, app: &mut SheetApp| {
++            let ctx = ui.ctx().clone();
++            app.logic(&ctx);
++            app.ui(ui);
++        },
++        SheetApp::new(session, services),
++    );
++    h.run_steps(4);
++    h
++}
++
++fn sent(h: &Harness, what: ViewportCommand) -> bool {
++    h.output().viewport_output.values().any(|v| v.commands.contains(&what))
++}
++
++/// The user closes the window; true when it closes.
++fn close(h: &mut Harness) -> bool {
++    h.input_mut().viewports.entry(ViewportId::ROOT).or_default().events.push(ViewportEvent::Close);
++    h.step();
++    let closes = !sent(h, ViewportCommand::CancelClose);
++    h.input_mut().viewports.entry(ViewportId::ROOT).or_default().events.clear();
++    h.step();
++    closes
++}
++
++/// Clicks a button; true when that closes the window.
++fn answer(h: &mut Harness, label: &str) -> bool {
++    h.get_by_role_and_label(Role::Button, label).click();
++    let mut closes = false;
++    for _ in 0..3 {
++        h.step();
++        closes |= sent(h, ViewportCommand::Close);
++    }
++    closes
++}
++
++fn write(h: &mut Harness, text: &str) {
++    h.state_mut().run("cell.set", json!({"cell": "A1", "input": text})).unwrap();
++    h.run_steps(2);
++}
++
++fn asked(h: &Harness) -> bool {
++    h.state().dialog.as_ref().is_some_and(|d| d.name() == "saveChanges")
++}
++
++#[test]
++fn nothing_unsaved_closes_at_once() {
++    let mut h = harness(Services::default());
++    assert!(close(&mut h));
++    assert!(!asked(&h));
++}
++
++#[test]
++fn a_change_is_asked_about_and_cancel_keeps_it() {
++    let mut h = harness(Services::default());
++    write(&mut h, "7");
++    for _ in 0..2 {
++        assert!(!close(&mut h));
++        assert!(asked(&h));
++        assert!(!answer(&mut h, "Cancel"));
++        assert!(!asked(&h) && h.state().session.documents()[0].is_dirty());
++    }
++    assert!(!close(&mut h));
++    assert!(answer(&mut h, "Don't Save"));
++    assert!(close(&mut h), "the close that follows goes ahead");
++}
++
++#[test]
++fn text_still_in_the_cell_counts() {
++    let mut h = harness(Services::default());
++    h.input_mut().events.push(egui::Event::Text("123".into()));
++    h.run_steps(2);
++    assert!(h.state().editor.is_some());
++    assert!(!close(&mut h));
++    assert!(asked(&h));
++}
++
++#[test]
++fn every_unsaved_workbook_is_asked_about_and_saved() {
++    let dir = std::env::temp_dir().join(format!("gridcraft-quit-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    let target = dir.join("one.xlsx").to_string_lossy().into_owned();
++    let picks = Arc::new(Mutex::new(vec![Some(target.clone()), None]));
++    let mut h = harness(Services { pick_save: Some(Box::new(move |_| picks.lock().unwrap().pop().unwrap())), ..Default::default() });
++    write(&mut h, "1");
++    h.state_mut().run("file.new", json!({})).unwrap();
++    write(&mut h, "2");
++    h.state_mut().run("file.new", json!({})).unwrap();
++    h.run_steps(2);
++    assert_eq!(h.state().session.documents().len(), 3);
++
++    assert!(!close(&mut h));
++    assert_eq!(h.state().session.active_index(), 0);
++    assert!(!answer(&mut h, "Save"), "the file dialog was cancelled");
++    assert!(h.state().session.documents()[0].is_dirty());
++
++    assert!(!close(&mut h));
++    assert!(!answer(&mut h, "Save"));
++    assert!(std::path::Path::new(&target).exists());
++    assert!(asked(&h), "the second one");
++    assert_eq!(h.state().session.active_index(), 1);
++    assert!(answer(&mut h, "Don't Save"), "the third has no change");
++    assert!(close(&mut h));
++    std::fs::remove_dir_all(&dir).unwrap();
++}
