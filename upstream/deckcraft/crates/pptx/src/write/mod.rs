@@ -1113,6 +1113,10 @@ fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: 
     cust_data(&mut w, x, o, &p.tags);
     let dts = if p.default_text_style.is_empty() { defaults::default_text_style() } else { p.default_text_style.clone() };
     dml::list_style(&mut w, x, o, "p:defaultTextStyle", &dts);
+    if !p.modify_verifier.is_empty() {
+        let value = |k: &str| p.modify_verifier.iter().find(|(name, _)| name == k).map(|(_, v)| v);
+        w.empty("p:modifyVerifier", crate::MODIFY_ATTRS.iter().fold(A::new(), |a, k| a.o(k, value(k))));
+    }
     let sections = section_slides(p);
     let raw = p.raw_ext.as_deref().filter(|r| !r.trim().is_empty());
     if !sections.is_empty() || raw.is_some() {

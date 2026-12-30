@@ -24,6 +24,25 @@ pub use xml::{Doc as XmlDoc, El as XmlEl, parse as parse_xml};
 
 use deckcraft_model::Presentation;
 
+/// office overlay (deckcraft/0953): attributes of `p:modifyVerifier` (CT_ModifyVerifier, ISO/IEC 29500-1 and -4).
+pub(crate) const MODIFY_ATTRS: &[&str] = &[
+    "cryptProviderType",
+    "cryptAlgorithmClass",
+    "cryptAlgorithmType",
+    "cryptAlgorithmSid",
+    "spinCount",
+    "saltData",
+    "hashData",
+    "cryptProvider",
+    "algIdExt",
+    "algIdExtSource",
+    "cryptProviderTypeExt",
+    "cryptProviderTypeExtSource",
+    "algorithmName",
+    "hashValue",
+    "saltValue",
+    "spinValue",
+];
 /// Extension URI of the PowerPoint 2010 section list in `presentation.xml`.
 pub(crate) const SECTION_EXT_URI: &str = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}";
 

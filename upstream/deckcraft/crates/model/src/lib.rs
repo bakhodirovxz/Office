@@ -1005,6 +1005,9 @@ pub struct Presentation {
     /// Unmodelled presentation-level XML kept for round-trip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
+    /// office overlay (deckcraft/0953): the attributes of `p:modifyVerifier` (the password to modify), kept for round trip.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modify_verifier: Vec<(String, String)>,
 }
 
 /// A drawing guide: a vertical line at `pos` points from the slide's left edge, or a horizontal

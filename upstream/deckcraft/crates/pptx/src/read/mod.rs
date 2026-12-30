@@ -516,6 +516,9 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
     if let Some(dts) = pres_el.child("defaultTextStyle") {
         p.default_text_style = dml::list_style(&mut imp, &pres_part, dts);
     }
+    if let Some(v) = pres_el.child("modifyVerifier") {
+        p.modify_verifier = crate::MODIFY_ATTRS.iter().filter_map(|k| Some((k.to_string(), v.attr(k)?.to_string()))).collect();
+    }
     if let Some(r) = pres_part.rels.first_of("tableStyles")
         && let Some(d) = load(&pkg, &r.target)
     {
