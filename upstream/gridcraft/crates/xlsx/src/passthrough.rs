@@ -88,6 +88,9 @@ const SHEET_ROOTS: &[&str] = &["queryTable", "tableSingleCells"];
 const SHEET_ELEMENT_KINDS: &[&str] = &["oleObject", "ctrlProp", "control", "image", "package", "printerSettings"];
 /// Attributes of `<fileVersion>` (CT_FileVersion).
 const FILE_VERSION_ATTRS: &[&str] = &["appName", "lastEdited", "lowestEdited", "rupBuild", "codeName"];
+/// office overlay (gridcraft/0954): attributes of `<fileSharing>` (CT_FileSharing), the password to modify and "read-only recommended".
+const FILE_SHARING_ATTRS: &[&str] =
+    &["readOnlyRecommended", "userName", "reservationPassword", "algorithmName", "hashValue", "saltValue", "spinCount"];
 /// The workbook extension listing the calculation features the saved values were computed with.
 const CALC_FEATURES_URI: &str = "{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}";
 const NS_CALC_FEATURES: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/calcfeatures";
@@ -435,15 +438,16 @@ impl KeptReader {
         }
         // Excel trusts the saved cell values only when both are present; without them it
         // recalculates everything on open, and links into closed workbooks come back as errors.
-        if let Some(v) = wb_xml.child("fileVersion") {
-            let mut x = String::from("<fileVersion");
-            for k in FILE_VERSION_ATTRS {
+        for (slot, attrs) in [("fileVersion", FILE_VERSION_ATTRS), ("fileSharing", FILE_SHARING_ATTRS)] {
+            let Some(v) = wb_xml.child(slot) else { continue };
+            let mut x = format!("<{slot}");
+            for k in attrs {
                 if let Some(a) = v.attr(k) {
                     let _ = write!(x, " {k}=\"{}\"", esc_attr(a));
                 }
             }
             x.push_str("/>");
-            p.elements.push(PreservedXml { slot: "fileVersion".into(), xml: x });
+            p.elements.push(PreservedXml { slot: slot.into(), xml: x });
         }
         let calc_features = wb_xml
             .child("extLst")
@@ -1088,7 +1092,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     }
 }
 
-/// The workbook's kept elements of `slot` that refer to no part (`fileVersion`, `ext`).
+/// The workbook's kept elements of `slot` that refer to no part (`fileVersion`, `fileSharing`, `ext`).
 pub fn workbook_elements(wb: &Workbook, slot: &str) -> String {
     let Some(p) = wb.preserved.as_deref() else { return String::new() };
     p.elements.iter().filter(|e| e.slot == slot).map(|e| e.xml.as_str()).collect()

@@ -880,3 +880,27 @@ fn file_version_and_calc_features_survive_a_save() {
     let plain = Unpacked::new(&write_xlsx(&gridcraft_model::Workbook::new()).unwrap()).text("xl/workbook.xml");
     assert!(!plain.contains("fileVersion") && !plain.contains("extLst"), "{plain}");
 }
+
+#[test]
+fn the_password_to_modify_survives_a_save() {
+    let sharing = r#"<fileSharing readOnlyRecommended="1" userName="A &amp; B" algorithmName="SHA-512" hashValue="aGFzaA==" saltValue="c2FsdA==" spinCount="100000"/>"#;
+    let workbook = format!(
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><fileVersion appName="xl"/>{sharing}<workbookPr/><sheets><sheet name="A" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let sheet = format!(r#"<?xml version="1.0"?><worksheet xmlns="{NS_MAIN}"><sheetData/></worksheet>"#);
+    let bytes = make_zip(&[
+        ("[Content_Types].xml", super::CT.as_bytes()),
+        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels(&[("rId1", "worksheet", "worksheets/sheet1.xml")]).as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let (again, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    for wb in [wb, again] {
+        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+        u.assert_valid();
+        let text = u.text("xl/workbook.xml");
+        assert!(text.contains(&format!(r#"<fileVersion appName="xl"/>{sharing}<workbookPr"#)), "{text}");
+    }
+}
