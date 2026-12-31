@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: office <office@localhost>
+Date: Tue, 29 Dec 2026 12:00:00 +0500
+Subject: [PATCH] tests: the phone find test waits for the page text
+
+The page text comes from a worker thread; the test counted 12 frames and failed on a busy machine. Test only.
+---
+
+diff --git a/crates/ui-egui/tests/office_phone_width.rs b/crates/ui-egui/tests/office_phone_width.rs
+index f043979e..13ef54f3 100644
+--- a/crates/ui-egui/tests/office_phone_width.rs
++++ b/crates/ui-egui/tests/office_phone_width.rs
+@@ -2,6 +2,8 @@
+ //! QA 2026-12-16 (pdfcraft/0138): at 360 points the find bar, the command palette and the side panels stay inside the window and
+ //! leave the page most of the width; a fresh document fits the width.
+ 
++mod support;
++
+ use egui_kittest::Harness;
+ use egui_kittest::kittest::{NodeT as _, Queryable as _};
+ use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
+@@ -135,6 +137,8 @@ fn a_found_line_is_shown_below_the_find_bar_on_a_phone() {
+     });
+     h.run_steps(8);
+     h.state_mut().set_option("find", "needle").unwrap();
++    // The page text arrives from a worker thread; on a busy machine 12 frames pass before it does.
++    support::wait_until(&mut h, "the match on screen", |app| app.views[app.active.unwrap()].glyph_screen_pos(0, 0).is_some());
+     h.run_steps(12);
+     let app = h.state();
+     let v = &app.views[app.active.unwrap()];
