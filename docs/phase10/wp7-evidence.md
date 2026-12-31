@@ -362,10 +362,40 @@ upgrade, 11 of 11 user values kept at every step, 0.7.0 over 1.0.2 refused. `msi
 1.0.1 MSI, over its own MSI, over itself and alone exit 0; 54 tries to write or move the unpacked MSI, 0 succeeded; nothing left in `%TEMP%`.
 Not repeated: Windows 10, the fresh-server VM of section 15, the policy test of section 16. No APK: 1.0.0 stays.
 
+## 19. The 1.0.3 candidate (2026-12-31, `phase-10` 506cd11d)
+
+Everything was rebuilt from 506cd11d. Later commits change documents and one test (pdfcraft/0952), not the programs. Images `e744ffdf5cc1`
+(docserver) and `d467a96c9977` (converter); MSI SHA-256 `5da71dc6...9802860`, setup EXE `991b2dba...8b60a87`.
+
+**Images, Docker on the host:** `rehearse-generic.sh` 9 of 9 on http, behind nginx and, at the third run, on https; `rehearse-dropin.sh`
+behind Traefik 67 of 67; upgrade 1.0.2 to 1.0.3 under two people passed. Trivy: 0 High or Critical with a fix available in either image (its
+first run ended at the five-minute limit without a result).
+
+**The failed https runs.** The first run failed 3 of 9 (two view-only closes and one save later than the test allows) and the second 1 of 9 (two
+people, one restart: no final copy in the time the test waits). Both ran beside an MSI build, an image scan and other tests. On the
+quiet PC the same image then passed 9 of 9, and the two-user test 6 of 6 more. The test waits for 15 quiet seconds and the server sends the
+final copy 10 seconds after the last editor leaves, so 5 seconds are left for the save. A busy PC is the likely cause, **not a proven one**:
+it did not come back beside the PDF engine build and tests (4 of 4)
+or with twelve busy loops on the twelve cores (3 of 3). In every run that passed the final copy came once, with the text of both people. The co-editing
+code is the same as in 1.0.2.
+
+**CI jobs on this PC:** every step passed except the PDF engine tests: 3,734 of 3,735, the phone find test did not wait for the page text, which a
+worker thread reads. On one crowded core it failed 48 of 48 times and with the fix (0952, test only) passed 48 of 48. The whole job was then repeated: 3,735 of 3,735.
+Engine tests: Docs 3,590, Sheets 1,852, Slides 1,788 passed, 0 failed; tests that fail upstream are quarantined as before.
+Smallest web size reserve: Sheets, 16,675 B.
+
+**Windows 11 VM:** closing Spreadsheets with unsaved work asks in the real window: Cancel keeps it open, Save writes the text to the file, Don't
+save leaves the file as it was. 1.0.2, then 1.0.3 over it: exit 0. Published 0.7.0, 1.0.3 over it, back to 0.7.0, twice: 0 of 7 settings files
+changed by the upgrade, 0.7.0 over 1.0.3 refused. Only 10 and 9 of the 11 test values were in place before the upgrade (0.7.0 did not start in
+time on the slow VM to write the rest); all of those were kept. `msi-test.ps1 -NoAlways`: 0 failed checks. Setup EXE: over the 1.0.2 MSI,
+over its own MSI, over itself and alone exit 0. The try to write to the unpacked MSI during setup was not made this time; that code did not change since 1.0.2.
+One temporary folder was left by a run that a shutdown of Windows cut off.
+Not repeated: Windows 10, the fresh-server VM of section 15, the policy test of section 16. No APK: 1.0.0 stays.
+
 ## Not verified
 
 - A real network, a second machine, a real certificate: every run was on one PC over the loopback.
-- An upgrade under people editing, other than two people in one docx (0.9.1 to 0.9.2, section 12; 0.9.2 to 1.0.0, section 15; 1.0.0 to 1.0.1, section 17; 1.0.1 to 1.0.2, section 18).
+- An upgrade under people editing, other than two people in one docx (0.9.1 to 0.9.2, section 12; 0.9.2 to 1.0.0, section 15; 1.0.0 to 1.0.1, section 17; 1.0.1 to 1.0.2, section 18; 1.0.2 to 1.0.3, section 19).
 - `install.sh` against a real ONLYOFFICE container and backend (stand-ins only).
 - `docker stop` with a busy room (the restart leg stops it with two people and a few words).
 - Audit log archiving (the move-aside-and-restart advice in `monitoring.md` is reasoned, not run).
